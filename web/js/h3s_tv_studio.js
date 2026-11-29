@@ -106,12 +106,14 @@ export function installTvStudio(Editor, { C, h, ICON }) {
         h("button", { onclick: () => this.tvDeleteBrand() }, T("Удалить бренд")));
 
       // ---- orders
-      const ord = st.orderDraft || (st.orderDraft = { name: "", brand: (st.brands[0] || {}).id, minutes: 3, pace: "medium" });
+      const ord = st.orderDraft || (st.orderDraft = { name: "", idea: "", brand: (st.brands[0] || {}).id,
+                                                      minutes: 3, pace: "medium" });
       const orderList = h("div", { class: "list" }, ...st.orders.map((o) => h("div", { class: "item" + (st.current === o.id ? " on" : ""), onclick: () => this.tvOpenOrder(o.id) },
         `${o.name || o.id} · ${o.minutes}${T(" мин")} · ${(o.scenes || []).length} ${T("сцен")}`)));
       const orderCol = h("div", { class: "h3l-tv-col" },
         h("b", null, T("Заказы")), orderList,
         field(T("Имя заказа"), input(ord.name, (v) => { ord.name = v; })),
+        field(T("Идея"), input(ord.idea || "", (v) => { ord.idea = v; })),   // сюжет: по нему пишутся промты сцен
         field(T("Бренд"), h("select", { onchange: (e) => { ord.brand = e.target.value; } },
           ...st.brands.map((b) => h("option", { value: b.id, selected: ord.brand === b.id }, b.name)))),
         field(T("Минут"), h("select", { onchange: (e) => { ord.minutes = Number(e.target.value); } },
@@ -129,8 +131,9 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           const row = (s && s.scenes[i]) || {};
           rows.push(h("tr", null, h("td", null, String(i + 1)), h("td", null, sc.kind),
             h("td", null, `${sc.seconds}${T(" с")}`), h("td", null, `${sc.frames} ${T("кадр.")}`),
-            h("td", { class: row.ready ? "ok" : (sc.error ? "err" : "wait") },
-              row.ready ? T("Готово") : (sc.error ? T("Ошибка") : T("В очереди")))));
+            h("td", { class: row.card || row.ready ? "ok" : (row.stale || sc.error ? "err" : "wait") },
+              row.card ? T("Монтаж") : row.stale ? T("устарело")
+                : row.ready ? T("Готово") : (sc.error ? T("Ошибка") : T("В очереди")))));
         });
       }
       const scenesCol = h("div", { class: "h3l-tv-col wide" },
@@ -139,6 +142,7 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           h("th", null, T("Кадры")), h("th", null, T("Статус"))), ...rows) : h("div", { class: "rep" }, T("Заказ не открыт")),
         h("div", null,
           h("button", { class: "pri", onclick: () => this.tvRunOrder() }, T("Запустить очередь")),
+          h("button", { onclick: () => this.tvWritePrompts() }, T("Написать промты")),
           h("button", { onclick: () => this.tvOpenOrder(o && o.id) }, T("Обновить статус")),
           h("button", { onclick: () => this.tvDupes() }, T("Проверить повторы")),
           h("button", { onclick: () => this.tvOverlay() }, T("Наложить логотип и текст")),
@@ -167,7 +171,8 @@ export function installTvStudio(Editor, { C, h, ICON }) {
     async tvCreateOrder() {
       const o = this.tvState.orderDraft || {};
       try {
-        const made = await this.host.call("/h3lab/tv/order/create", { name: o.name || "order", brand: o.brand, minutes: o.minutes, pace: o.pace });
+        const made = await this.host.call("/h3lab/tv/order/create", { name: o.name || "order", idea: o.idea || "",
+          brand: o.brand, minutes: o.minutes, pace: o.pace });
         this.tvState.orders.push(made); this.tvState.current = made.id; await this.tvOpenOrder(made.id);
       } catch (e) { this.tvState.report = String(e.message || e); this.tvRender(); }
     },
@@ -189,6 +194,32 @@ export function installTvStudio(Editor, { C, h, ICON }) {
       await this.tvOpenOrder(id);
     },
 
+    // Промты сцен пишет тот же ассистент, что и «Серия»: по одному отрезку за вызов, чтобы длинная программа
+    // не зависела от одного длинного ответа модели.
+    async tvWritePrompts() {
+      const st = this.tvState, o = st.order;
+      if (!o) return;
+      const cfg = (this.p.assistant || {}).cfg || {};
+      const story = (o.scenes || []).filter((s) => s.kind === "story");
+      st.report = T("Пишем промты…");
+      this.tvRender();
+      let wrote = 0, failed = 0;
+      for (let k = 0; k < story.length; k += 1) {
+        try {
+          const d = await this.host.call("/h3lab/tv/write", {
+            id: o.id, only: k, use_llm: !!cfg.api_model,
+            api_base: cfg.api_base, api_key: cfg.api_key, api_model: cfg.api_model,
+            temperature: cfg.temperature,
+            max_tokens: Math.max(4000, Math.min(32000, Number(cfg.max_tokens) || 16000)),
+            stream_timeout: cfg.stream_timeout });
+          wrote += Number(d.written) || 0;
+          if (d.used === "template") failed += 1;
+        } catch (e) { failed += 1; }
+      }
+      st.report = `${T("Написать промты")}: ${wrote} / ${story.length}` + (failed ? ` · ${T("Ошибка")}: ${failed}` : "");
+      await this.tvOpenOrder(o.id);
+    },
+
     async tvDupes() {
       const id = (this.tvState.order || {}).id;
       if (!id) return;
@@ -207,7 +238,9 @@ export function installTvStudio(Editor, { C, h, ICON }) {
       if (!st.order) throw new Error(T("Нет выбранного заказа"));
       const files = ((st.status || {}).scenes || []).map((x) => x.file).filter(Boolean);
       if (!files.length) throw new Error(T("Нет готовых сцен"));
-      return this.host.call("/h3lab/tv/playlist", { id: st.order.id, out: st.order.id + "-program" });
+      const brand = st.brands.find((b) => b.id === st.order.brand) || {};
+      return this.host.call("/h3lab/tv/program", { id: st.order.id, out: st.order.id + "-program",
+                                                   logo: brand.logo || "" });
     },
 
     async tvOverlay() {

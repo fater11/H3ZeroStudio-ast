@@ -215,7 +215,7 @@ def exported_frames(scenes, total=None):
 
 
 def order_create(name, brand_id, minutes, pace="medium", cast=None, prompt_prefix="", cta_every=CTA_EVERY,
-                 mode="clips"):
+                 mode="clips", idea=""):
     b = brand_get(brand_id)
     if not b:
         raise ValueError("AI TV: бренд не найден: " + str(brand_id))
@@ -224,18 +224,21 @@ def order_create(name, brand_id, minutes, pace="medium", cast=None, prompt_prefi
     scenes = plan(minutes, pace, text, b.get("language", "ru"), cta_seconds=cta_seconds,
                   cta_every=cta_every, mode=mode)
     prefix = (b.get("style_prefix") or "") + (" " + prompt_prefix if prompt_prefix else "")
+    cast_ids = [str(c) for c in (cast or b.get("casts") or [])]
     for s in scenes:
-        s["cast"] = [c for c in (cast or b.get("casts") or [])]
-        base = s["text"] or (f"[Shot 1] {prefix}".strip())
-        s["prompt"] = base
+        s["cast"] = list(cast_ids)
+        s["prompt"] = s["text"]                  # у вставки текст и есть её монтажная надпись
     actual = round(sum(s["frames"] for s in scenes) / FPS, 3)
     order = {"id": slug(name, "order") + "-" + str(int(time.time()))[-5:], "name": str(name or "")[:80],
              "brand": b["id"], "minutes": float(minutes), "pace": pace, "scenes": scenes,
              "mode": mode, "cta_seconds": cta_seconds, "cta_every": int(cta_every or CTA_EVERY),
              "actual_seconds": actual, "frames_total": int(sum(s["frames"] for s in scenes)),
              "frames_requested": int(round(float(minutes) * 60 * FPS)),
+             "idea": str(idea or name or "")[:2000], "cast": cast_ids, "style_prefix": prefix,
              "created": time.time(), "status": "draft", "playlist": [], "dupes": []}
     _write(os.path.join(_dir("orders"), order["id"] + ".json"), order)
+    write_prompts(order, b, fetch=None)          # шаблон сразу: сцена без промта не уходит в очередь
+    order_update(order)
     return order
 
 
@@ -645,12 +648,161 @@ def _project_for_scene(order, brand, scene):
                 "accel": r.get("accel") or {}}
     preset = {"id": "tv", "name": brand["name"], "base": "unet", "model": r["model"], "dtype": "default",
               "clip": r["clip"], "vae": r["vae"], "audio_vae": r["audio_vae"], "loras": []}
+    cards = cast_cards(order)
+    if cards["refs"]:                              # персонажи заказа едут на отрезок как ссылки на карточки
+        segments[0]["cards"] = [dict(c) for c in cards["refs"]]
     return {"version": 1, "id": pid, "name": f'{order["id"]} · {scene["index"] + 1}', "settings": settings,
             "model_presets": {"tv": preset}, "assets": list(order.get("assets") or []), "segments": segments,
+            "cards": {k: dict(v) for k, v in cards["snaps"].items()},
             "end_mode": "fixed" if end and end < int(scene["frames"]) else "auto", "end": int(end),
             "audio": {"clips": [], "video_volume": 0.0 if r["no_audio"] else 1.0, "input_ref": None},
             "run": {"operation": "full", "export_stream": True, "no_audio": bool(r["no_audio"]),
                     "export_colour": False}}
+
+
+def series_plan(order, brand):
+    """Заказ в терминах «Серии»: раскладка отрезков, которую понимают писатель и шаблон.
+
+    Второго сценариста нет: `h3s_series` уже умеет и задание модели (идея, роли отрезков, референсы,
+    контракт формата), и шаблонную рыбу на случай, когда модель недоступна. AI TV только переводит свой
+    план в его вид — каждая сцена здесь самостоятельный отрезок (link cut, без перекрытия), потому что
+    между независимыми проектами продолжения не бывает.
+    """
+    r = normalize_render(brand.get("render"))
+    story = [s for s in order.get("scenes", []) if s.get("generated", True)]
+    beats = []
+    for k, s in enumerate(story):
+        frames = int(s["frames"])
+        beats.append({"index": k, "frames": frames, "new_frames": frames,
+                      "seconds": round(frames / FPS, 3),
+                      "role": "начало ролика" if k == 0 else ("финал" if k == len(story) - 1 else "развитие"),
+                      "overlap": 0, "overlap_blocks": 0, "link": "cut", "new_scene": True, "tokens": 0})
+    return {"idea": str(order.get("idea") or order.get("name") or ""),
+            "seconds": round(sum(b["seconds"] for b in beats), 3),
+            "frames": sum(b["frames"] for b in beats), "width": int(r["width"]), "height": int(r["height"]),
+            "budget": None, "limit_blocks": 0, "overlap_blocks": 0, "cut_every": 1,
+            "beats": beats, "over_budget": []}
+
+
+def write_prompts(order, brand, fetch=None, only=None, previous_prompt="", extra=""):
+    """Промты сцен пишет «Серия», а не AI TV: у каждой сцены свой текст, вставки не трогаем.
+
+    `fetch` — вызов модели (None = шаблон). Возвращает, сколько сцен получило текст и откуда он взялся,
+    чтобы UI мог честно сказать «моделью» или «шаблоном, потому что модель молчала».
+    """
+    from . import h3s_series as series
+    plan_ = series_plan(order, brand)
+    if not plan_["beats"]:
+        return {"written": 0, "used": "none", "error": "", "story_scenes": 0}
+    story = [s for s in order.get("scenes", []) if s.get("generated", True)]
+    got = series.write_series(plan_, fetch=fetch, style=str(order.get("style_prefix")
+                                                           or brand.get("style_prefix") or ""),
+                              refs=[], language=str(brand.get("language") or "ru"), extra=extra,
+                              only=only, previous_prompt=previous_prompt)
+    segs = list(((got.get("written") or {}).get("segments")) or [])
+    used = 0
+    for seg in segs:
+        i = int(seg.get("index") or 0)
+        if not (0 <= i < len(story)):
+            continue
+        text = str(seg.get("prompt") or "").strip()
+        if not text:
+            continue
+        story[i]["prompt"] = text
+        story[i]["note"] = str(seg.get("note") or "")
+        story[i]["draft"] = str(seg.get("note") or "").startswith("шаблон")
+        used += 1
+    if used and order.get("id"):                # промты сохраняем сами: их ждёт и очередь, и перезапуск UI
+        order_update(order)
+    return {"written": used, "used": got.get("used") or "template", "error": got.get("error") or "",
+            "story_scenes": len(story)}
+
+
+def cast_cards(order):
+    """Карточки персонажей заказа → ссылки на отрезки и снимки в проект, которыми пользуется генерация."""
+    ids = [str(c) for c in (order.get("cast") or []) if str(c).strip()]
+    if not ids:
+        return {"refs": [], "snaps": {}, "missing": []}
+    from . import h3s_chars, h3s_core as core
+    try:
+        known = {str(c.get("id")): c for c in (h3s_chars.scan() or [])}
+    except Exception:
+        known = {}
+    refs = core.normalize_card_refs([{"id": i} for i in ids])
+    snaps = {c["id"]: known[c["id"]] for c in refs if c["id"] in known}
+    return {"refs": [c for c in refs if c["id"] in snaps], "snaps": snaps,
+            "missing": [c["id"] for c in refs if c["id"] not in known]}
+
+
+def cta_card(order, brand, out=None, text=None, seconds=None, logo=None):
+    """Рекламная вставка без генерации: кадр бренда с логотипом и текстом на заданное время.
+
+    Вставка — монтажный блок: H3 её не рисует, поэтому она не занимает очередь, не тратит GPU и всегда
+    ровно той длины, что задана в бренде. Тишина в дорожке нужна, чтобы монтаж склеил её с готовыми сценами.
+    """
+    b = normalize_brand(brand)
+    r = normalize_render(brand.get("render"))
+    secs = float(seconds if seconds is not None else (order.get("cta_seconds") or b["cta_seconds"] or 0))
+    if secs <= 0:
+        raise ValueError("AI TV: у рекламной вставки нет длительности (cta_seconds в бренде)")
+    txt = str(text if text is not None else (b.get("cta_text") or "")).strip()
+    W, H = int(r["width"]) // 2 * 2, int(r["height"]) // 2 * 2
+    out = out or os.path.join(_dir("export"), f"{slug(order['id'])}-cta-{int(secs * 100):04d}.mp4")
+    inputs = ["-f", "lavfi", "-t", f"{secs:.3f}", "-i", f"color=c=0x14151a:s={W}x{H}:r={FPS}"]
+    vf, base = [], "[0:v]"
+    logo = logo or b.get("logo") or ""
+    if logo and os.path.isfile(str(logo)):
+        inputs += ["-i", str(logo)]
+        vf.append(f"[1:v]format=rgba,colorchannelmixer=aa={b['logo_opacity']:.2f}[lg]")
+        vf.append(f"[0:v][lg]overlay=x=(main_w-overlay_w)/2:y=(main_h-overlay_h)/3[o0]")
+        base = "[o0]"
+    if txt:
+        safe = txt.replace("\\", "").replace(":", "\\:").replace("'", "")
+        vf.append(f"{base}drawtext=text='{safe}':fontsize=52:fontcolor=white:box=1:boxcolor=black@0.35:"
+                  f"boxborderw=22:x=(w-text_w)/2:y=h*0.62[v]")
+        base = "[v]"
+    if not vf:
+        vf.append("[0:v]null[v]")
+        base = "[v]"
+
+    def build(tmp):
+        subprocess.run([ffmpeg(), "-v", "error", "-y", *inputs, "-f", "lavfi", "-t", f"{secs:.3f}",
+                        "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", ";".join(vf),
+                        "-map", base, "-map", "1:a", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest",
+                        "-movflags", "+faststart", tmp], check=True, capture_output=True)
+
+    info = _export(out, build, minimum=max(0.1, secs * 0.9))
+    return {"ok": True, "file": str(out), "seconds": info["seconds"], "text": txt}
+
+
+def build_program(order_id, out=None, width=None, height=None, logo=None):
+    """Готовая программа: сцены по порядку, вставки — монтажными карточками, без дыр и заглушек."""
+    order = order_get(order_id)
+    if not order:
+        raise ValueError("AI TV: заказ не найден: " + str(order_id))
+    brand = brand_get(order.get("brand") or "")
+    if not brand:
+        raise ValueError("AI TV: у заказа нет бренда")
+    media, files, missing, cards = scene_media(order), [], [], []
+    for scene, path in zip(order.get("scenes", []), media):
+        if not scene.get("generated", True):
+            got = cta_card(order, brand, text=scene.get("text") or None, seconds=float(scene["seconds"]),
+                           logo=logo)
+            files.append(got["file"])
+            cards.append({"index": scene["index"], "file": got["file"], "seconds": got["seconds"]})
+            continue
+        if not path or not os.path.isfile(str(path)):
+            missing.append(scene["index"])
+            continue
+        files.append(str(path))
+    if missing:
+        raise ValueError("AI TV: у сцен нет готовых файлов: " + ", ".join(str(i + 1) for i in missing))
+    if not files:
+        raise ValueError("AI TV: в заказе нет готовых сцен")
+    out = out or os.path.join(_dir("export"), f"{slug(order['id'])}-program.mp4")
+    got = playlist_export(files, out, width=width, height=height)
+    return {**got, "cards": cards, "missing": []}
 
 
 def _prompt_server_port():

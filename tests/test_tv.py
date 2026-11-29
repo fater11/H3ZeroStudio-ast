@@ -317,3 +317,93 @@ def test_only_and_force_select_what_to_resend(tmp_path, monkeypatch):
     got = tv.order_run(order["id"], only=[2], force=True)
     assert got["queued"] == [2]
     assert len(sent) == len(tv.order_get(order["id"])["scenes"]) + 1
+
+
+def test_scene_prompts_come_from_the_series_writer(tmp_path, monkeypatch):
+    """Сцены получают собственный текст, и пишет его «Серия» — шаблоном или моделью, но не AI TV."""
+    order = _order_with_render(tmp_path, monkeypatch)
+    story = [s for s in order["scenes"] if s["kind"] == "story"]
+    assert story and all(s["prompt"] for s in story), "сцена без промта не должна создаваться"
+    assert len({s["prompt"] for s in story}) > 1, "шаблон обязан различать сцены"
+
+    calls = []
+    def fetch(messages):
+        calls.append(messages)
+        # ответ модели обязан быть промтом в формате H3: берём шаблонный текст сцены и дописываем действие
+        return json.dumps({"segments": [
+            {"index": i, "note": "llm", "prompt": story[i]["prompt"] +
+             f"\nA woman in a red coat crosses the bakery aisle, lifts a tray of bread, smiling, in take {i}."}
+            for i in range(len(story))]})
+
+    got = tv.write_prompts(order, tv.brand_get("bar"), fetch=fetch)
+    assert got["used"] == "llm" and got["written"] == len(story) and calls
+    saved = tv.order_get(order["id"])
+    assert all("bakery aisle" in s["prompt"] for s in saved["scenes"] if s["kind"] == "story")
+    assert all(not s.get("draft") for s in saved["scenes"] if s["kind"] == "story")
+
+
+def test_writer_failure_falls_back_to_template_and_says_so(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    def fetch(messages):
+        return "извините, не могу"
+    got = tv.write_prompts(order, tv.brand_get("bar"), fetch=fetch)
+    assert got["used"] == "template" and got["error"]
+    assert got["written"] > 0
+    assert all(s.get("draft", True) or s["prompt"] for s in order["scenes"] if s["kind"] == "story")
+
+
+def test_cast_cards_land_in_the_scene_project(tmp_path, monkeypatch):
+    """Персонажа заказа генерация видит через карточку: ссылка на отрезке и снимок в проекте."""
+    from h3s import h3s_chars
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    monkeypatch.setattr(h3s_chars, "scan", lambda: [
+        {"id": "maria", "name": "Мария", "subject_name": "Maria", "concept": "person", "sig": "abc"}])
+    tv.brand_save({"name": "Bar", "render": {"model": "m", "clip": "c", "vae": "v"}})
+    order = tv.order_create("Реклама", "bar", 3, "medium", cast=["maria", "ghost"])
+    order = tv.order_get(order["id"])
+    cards = tv.cast_cards(order)
+    assert [c["id"] for c in cards["refs"]] == ["maria"] and cards["missing"] == ["ghost"]
+    proj = tv._project_for_scene(order, tv.brand_get("bar"), order["scenes"][0])
+    assert proj["segments"][0]["cards"][0]["id"] == "maria"
+    assert proj["cards"]["maria"]["name"] == "Мария"
+
+
+def test_cta_card_has_the_advertised_length_and_sound(tmp_path, monkeypatch):
+    """Вставка — монтаж, а не генерация: ровно cta_seconds, со звуковой дорожкой для склейки."""
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    tv.brand_save({"name": "Bar", "cta_text": "Скидка", "cta_seconds": 3,
+                   "render": {"model": "m", "clip": "c", "vae": "v", "width": 320, "height": 240}})
+    order = tv.order_create("Реклама", "bar", 3, "medium", cta_every=2)
+    got = tv.cta_card(order, tv.brand_get("bar"))
+    info = tv.probe(got["file"])
+    assert info["seconds"] == pytest.approx(3.0, abs=0.2) and info["has_audio"]
+    r = tv.normalize_render(tv.brand_get("bar")["render"])      # размер бренда нормализуется под H3
+    assert (info["width"], info["height"]) == (r["width"], r["height"])
+
+
+def test_program_puts_the_card_between_scenes(tmp_path, monkeypatch):
+    """Программа не теряет рекламу: вставка собирается карточкой и встаёт на своё место в ряду сцен."""
+    order = _order_with_render(tmp_path, monkeypatch)
+    order["scenes"] = tv.plan(1, "medium", "Скидка", "ru", cta_seconds=2, cta_every=2)
+    for i, sc in enumerate(order["scenes"]):
+        sc["index"] = i
+    tv.order_update(order)
+    story = [s for s in order["scenes"] if s["kind"] == "story"]
+    clips = [_clip(tmp_path / f"full_{i}.mp4", seconds=float(s["seconds"]), size="160x120", fps=tv.FPS,
+                   audio=True) for i, s in enumerate(story)]
+    it = iter(clips)
+    media = [next(it) if s["kind"] == "story" else None for s in order["scenes"]]
+    monkeypatch.setattr(tv, "scene_media", lambda o: media)
+    got = tv.build_program(order["id"])
+    want = sum(float(s["seconds"]) for s in order["scenes"])
+    assert got["seconds"] == pytest.approx(want, abs=0.6)
+    assert got["cards"] and all(os.path.isfile(c["file"]) for c in got["cards"])
+
+
+def test_program_refuses_to_skip_a_missing_scene(tmp_path, monkeypatch):
+    """Дыра вместо сцены — это не программа: лучше честная ошибка с номерами сцен."""
+    order = _order_with_render(tmp_path, monkeypatch)
+    monkeypatch.setattr(tv, "scene_media", lambda o: [None] * len(o["scenes"]))
+    with pytest.raises(ValueError) as e:
+        tv.build_program(order["id"])
+    assert "нет готовых файлов" in str(e.value)

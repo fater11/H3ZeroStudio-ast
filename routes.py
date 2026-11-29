@@ -362,7 +362,8 @@ def register():
         return await _json_call(tv.order_create, b.get("name") or "", b.get("brand") or "",
                                 b.get("minutes") or 3, b.get("pace") or "medium",
                                 b.get("cast") or [], b.get("prompt_prefix") or "",
-                                int(b.get("cta_every") or tv.CTA_EVERY), str(b.get("mode") or "clips"))
+                                int(b.get("cta_every") or tv.CTA_EVERY), str(b.get("mode") or "clips"),
+                                str(b.get("idea") or ""))
 
     @routes.post("/h3lab/tv/order/run")
     async def tv_order_run(request):
@@ -370,6 +371,60 @@ def register():
         b = await request.json()
         return await _json_call(tv.order_run, b.get("id") or "", b.get("limit"), b.get("only"),
                                 bool(b.get("force")))
+
+    @routes.post("/h3lab/tv/program")
+    async def tv_program(request):
+        """Программа целиком: готовые сцены плюс рекламные вставки, собранные монтажом, а не генерацией."""
+        from . import h3s_tv as tv
+        b = await request.json()
+        oid = b.get("id") or ""
+        return await _json_call(tv.build_program, oid, b.get("out"),
+                                b.get("width"), b.get("height"), b.get("logo"))
+
+    @routes.post("/h3lab/tv/cta")
+    async def tv_cta(request):
+        from . import h3s_tv as tv
+        b = await request.json()
+        order = tv.order_get(b.get("id") or "")
+        if not order:
+            return web.json_response({"ok": False, "error": "заказ не найден"}, status=404)
+        brand = tv.brand_get(order.get("brand") or "")
+        return await _json_call(tv.cta_card, order, brand, b.get("out"), b.get("text"), b.get("seconds"),
+                                b.get("logo"))
+
+    @routes.post("/h3lab/tv/write")
+    async def tv_write(request):
+        """Промты сцен пишет ассистент — тот же writer «Серии», а не второй сценарист в AI TV."""
+        from . import h3s_tv as tv
+        b = await request.json()
+        order = tv.order_get(b.get("id") or "")
+        if not order:
+            return web.json_response({"ok": False, "error": "заказ не найден"}, status=404)
+        brand = tv.brand_get(order.get("brand") or "")
+        if not brand:
+            return web.json_response({"ok": False, "error": "у заказа нет бренда"}, status=404)
+        fetch = None
+        if b.get("api_model") and b.get("use_llm", True):
+            from . import h3s_llm
+
+            def fetch(messages):
+                return h3s_llm.collect_chat(messages, temperature=float(b.get("temperature") or 0.6),
+                                            max_tokens=min(32000, int(b.get("max_tokens") or 16000)),
+                                            api_base_url=str(b.get("api_base") or ""),
+                                            api_key=str(b.get("api_key") or ""),
+                                            api_model=str(b.get("api_model") or ""),
+                                            thinking=False,
+                                            stream_timeout=float(b.get("stream_timeout") or 600))
+        only = b.get("only")
+
+        def work():
+            got = tv.write_prompts(order, brand, fetch=fetch,
+                                   only=int(only) if only is not None else None,
+                                   previous_prompt=str(b.get("previous_prompt") or ""),
+                                   extra=str(b.get("extra") or ""))
+            tv.order_update(order)
+            return got
+        return await _json_call(work)
 
     @routes.get("/h3lab/tv/order")
     async def tv_order_get(request):
