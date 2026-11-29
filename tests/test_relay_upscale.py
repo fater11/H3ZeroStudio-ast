@@ -189,3 +189,19 @@ def test_queue_names_the_engine_it_uses(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError) as err:
         relay.queue(str(src), engine="kandinsky")
     assert "KandinskySR" in str(err.value)
+
+
+def test_downloader_manifest_offers_kandinsky_as_optional(monkeypatch):
+    """Тестовый движок качается по желанию: необязательные файлы, все четыре обязательных для графа."""
+    from h3s import h3s_models_dl as dl
+
+    rows = {m["id"]: m for m in dl.MANIFEST}
+    want = {"kandinsky_dit_int8": ("diffusion_models", 1956649720),
+            "kandinsky_kvae": ("vae", 3477800630),
+            "kandinsky_lat_x2": ("latent_upscale_models", 1525535752),
+            "kandinsky_lat_x4": ("latent_upscale_models", 2887738800)}
+    for mid, (folder, size) in want.items():
+        row = rows[mid]
+        assert row["folder"] == folder and row["size_bytes"] == size
+        assert row["optional"] is True and row["verified"] is True
+        assert row["url"].startswith("https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI/")

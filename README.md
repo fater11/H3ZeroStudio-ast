@@ -12,7 +12,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-6c47ff.svg)](https://github.com/comfyanonymous/ComfyUI)
 [![MiniMax H3](https://img.shields.io/badge/model-MiniMax%20H3-ff6a3d.svg)](#-модели)
 [![Plain JS](https://img.shields.io/badge/UI-plain%20JS%20·%20offline-f7df1e.svg)](#)
-15:[![Tests](https://img.shields.io/badge/tests-753%20functions-2ea44f.svg)](#-тесты)
+15:[![Tests](https://img.shields.io/badge/tests-754%20functions-2ea44f.svg)](#-тесты)
 
 [Возможности](#-возможности) · [Установка](#-установка) · [Модели](#-модели) · [Как пользоваться](#-как-пользоваться) · [Горячие клавиши](#-горячие-клавиши) · [FAQ](#-faq) · [English](#-english) · [Благодарности](#-благодарности-и-лицензии)
 
@@ -329,7 +329,9 @@ ComfyUI и уходит в очередь на узел **RelayVSR Auto Chunked 
 `diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors`,
 `vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors` и **оба** latent-апскейлера
 `latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors` и `..._x4_bf16`
-(загрузчик требует обе как обязательные входы). Движок помечен тестовым: по умолчанию остаётся RelayVSR.
+(загрузчик пакета требует обе как обязательные входы). Все четыре файла есть в загрузчике моделей пакета,
+группа «Апскейл», с пометкой **необязательные** — качаются по желанию. Движок помечен тестовым: по умолчанию
+остаётся RelayVSR.
 
 ### Проверка стыков песни по волне
 
@@ -600,7 +602,7 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 ## 🧪 Тесты
 
-В наборе **753** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
+В наборе **754** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
 
 ```bash
 python -m pip install pytest
