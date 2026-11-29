@@ -170,6 +170,8 @@ export function installSeries(Editor, { C, h, ICON }) {
         h("b", null, T("Стыки песни · проверка и ручная коррекция")),
         h("div", { class: "rep" }, T("Границы привязаны к сетке 17 кадров (≈0,708 с); ")
           + T("жёлтые линии — стыки, синие полоски — распознанные слова.")),
+        ...((plan.song?.alignment_weak || []).length ? [h("div", { class: "rep err", title: (plan.song.alignment_weak || []).join(" / ") },
+          T("Строки с ненадёжным выравниванием ({0}): проверьте их стыки вручную.", plan.song.alignment_weak.length))] : []),
         h("div", { class: "h3l-sr-words", title: T("Распознанные слова и границы") },
           ...(st.words || []).slice(0, 600).map(w => h("div", { class: "word", title: w.word,
             style: "left:" + (100 * w.start / plan.seconds) + "%;width:"
