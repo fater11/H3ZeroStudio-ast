@@ -292,10 +292,13 @@ def plan_shots(script, timeline, name, video_file, characters=(), w=1344, h=768,
         if tok > budget:
             parts = h3s_budget.parts_for(frames, tok, budget)
             if len(parts) > 1:
-                seg["parts"] = [{"start": p["start"], "frames": p["frames"], "overlap": p["overlap"],
+                seg["parts"] = [{"index": int(p.get("index", n)), "start": int(p["start"]),
+                                 "frames": int(p["frames"]), "overlap": int(p["overlap"]),
+                                 "tail": int(p.get("tail") or 0),
+                                 "new": int(p.get("new") or (p["frames"] - p["overlap"])),
                                  "prompt": h3s_budget.retime_prompt(prompt, (p["start"] - p["overlap"]) / fps,
                                                                     p["start"] / fps + p["frames"] / fps, prompt)}
-                                for p in parts]
+                                for n, p in enumerate(parts)]
         segments.append(seg)
         prev_text = shot.get("text") or (shot["events"][-1].get("text") if shot["events"] else "") or prev_text
     return {"name": name, "shots": len(segments), "frames": timeline["frames"], "budget": budget,
@@ -455,44 +458,112 @@ def write_splice(script_text, src, out_dir, name="splice", w=None, h=None, budge
     return {"script": script, "timeline": timeline, "plan": plan, "reference": rendered}
 
 
+def frame_invariants(plan, timeline):
+    """Явные счётчики кадров: исходник, референс, генерация, перекрытия, хвост сетки и видимый фильм.
+
+    Совпадать они не обязаны: кадры H3 живут на сетке 5+17n, шоты перекрываются на растворении, а
+    последняя часть шота может выступить за его конец на `tail`. Обязательные инварианты:
+    - `planned_frames` == сумма длин шотов: ни одно выбранное движение не теряется;
+    - `plan_visible` == `timeline_visible`: перекрытия вычтены одинаково в таймлайне и в плане;
+    - `parts_new_visible` == `parts_shot_frames`: части шота не дублируют и не пропускают видимые кадры.
+    """
+    shots = timeline.get("shots") or []
+    segs = plan.get("segments") or []
+    shot_frames = sum(int(s["length"]) for s in shots)
+    shot_overlap = sum(int(s.get("overlap") or 0) for s in shots)
+    planned = sum(int(s["frames"]) for s in segs)
+    plan_overlap = sum(int(s.get("overlap") or 0) for s in segs)
+    parts = [p for s in segs for p in (s.get("parts") or [])]
+    return {"shot_frames": shot_frames, "shot_overlap": shot_overlap,
+            "timeline_visible": shot_frames - shot_overlap,
+            "planned_frames": planned, "plan_overlap": plan_overlap,
+            "plan_visible": planned - plan_overlap,
+            "parts_new_visible": sum(int(p.get("new") or 0) - int(p.get("tail") or 0) for p in parts),
+            "parts_shot_frames": sum(int(s["frames"]) for s in segs if s.get("parts")),
+            "parts_tail": sum(int(p.get("tail") or 0) for p in parts)}
+
+
 def to_order(plan, spliced, name, brand, characters=()):
     """План сборки → заказ AI TV: каждому шоту вырезается свой кусок склеенного референса.
 
-    Референс-клип шота лежит в папке input ComfyUI и приходит в проект как обычный видео-ассет, поэтому
-    дальше работает весь остальной конвейер пака (кэш, тейки, апскейл, оценка).
+    Шот, который не влезает в бюджет токенов, приходит из `plan_shots()` с `parts`: каждая часть получает
+    СВОЙ кусок референса (свой диапазон времени), свой промт после `retime_prompt()` и свои кадры. Части
+    одного шота живут в одном проекте как отрезки с продолжением — отдельные проекты AI TV не станут
+    непрерывной сценой только из-за `link: extend`, а внутри проекта это настоящий механизм H3.
     """
     import shutil
     import folder_paths
     from . import h3s_tv as tv
     inp = os.path.abspath(folder_paths.get_input_directory())
     base = tv.slug(name, "splice")
-    assets, scenes = [], []
+    assets, scenes, jobs = [], [], 0
+
+    def ref_cut(index, tag, start, frames, label):
+        """Кусок склеенного референса для шота или его части — обычный видео-ассет проекта."""
+        fname = f"{base}_{tag}_ref.mp4"
+        media.export_video(spliced, os.path.join(inp, fname), start=int(start), end=int(start) + int(frames))
+        aid = f"motion{tag}"
+        assets.append({"id": aid, "category": "video", "file": fname, "subfolder": "", "type": "input",
+                       "name": label})
+        return aid
+
     for seg in plan["segments"]:
-        refs = []
+        idx = seg["index"] + 1
         frames = int(seg["frames"])
-        if seg["kind"] == "video" and spliced and os.path.isfile(str(spliced)):
-            fname = f"{base}_{seg['index'] + 1}_ref.mp4"
-            # export_video takes frame numbers, not seconds
-            media.export_video(spliced, os.path.join(inp, fname), start=int(seg["src_start"]),
-                               end=int(seg["src_start"]) + frames)
-            aid = f"motion{seg['index'] + 1}"
-            assets.append({"id": aid, "category": "video", "file": fname, "subfolder": "", "type": "input",
-                           "name": f"{name} {seg['index'] + 1}"})
-            refs.append(aid)
+        have = bool(seg["kind"] == "video" and spliced and os.path.isfile(str(spliced)))
+        parts = seg.get("parts") or []
+        # карточки персонажей общие для шота: копируются один раз на шот
+        char_refs = []
         for k, path in enumerate(seg.get("characters") or list(characters)):
             path = str(path)
             if not os.path.isfile(path):
                 continue
-            fname = f"{base}_char{seg['index'] + 1}_{k + 1}" + (os.path.splitext(path)[1] or ".png")
+            fname = f"{base}_char{idx}_{k + 1}" + (os.path.splitext(path)[1] or ".png")
             shutil.copyfile(path, os.path.join(inp, fname))
-            aid = f"pic{seg['index'] + 1}_{k + 1}"
+            aid = f"pic{idx}_{k + 1}"
             assets.append({"id": aid, "category": "image", "file": fname, "subfolder": "", "type": "input",
                            "name": os.path.basename(path)})
-            refs.append(aid)
+            char_refs.append(aid)
+        if parts:
+            covered = sum(int(p.get("new") or 0) for p in parts) - sum(int(p.get("tail") or 0) for p in parts)
+            if covered != frames:
+                raise ValueError(f"Сборка: шот {idx} разбит на {len(parts)} частей, но покрывает "
+                                 f"{covered} из {frames} кадров — в очередь такой шот не отдаём")
+            part_rows = []
+            for pk, p in enumerate(parts):
+                refs = list(char_refs)
+                if have:
+                    refs.insert(0, ref_cut(idx, f"{idx}p{pk + 1}", int(seg["src_start"]) + int(p["start"]),
+                                           int(p["frames"]), f"{name} {idx}.{pk + 1}"))
+                part_rows.append({"index": pk, "frames": int(p["frames"]),
+                                  "overlap": int(p.get("overlap") or 0),
+                                  "tail": int(p.get("tail") or 0),
+                                  "new": int(p.get("new") or (int(p["frames"]) - int(p.get("overlap") or 0))),
+                                  "start": int(p["start"]), "prompt": str(p.get("prompt") or ""),
+                                  "refs": refs})
+            jobs += len(part_rows)
+            scenes.append({"kind": seg["kind"], "frames": frames, "overlap": int(seg.get("overlap") or 0),
+                           "seconds": round(frames / FPS, 3), "prompt": seg.get("prompt") or "", "text": "",
+                           "refs": list(char_refs), "tokens": int(seg.get("tokens") or 0),
+                           # служебные кадры стыка: начало шота повторяет конец предыдущего, а хвост
+                           # последней части выступает за шот — в программе их срезают
+                           "trim_head": int(seg.get("overlap") or 0),
+                           "trim_tail": sum(int(p.get("tail") or 0) for p in part_rows),
+                           "parts": part_rows, "shot": idx, "source_frames": frames})
+            continue
+        refs = list(char_refs)
+        if have:
+            refs.insert(0, ref_cut(idx, str(idx), seg["src_start"], frames, f"{name} {idx}"))
+        jobs += 1
         scenes.append({"kind": seg["kind"], "frames": frames, "overlap": int(seg.get("overlap") or 0),
                        "seconds": round(frames / FPS, 3), "prompt": seg.get("prompt") or "", "text": "",
-                       "refs": refs, "tokens": int(seg.get("tokens") or 0)})
-    return tv.order_from_scenes(name, brand, scenes, assets=assets, kind="splice", source=str(spliced or ""))
+                       "refs": refs, "tokens": int(seg.get("tokens") or 0), "shot": idx,
+                       "trim_head": int(seg.get("overlap") or 0),
+                       "source_frames": frames})
+    order = tv.order_from_scenes(name, brand, scenes, assets=assets, kind="splice", source=str(spliced or ""))
+    order["jobs"] = jobs                      # сколько заданий уйдёт в GPU: части считаются отдельно
+    tv.order_update(order)
+    return order
 
 
 def script_to_text(script):

@@ -259,6 +259,9 @@ def order_from_scenes(name, brand_id, scenes, assets=None, kind="splice", source
              "scenes": [dict(s, index=i) for i, s in enumerate(scenes)],
              "assets": list(assets or []), "source": source,
              "actual_seconds": round(frames / FPS, 3), "frames_total": frames, "frames_requested": frames,
+             # что реально видно в программе: кадры, повторяющие конец предыдущего шота, в неё не входят,
+             # а хвост сетки (trim_tail) к видимым не относится — он лишь срезает лишнее у файла
+             "visible_frames": sum(int(s.get("frames") or 0) - int(s.get("trim_head") or 0) for s in scenes),
              "created": time.time(), "status": "draft", "playlist": [], "dupes": []}
     _write(os.path.join(_dir("orders"), order["id"] + ".json"), order)
     return order
@@ -577,6 +580,8 @@ def scene_key(order, brand, scene):
     import hashlib
     r = normalize_render(brand.get("render"))
     payload = {"prompt": scene.get("prompt") or "", "frames": int(scene.get("frames") or 0),
+               "parts": [[str(p.get("prompt") or ""), int(p.get("frames") or 0)]
+                         for p in (scene.get("parts") or [])],
                "refs": [str(x) for x in (scene.get("refs") or [])], "seed": int(r["seed"]) + int(scene["index"]),
                "render": {k: r[k] for k in ("model", "clip", "vae", "audio_vae", "width", "height", "steps",
                                             "piflow_steps", "sampler", "scheduler", "no_audio")},
@@ -633,12 +638,28 @@ def _project_for_scene(order, brand, scene):
     """A normal pack project for one scene, so cache/takes/upscale keep working."""
     pid = scene_project_id(order["id"], scene["index"])
     r = normalize_render(brand.get("render"))
-    segments = [{"id": "s1", "name": f'{scene["kind"]} {scene["index"] + 1}', "frames": int(scene["frames"]),
-                 "prompt": scene.get("prompt") or "", "refs": list(scene.get("refs") or []), "link": "cut", "gap": 0,
-                 **({"overlap": int(scene["overlap"])} if scene.get("overlap") else {})}]
+    parts = scene.get("parts") or []
+    if parts:
+        # Шот, разбитый из-за бюджета токенов, — ОДИН проект с несколькими отрезками: продолжение здесь
+        # настоящее (H3 переносит латенты через перекрытие), а не запись link: extend между проектами.
+        segments = []
+        for k, p in enumerate(parts):
+            cont = bool(k and int(p.get("overlap") or 0))
+            seg = {"id": f"s{k + 1}", "name": f'{scene["kind"]} {scene["index"] + 1}.{k + 1}',
+                   "frames": int(p["frames"]), "prompt": str(p.get("prompt") or scene.get("prompt") or ""),
+                   "refs": list(p.get("refs") or scene.get("refs") or []), "gap": 0,
+                   "link": "extend" if cont else "cut"}
+            if cont:
+                seg["overlap_blocks"] = 1
+            segments.append(seg)
+    else:
+        segments = [{"id": "s1", "name": f'{scene["kind"]} {scene["index"] + 1}', "frames": int(scene["frames"]),
+                     "prompt": scene.get("prompt") or "", "refs": list(scene.get("refs") or []), "link": "cut",
+                     "gap": 0, **({"overlap": int(scene["overlap"])} if scene.get("overlap") else {})}]
     budget = int(order.get("frames_requested") or 0)
     before = sum(int(s["frames"]) for s in order.get("scenes", []) if s["index"] < scene["index"])
     end = max(0, min(int(scene["frames"]), budget - before)) if budget else 0
+    timeline = sum(int(s["frames"]) for s in segments)      # сетка может быть длиннее шота на хвост
     settings = {"model_preset": "tv", "seed": r["seed"] + int(scene["index"]), "auto_random_seed": False,
                 "fps": FPS, "quality": "final", "final_mode": "full", "steps": r["steps"],
                 "piflow_steps": r["piflow_steps"], "cfg": 1, "sampler": r["sampler"] or "", "scheduler":
@@ -654,7 +675,8 @@ def _project_for_scene(order, brand, scene):
     return {"version": 1, "id": pid, "name": f'{order["id"]} · {scene["index"] + 1}', "settings": settings,
             "model_presets": {"tv": preset}, "assets": list(order.get("assets") or []), "segments": segments,
             "cards": {k: dict(v) for k, v in cards["snaps"].items()},
-            "end_mode": "fixed" if end and end < int(scene["frames"]) else "auto", "end": int(end),
+            "end_mode": "fixed" if end and end < timeline else "auto",
+            "end": int(end if end and end < timeline else 0),
             "audio": {"clips": [], "video_volume": 0.0 if r["no_audio"] else 1.0, "input_ref": None},
             "run": {"operation": "full", "export_stream": True, "no_audio": bool(r["no_audio"]),
                     "export_colour": False}}
@@ -785,6 +807,35 @@ def cta_card(order, brand, out=None, text=None, seconds=None, logo=None):
     return {"ok": True, "file": str(out), "seconds": info["seconds"], "text": txt}
 
 
+def trim_clip(path, out, head_frames=0, tail_frames=0):
+    """Клип без служебных кадров: срезать начало и конец на заданное число кадров (сетка H3/перекрытия).
+
+    Сцены AI TV — независимые проекты, поэтому общие кадры стыка (перекрытие шотов) и хвост сетки
+    последней части существуют в файле, но в программе их быть не должно: иначе граница шота повторяет
+    кадры дважды. Режем по кадрам, а не по секундам, чтобы стык остался точным.
+    """
+    path = str(path)
+    info = probe(path)
+    total = int(round(float(info["seconds"]) * float(info["fps"] or FPS)))
+    head = max(0, int(head_frames or 0))
+    tail = max(0, int(tail_frames or 0))
+    if head + tail >= total - 1:
+        raise ValueError("AI TV: срезать больше, чем есть в клипе")
+    if not head and not tail:
+        return {"ok": True, "file": path, "seconds": info["seconds"], "trimmed": False}
+    keep = total - head - tail
+
+    def build(tmp):
+        subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", path, "-filter_complex",
+                        f"[0:v]trim=start_frame={head}:end_frame={head + keep},setpts=PTS-STARTPTS[v]",
+                        "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
+                       check=True, capture_output=True)
+
+    got = _export(out, build, minimum=max(0.1, keep / float(info["fps"] or FPS) * 0.8))
+    return {"ok": True, "file": str(out), "seconds": got["seconds"], "trimmed": True, "frames": keep}
+
+
 def build_program(order_id, out=None, width=None, height=None, logo=None):
     """Готовая программа: сцены по порядку, вставки — монтажными карточками, без дыр и заглушек."""
     order = order_get(order_id)
@@ -803,6 +854,12 @@ def build_program(order_id, out=None, width=None, height=None, logo=None):
             continue
         if not path or not os.path.isfile(str(path)):
             missing.append(scene["index"])
+            continue
+        head, tail = int(scene.get("trim_head") or 0), int(scene.get("trim_tail") or 0)
+        if head or tail:                      # стыки не повторяют кадры: режем служебное внутри сцены
+            cut = os.path.join(_dir("export"), f"{slug(order['id'])}-s{scene['index'] + 1:02d}-trim.mp4")
+            got = trim_clip(path, cut, head, tail)
+            files.append(got["file"])
             continue
         files.append(str(path))
     if missing:

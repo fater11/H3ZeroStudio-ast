@@ -2304,6 +2304,8 @@ def freeze_segment(project_id, key):
             raise FileNotFoundError(f"cache/seg_{key}.pt not found (cache cleared?) — generate the segment again")
         shutil.copy2(src, dst + ".part")
         media.replace_file(dst + ".part", dst)
+    from . import h3s_store as store
+    store.protect_frozen_media(d, key)
     data = torch.load(dst, map_location="cpu", weights_only=True)
     frames = core.frames_for_latent(int(data["v"].shape[2]))
     out = {"key": key, "frames": frames, "file": view_ref(sub + "/frozen", f"seg_{key}.pt"), "created": int(time.time())}
@@ -3052,9 +3054,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                              + ", ".join(absent) + ". Сначала нажмите «Генерировать / Продлить».")
         if operation == "colour" and not studio_mode:
             raise ValueError("H3ZeroStudio: отдельная цветокоррекция выключена для этого сохранения")
-        if studio_mode and any(frozen):
-            raise ValueError("H3ZeroStudio: отдельная сборка Studio с зафиксированными дублями пока не поддерживается; "
-                             "используйте «Полный запуск (совместимость)».")
         log(f"post-production {operation}: all {len(items)} AV checkpoints exist, diffusion disabled")
     # Bridge/span regeneration must never silently regenerate clips within its
     # required context. Clips after the bridge window were excluded above.
@@ -3293,9 +3292,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # decoding the whole film into one float32 timeline), but it returns a one-frame IMAGE and
     # skips the classic per-segment media pass — so it stays opt-in here and the editor asks for
     # it explicitly (Save Video and the automatic assembly both set export_pipe).
-    if operation == "assemble" and (proj.get("run") or {}).get("export_pipe") is True:
+    if operation == "assemble":
         reason = ""
-        if first or len(items) != len(all_items) or any(ukeys) or any(frozen) or reg_plans:
+        if first or len(items) != len(all_items) or any(ukeys) or reg_plans:
             reason = "частичная сборка, апскейл или сложный монтаж"
         elif audio_vae is None:
             reason = "не подключён audio_vae для звука отрезков"
@@ -3303,8 +3302,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             from . import h3s_stream_export as pipe_export
             plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode)
             if plan and plan.get("no_colour"):
-                log("потоковый экспорт: цветокоррекция не подготовлена для отрезков "
-                    + ", ".join(str(i + 1) for i in plan["no_colour"]) + " — они поедут без цветового слоя")
+                log("Streaming Studio: preparing missing colour caches during encoding")
             if plan and plan.get("frozen_preview"):
                 log("потоковый экспорт: у зафиксированных отрезков "
                     + ", ".join(str(i + 1) for i in plan["frozen_preview"])
@@ -3312,12 +3310,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             if plan is not None:
                 try:
                     notify("phase", seg=max(0, len(items) - 1), phase="audio_mix")
-                    out_audio = polish_final_audio(
-                        pipe_export.mixed_audio(plan, proj, stitch_audio, normalize_level), s)
-                    encoder = pipe_export.select_encoder()
-                    log(f"FFmpeg pipe: automatic encoder {'NVIDIA NVENC' if encoder == 'nvenc' else 'CPU H.264'}")
                     seam_pipe = core.audio_seam_params(proj)
                     norm_tag = audio_cache_tag(s)
+                    out_audio = pipe_export.cached_audio(plan, seam_pipe, norm_tag, lambda: polish_final_audio(
+                        pipe_export.mixed_audio(plan, proj, stitch_audio, normalize_level), s))
+                    encoder = pipe_export.select_encoder()
+                    log(f"FFmpeg pipe: automatic encoder {'NVIDIA NVENC' if encoder == 'nvenc' else 'CPU H.264'}")
                     pipe_key = hashlib.sha256((plan["tag"] + "|" + encoder + "|" + norm_tag + "|"
                                                + json.dumps(seam_pipe, sort_keys=True)).encode()).hexdigest()[:16]
                     pipe_name = f"full_{pipe_key}.mp4"
@@ -3330,6 +3328,17 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                         spent = time.perf_counter() - pipe_t0
                         notify("phase", seg=max(0, len(items) - 1), phase="export_encode",
                                fd=done, fn=total, eta=round(spent * (total - done) / max(1, done), 1))
+                    def render_export(enc):
+                        if studio_mode or not core.level_lock_frames(proj):
+                            try:
+                                smart = pipe_export.smart_render(plan, pipe_path, out_audio, enc, pipe_progress)
+                                if smart is not None:
+                                    return smart
+                            except Exception as exc:
+                                comfy.model_management.throw_exception_if_processing_interrupted()
+                                log(f"Smart export unavailable ({exc}); using RGB pipe")
+                        return pipe_export.render(plan, pipe_path, out_audio, encoder=enc, progress=pipe_progress)
+
                     if os.path.isfile(pipe_path):
                         import numpy as np
                         frame = media.sample_video_frames(pipe_path, [0], plan["width"], plan["height"])
@@ -3337,14 +3346,14 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                         log("FFmpeg pipe: using cached final MP4 without decoding full film")
                     else:
                         try:
-                            images = pipe_export.render(plan, pipe_path, out_audio, encoder=encoder, progress=pipe_progress)
+                            images = render_export(encoder)
                         except Exception as gpu_error:
                             if encoder != "nvenc":
                                 raise
                             log(f"FFmpeg pipe: NVENC failed ({gpu_error}); retrying CPU pipe encoder")
                             notify("warn", msg="NVENC недоступен при экспорте. Продолжаем потоковое сохранение через CPU.")
                             encoder = "cpu"
-                            pipe_key = hashlib.sha256((plan["tag"] + "|cpu|" +
+                            pipe_key = hashlib.sha256((plan["tag"] + "|cpu|" + norm_tag + "|" +
                                 json.dumps(seam_pipe, sort_keys=True)).encode()).hexdigest()[:16]
                             pipe_name = f"full_{pipe_key}.mp4"
                             pipe_path = os.path.join(d, pipe_name)
@@ -3353,7 +3362,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 frame = media.sample_video_frames(pipe_path, [0], plan["width"], plan["height"])
                                 images = torch.from_numpy(np.array(frame, copy=True)).float().div_(255.0)
                             else:
-                                images = pipe_export.render(plan, pipe_path, out_audio, encoder=encoder, progress=pipe_progress)
+                                images = render_export(encoder)
                         log(f"FFmpeg pipe: encoded {plan['frames']} frames from {len(items)} cached takes "
                             f"without the decoded/stitch float32 disk chains in {time.perf_counter() - pipe_t0:.1f}s")
                     # Preserve the full ComfyUI LATENT output of classic assembly.
@@ -3848,7 +3857,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         # decode + frame-by-frame Lab processing without altering the AV latent.
         # Partial/face/upscaled/frozen runs use the unmodified path.
         studio_cache_key, studio_cached = None, None
-        if (studio_mode and use_cache and first == 0 and not frozen[i] and not ukeys[i]
+        if (studio_mode and use_cache and first == 0 and not ukeys[i]
                 and not fr_for(i) and (i == 0 or studio_cache_prev is not None)):
             from . import h3s_studio_cache as studio_cache
             studio_cache_key = studio_cache.identity(

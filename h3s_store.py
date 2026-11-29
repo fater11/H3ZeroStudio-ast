@@ -261,10 +261,51 @@ def master_path(d, key, w, h):
     return os.path.join(take_dir(d, key), f"m_{int(w)}x{int(h)}.mp4")
 
 
+def frozen_media_dir(d, key):
+    return os.path.join(d, "frozen", "media", str(key))
+
+
+def protect_frozen_media(d, key):
+    """Preserve available immutable take media independently of cache clearing."""
+    if not os.path.isfile(os.path.join(d, "frozen", f"seg_{key}.pt")):
+        return
+    src = take_dir(d, key)
+    dst = frozen_media_dir(d, key)
+    if not os.path.isdir(src):
+        return
+    for name in os.listdir(src):
+        if not (name == "audio.pt" or (name.startswith("m_") and
+                name.endswith((".mp4", ".mp4.json", "_last.pt")))):
+            continue
+        target = os.path.join(dst, name)
+        if os.path.isfile(target):
+            continue
+        try:
+            os.makedirs(dst, exist_ok=True)
+            source = os.path.join(src, name)
+            # Same-volume hardlink avoids duplicating large immutable masters.
+            try:
+                os.link(source, target)
+            except OSError:
+                if not os.path.isfile(target):
+                    shutil.copy2(source, target + ".part")
+                    os.replace(target + ".part", target)
+        except OSError as exc:
+            log(f"take {key}: frozen media preservation failed ({exc})")
+
+
+def readable_master_path(d, key, w, h):
+    p = master_path(d, key, w, h)
+    protected = os.path.join(frozen_media_dir(d, key), os.path.basename(p))
+    if os.path.isfile(os.path.join(d, "frozen", f"seg_{key}.pt")) and os.path.isfile(protected):
+        return protected
+    return p
+
+
 def load_master(d, key, v):
     """Frames of the take decoded earlier (no VAE), or None. v: the latent they must belong to."""
     w, h = int(v.shape[-1]) * 16, int(v.shape[-2]) * 16
-    p = master_path(d, key, w, h)
+    p = readable_master_path(d, key, w, h)
     try:
         with open(p + ".json", "r", encoding="utf-8") as f:
             meta = json.load(f)
@@ -300,8 +341,16 @@ def save_master(d, key, v, frames, fps=24):
         log(f"take {key}: master not written ({e})")
 
 
-def load_wave(d, key):
+def readable_wave_path(d, key):
     p = os.path.join(take_dir(d, key), "audio.pt")
+    protected = os.path.join(frozen_media_dir(d, key), "audio.pt")
+    if os.path.isfile(os.path.join(d, "frozen", f"seg_{key}.pt")) and os.path.isfile(protected):
+        p = protected
+    return p
+
+
+def load_wave(d, key):
+    p = readable_wave_path(d, key)
     try:
         x = torch.load(p, map_location="cpu", weights_only=True)
         return x["w"], int(x["sr"])
@@ -440,6 +489,11 @@ def clear(d, takes=False):
     n = 0
     if not os.path.isdir(d):
         return 0
+    # Migrate older frozen takes before deleting their ordinary masters.
+    if takes and os.path.isdir(os.path.join(d, "frozen")):
+        for name in os.listdir(os.path.join(d, "frozen")):
+            if name.startswith("seg_") and name.endswith(".pt"):
+                protect_frozen_media(d, name[4:-3])
     for name in os.listdir(d):
         p = os.path.join(d, name)
         if os.path.isdir(p):

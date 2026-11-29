@@ -13,6 +13,8 @@ import tempfile
 import subprocess
 import hashlib
 import json
+import threading
+from functools import lru_cache
 
 import torch
 
@@ -23,7 +25,8 @@ from . import h3s_studio_cache as studio_cache
 TAIL = 32  # enough for Studio bridge's 16 before + 28 after
 
 
-def select_encoder():
+@lru_cache(maxsize=4)
+def _probe_encoder(epoch):
     """Automatically use a usable NVENC, never just a compiled-in codec name."""
     import imageio_ffmpeg
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
@@ -40,6 +43,19 @@ def select_encoder():
     except (OSError, subprocess.TimeoutExpired):
         pass
     return "cpu"
+
+
+def select_encoder():
+    # Re-probe occasionally: an unavailable encoder is not a permanent verdict.
+    return _probe_encoder(int(time.monotonic() // 60))
+
+
+def _file_stamp(path):
+    try:
+        st = os.stat(path)
+        return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
 
 
 def _frozen_path(ref):
@@ -69,13 +85,16 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
     if core.lock_clips(project):
         return None, "звуковая дорожка с блокировкой требует совместимой сборки"
     sources, waves, rate, prev_studio, no_colour = [], [], None, None, []
+    audio_stamps = []
     for i, it in enumerate(items):
         key = keys[i]
         segment = project["segments"][it["index"]]
         if (core.is_footage(segment) or segment.get("upscale")
                 or segment.get("fr") or segment.get("ar")):
             return None, f"отрезок {i + 1} имеет дополнительную обработку"
-        filename = store.master_path(project_dir, key, width, height)
+        if segment.get("freeze"):
+            store.protect_frozen_media(project_dir, key)
+        filename = store.readable_master_path(project_dir, key, width, height)
         frozen_copy = None
         if not os.path.isfile(filename) and segment.get("freeze"):
             # «Зафиксировать» keeps the latent and the editor MP4 under frozen/, out of reach of
@@ -102,16 +121,13 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
         if int(wav[1]) != rate:
             return None, f"частота звука отрезка {i + 1} отличается"
         waves.append(wav[0])
+        audio_stamps.append(_file_stamp(store.readable_wave_path(project_dir, key)))
         colour_key = None
         if studio_mode:
             colour_key = studio_cache.identity(key, keys[0], prev_studio, it, width, height, fps)
             if not os.path.isfile(studio_cache.path_for(project_dir, colour_key)):
-                # цветокоррекция не подготовлена: это не повод отказываться от потокового экспорта —
-                # отрезок поедет без цветового слоя, а вызывающий скажет об этом в логе
-                colour_key = None
                 no_colour.append(i)
-            else:
-                prev_studio = colour_key
+            prev_studio = colour_key
         sources.append({"path": filename, "overlap": int(it.get("overlap") or 0) if i else 0,
                         "link": it.get("link", "start"), "frames": int(it["frames"]),
                         "colour_key": colour_key, "frozen_preview": bool(frozen_copy)})
@@ -123,11 +139,15 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
         return None, "пустое видео после обрезки"
     tag = hashlib.sha256(json.dumps(
         {"keys": keys, "fps": fps, "frames": total, "studio": prev_studio,
-         "sources": [(s["frames"], s["overlap"], s["link"]) for s in sources],
-         "version": "ffmpeg-pipe-v1"}, sort_keys=True).encode()).hexdigest()[:16]
+         "sources": [(s["frames"], s["overlap"], s["link"], s["colour_key"],
+                      s["frozen_preview"], os.stat(s["path"]).st_size,
+                      os.stat(s["path"]).st_mtime_ns) for s in sources],
+         "audio_stamps": audio_stamps,
+         "version": "ffmpeg-pipe-v5"}, sort_keys=True).encode()).hexdigest()[:16]
     return {"sources": sources, "waves": waves, "rate": rate, "frames": total, "fps": fps,
             "width": width, "height": height, "studio": bool(studio_mode), "tag": tag,
             "project_dir": project_dir, "no_colour": no_colour,
+            "audio_stamps": audio_stamps, "keys": keys,
             "frozen_preview": [i for i, s in enumerate(sources) if s.get("frozen_preview")]}, ""
 
 
@@ -164,6 +184,281 @@ def _write_audio(path, waveform, sample_rate):
         for start in range(0, int(samples.shape[-1]), 65536):
             block = (samples[:, start:start + 65536].T.contiguous().numpy() * 32767).astype("<i2")
             output.writeframes(block.tobytes())
+
+
+def cached_audio(plan, seam, norm_tag, make):
+    """Cache exact post-processing output, independently of video encoder/colour."""
+    stamps = plan.get("audio_stamps")
+    if not stamps or any(x is None for x in stamps):
+        return make()
+    tag = hashlib.sha256(json.dumps({
+        "version": 1, "keys": plan["keys"], "stamps": stamps,
+        "fps": plan["fps"], "frames": plan["frames"], "rate": plan["rate"],
+        "timeline": [(e["frames"], e["overlap"], e["link"]) for e in plan["sources"]],
+        "seam": seam, "normalization": norm_tag,
+    }, sort_keys=True).encode()).hexdigest()[:24]
+    folder = os.path.join(plan["project_dir"], "cache", "export_audio")
+    path = os.path.join(folder, tag + ".pt")
+    try:
+        result = torch.load(path, map_location="cpu", weights_only=True)
+        wf = result["waveform"]
+        if (isinstance(wf, torch.Tensor) and wf.ndim == 3
+                and wf.shape[-1] == round(plan["frames"] / plan["fps"] * plan["rate"])
+                and int(result["sample_rate"]) == plan["rate"]):
+            return result
+    except Exception:
+        pass
+    result = make()
+    temp = path + f".{os.getpid()}.{threading.get_ident()}.part"
+    try:
+        os.makedirs(folder, exist_ok=True)
+        torch.save(result, temp)
+        os.replace(temp, path)
+    except OSError:
+        pass
+    finally:
+        if os.path.isfile(temp):
+            os.remove(temp)
+    return result
+
+
+def _export_clip(plan, entry, count, encoder):
+    """Independent GOP, exact delivered frame interval, no audio or Python RGB tensors."""
+    import imageio_ffmpeg
+    start = int(entry["overlap"])
+    identity = {"version": 1, "source": _file_stamp(entry["path"]),
+                "path": os.path.basename(entry["path"]), "start": start, "count": count,
+                "fps": plan["fps"], "width": plan["width"], "height": plan["height"],
+                "encoder": encoder}
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+    folder = os.path.join(plan["project_dir"], "cache", "export_segments")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, key + ".mp4")
+    def valid(p):
+        try:
+            info = media.video_info(p, plan["fps"])
+            return (info["frames"] == count and info["width"] == plan["width"]
+                    and info["height"] == plan["height"] and not info["has_audio"]
+                    and abs(info["src_fps"] - plan["fps"]) < .01)
+        except Exception:
+            return False
+    if valid(path):
+        return path, True
+    temp = path + f".{os.getpid()}.{threading.get_ident()}.part.mp4"
+    fps = int(plan["fps"])
+    command = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-hide_banner",
+               "-loglevel", "error", "-i", entry["path"], "-map", "0:v:0", "-an",
+               "-vf", f"trim=start_frame={start}:end_frame={start+count},setpts=PTS-STARTPTS,format=rgb24,scale=out_color_matrix=bt709:out_range=tv",
+               "-r", str(fps), "-frames:v", str(count)]
+    if encoder == "nvenc":
+        command += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "16", "-b:v", "0", "-forced-idr", "1"]
+    else:
+        command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-x264-params", "open-gop=0"]
+    command += ["-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+                "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                "-video_track_timescale", str(fps*1000), temp]
+    try:
+        r = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           timeout=max(120, count*2))
+        if r.returncode or not valid(temp):
+            raise RuntimeError("Export segment failed: " + r.stderr.decode(errors="replace")[-1000:])
+        media.replace_file(temp, path)
+        return path, False
+    finally:
+        if os.path.isfile(temp):
+            os.remove(temp)
+
+
+def _studio_export_path(plan, identity, count, encoder):
+    key = hashlib.sha256(json.dumps({
+        "version": "studio-smart-v1", "identity": identity, "count": count,
+        "width": plan["width"], "height": plan["height"], "fps": plan["fps"],
+        "encoder": encoder,
+    }, sort_keys=True).encode()).hexdigest()[:32]
+    folder = os.path.join(plan["project_dir"], "cache", "export_segments")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, key + ".mp4")
+
+
+def _valid_export_clip(path, plan, count):
+    try:
+        meta = media.video_info(path, plan["fps"])
+        return (meta["frames"] == count and not meta["has_audio"]
+                and meta["width"] == plan["width"] and meta["height"] == plan["height"]
+                and abs(meta["src_fps"] - plan["fps"]) < .01)
+    except Exception:
+        return False
+
+
+def _encode_studio_clip(plan, path, frames, encoder):
+    import imageio_ffmpeg
+    fps = int(plan["fps"])
+    count = len(frames)
+    temp = path + f".{os.getpid()}.{threading.get_ident()}.part.mp4"
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-hide_banner",
+           "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s:v", f"{plan['width']}x{plan['height']}", "-r", str(fps),
+           "-i", "pipe:0", "-an", "-vf", "scale=out_color_matrix=bt709:out_range=tv"]
+    if encoder == "nvenc":
+        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "16", "-b:v", "0", "-forced-idr", "1"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-x264-params", "open-gop=0"]
+    cmd += ["-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-video_track_timescale", str(fps*1000), temp]
+    process = None
+    try:
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
+            for at in range(0, count, 8):
+                try:
+                    import comfy.model_management as mm
+                    mm.throw_exception_if_processing_interrupted()
+                except ImportError:
+                    pass
+                process.stdin.write(media.to_uint8(frames[at:at+8]).tobytes())
+            process.stdin.close()
+            if process.wait(timeout=max(120, count*2)) or not _valid_export_clip(temp, plan, count):
+                errors.seek(0)
+                raise RuntimeError("Studio segment encode failed: " + errors.read().decode(errors="replace")[-1000:])
+        media.replace_file(temp, path)
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        if process is not None and process.stdin is not None and not process.stdin.closed:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        if os.path.isfile(temp):
+            os.remove(temp)
+
+
+def _studio_parts(plan, encoder, progress):
+    """Conservative neighbour-aware cache: fully rendered clips including both bridges.
+    A warm cache skips colour processing, RGB decoding and video encoding entirely.
+    Cold/mixed runs retain just two neighbouring clips, not the whole movie.
+    """
+    from . import h3s_studio_color as studio
+    # A short clip can have overlapping bridge windows from both neighbours.
+    # Keep the exact established pipe path for such timelines.
+    entries = []
+    remaining = int(plan["frames"])
+    chain = ""
+    for e in plan["sources"]:
+        n = min(remaining, e["frames"] - e["overlap"])
+        if n <= 0:
+            continue
+        if not e.get("colour_key"):
+            return None
+        # Source identity is included even when the underlying take key is unchanged.
+        chain = hashlib.sha256(json.dumps([chain, e["colour_key"], _file_stamp(e["path"]),
+                                          e["overlap"], e["link"]]).encode()).hexdigest()
+        entries.append((e, n, chain))
+        remaining -= n
+        if remaining == 0:
+            break
+    if remaining or not entries:
+        return None
+    # Avoid approximating overlapping transitions or end-marker bridge semantics.
+    if any(n < 64 or n != e["frames"] - e["overlap"] for e,n,_ in entries):
+        return None
+    paths = []
+    for i, (e,n,identity) in enumerate(entries):
+        prev = entries[i-1][2] if i else None
+        nxt = entries[i+1][2] if i+1 < len(entries) else None
+        paths.append(_studio_export_path(plan, [prev,identity,nxt], n, encoder))
+    valid = [_valid_export_clip(p, plan, n) for p,(_,n,_) in zip(paths,entries)]
+    if all(valid):
+        print(f"[H3ZeroStudio] Studio smart export: {len(paths)}/{len(paths)} cached clips")
+        if progress:
+            progress(plan["frames"], plan["frames"])
+        return paths
+    reference = None
+    tail = None
+    previous = None
+    done = 0
+    tail_size = max(1, max(e["overlap"] for e,_,_ in entries))
+    def finish(i, frames):
+        nonlocal done
+        if not valid[i]:
+            _encode_studio_clip(plan, paths[i], frames, encoder)
+        done += len(frames)
+        if progress:
+            progress(done, plan["frames"])
+    for i,(e,n,_) in enumerate(entries):
+        loaded = studio_cache.load(plan["project_dir"], e["colour_key"], e["frames"])
+        if loaded is not None and (i or loaded[1] is not None):
+            frames = loaded[0]
+            if i == 0:
+                reference = torch.tensor(loaded[1], dtype=torch.float32)
+        else:
+            frames = media.read_frames(e["path"])
+            if reference is None:
+                reference = studio.stats(frames, window=36)
+                if reference is not None and len(frames) > 48:
+                    frames = studio.pull(frames, reference, 36, i+1)
+            else:
+                if e["link"] == "extend" and e["overlap"] and tail is not None:
+                    frames = studio.tone_shift(tail, frames, e["overlap"], i+1)
+                frames = studio.pull(frames, reference, e["overlap"] if e["link"] == "extend" else 0, i+1)
+            studio_cache.save(plan["project_dir"], e["colour_key"], frames, reference if i == 0 else None)
+            frames = studio_cache.quantize(frames)
+        if len(frames) != e["frames"]:
+            raise RuntimeError("Studio cached frame count mismatch")
+        tail = frames[-tail_size:].clone()
+        current = frames[e["overlap"]:e["overlap"]+n]
+        if previous is not None:
+            if e["link"] == "extend" and e["overlap"]:
+                studio.bridge_pair(previous, current)
+            finish(i-1, previous)
+        previous = current
+    finish(len(entries)-1, previous)
+    print(f"[H3ZeroStudio] Studio smart export: {sum(valid)}/{len(paths)} cached clips")
+    return paths
+
+
+def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
+    """Exact trims and validated stream-copy, including eligible Studio clips."""
+    import numpy as np
+    paths = _studio_parts(plan, encoder, progress) if plan.get("studio") else []
+    if paths is None:
+        return None
+    remaining = 0 if paths else int(plan["frames"])
+    hits = 0
+    done = 0
+    for entry in ([] if paths else plan["sources"]):
+        count = min(remaining, entry["frames"] - entry["overlap"])
+        if count <= 0:
+            continue
+        try:
+            import comfy.model_management as mm
+            mm.throw_exception_if_processing_interrupted()
+        except ImportError:
+            pass
+        path, hit = _export_clip(plan, entry, count, encoder)
+        paths.append(path)
+        hits += int(hit)
+        remaining -= count
+        done += count
+        if progress:
+            progress(done, plan["frames"])
+        if remaining == 0:
+            break
+    if remaining or not paths:
+        raise RuntimeError("Smart export timeline incomplete")
+    media.ffmpeg_concat_masters(paths, destination, plan["fps"], plan["frames"],
+                                out_audio["waveform"][0], out_audio["sample_rate"],
+                                encoder="cpu")
+    info = media.video_info(destination, plan["fps"])
+    if not info["has_audio"] or info["frames"] != plan["frames"]:
+        os.remove(destination)
+        raise RuntimeError("Smart export output invalid")
+    if not plan.get("studio"):
+        print(f"[H3ZeroStudio] Smart export: {hits}/{len(paths)} cached segments, stream-copy mux")
+    first = media.sample_video_frames(destination, [0], plan["width"], plan["height"])
+    return torch.from_numpy(np.array(first, copy=True)).float().div_(255.0)
 
 
 def render(plan, destination, out_audio, encoder="cpu", progress=None):
@@ -205,6 +500,9 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
         done = 0
         held = None
         preview = None
+        studio_ref = None
+        studio_tail = None
+        tail_size = max(1, max((e["overlap"] for e in plan["sources"]), default=0))
         with open(error_file, "w+b") as errors:
             try:
                 process = subprocess.Popen(command, stdin=subprocess.PIPE,
@@ -240,15 +538,35 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                         write_frames(held[:total - done])
                         held = None
                         break
-                    if entry["colour_key"]:
-                        loaded = studio_cache.load(plan["project_dir"], entry["colour_key"], entry["frames"])
-                        if loaded is None:
-                            raise RuntimeError(f"Studio RGB8 cache of segment {no + 1} is missing or corrupt")
-                        frames = loaded[0]
-                    else:
-                        frames = media.read_frames(entry["path"])
+                    loaded = (studio_cache.load(plan["project_dir"], entry["colour_key"], entry["frames"])
+                              if entry["colour_key"] else None)
+                    if loaded is not None and plan["studio"] and no == 0 and loaded[1] is None:
+                        # Older standalone caches may lack the original Lab anchor.
+                        # A one-scene export can still use those pixels as-is.
+                        if len(plan["sources"]) > 1:
+                            loaded = None
+                    frames = loaded[0] if loaded is not None else media.read_frames(entry["path"])
                     if int(frames.shape[0]) != entry["frames"]:
                         raise RuntimeError(f"Segment {no + 1} frames changed during export")
+                    if plan["studio"]:
+                        if loaded is not None:
+                            if studio_ref is None and loaded[1] is not None:
+                                studio_ref = torch.tensor(loaded[1], dtype=torch.float32)
+                        else:
+                            if studio_ref is None:
+                                studio_ref = studio.stats(frames, window=36)
+                                if studio_ref is not None and len(frames) > 48:
+                                    frames = studio.pull(frames, studio_ref, 36, no + 1)
+                            else:
+                                if entry["link"] == "extend" and entry["overlap"] and studio_tail is not None:
+                                    frames = studio.tone_shift(studio_tail, frames, entry["overlap"], no + 1)
+                                frames = studio.pull(frames, studio_ref,
+                                                     entry["overlap"] if entry["link"] == "extend" else 0, no + 1)
+                            if entry["colour_key"]:
+                                studio_cache.save(plan["project_dir"], entry["colour_key"], frames,
+                                                  studio_ref if no == 0 else None)
+                                frames = studio_cache.quantize(frames)
+                        studio_tail = frames[-tail_size:].clone()
                     current = frames[entry["overlap"]:]
                     if held is not None:
                         if plan["studio"] and entry["link"] == "extend" and entry["overlap"]:

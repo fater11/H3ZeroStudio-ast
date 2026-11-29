@@ -515,3 +515,29 @@ def test_editing_an_approved_prompt_resets_the_approval(tmp_path, monkeypatch):
     # новый текст от модели утверждения не требует, но старое ручное утверждение снято
     story_rows = [s for s in st["scenes"] if s["kind"] == "story"]
     assert all(s["source"] == "llm" and not s["approved"] and not s["blocked"] for s in story_rows)
+
+
+def test_trim_clip_cuts_exact_service_frames(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    src = _clip(tmp_path / "in.mp4", seconds=2.0, size="160x120", fps=24, audio=True)
+    got = tv.trim_clip(src, tmp_path / "trim.mp4", head_frames=5, tail_frames=3)
+    info = tv.probe(got["file"])
+    assert got["trimmed"] and abs(info["seconds"] * 24 - 40) <= 2       # 48 − 5 − 3 кадров
+    assert info["has_audio"]
+
+
+def test_program_does_not_repeat_the_seam_frames(tmp_path, monkeypatch):
+    """Перекрытие шота живёт в его файле ради движения, но в программе кадры стыка не повторяются."""
+    order = _order_with_render(tmp_path, monkeypatch)
+    first = _clip(tmp_path / "a.mp4", seconds=2.0, size="160x120", fps=24, audio=True)
+    second = _clip(tmp_path / "b.mp4", seconds=2.0, size="160x120", fps=24, audio=True)
+    order["scenes"] = [{"index": 0, "kind": "story", "frames": 48, "seconds": 2.0, "prompt": "a",
+                        "generated": True, "trim_head": 0},
+                       {"index": 1, "kind": "story", "frames": 48, "seconds": 2.0, "prompt": "b",
+                        "generated": True, "trim_head": 22}]
+    order["frames_requested"] = 96
+    tv.order_update(order)
+    media = [first, second]
+    monkeypatch.setattr(tv, "scene_media", lambda o: media)
+    got = tv.build_program(order["id"])
+    assert got["seconds"] == pytest.approx((48 + 26) / 24, abs=0.25)     # 74 кадра, а не 96

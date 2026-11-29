@@ -156,3 +156,92 @@ def test_pipe_export_falls_back_when_take_master_is_missing(patcher, dirs, monke
     assert result["full"]["export_pipe_used"] is False
     ref = result["full"]["video"]
     assert (Path(out) / ref["subfolder"] / ref["filename"]).is_file()
+
+
+def test_frozen_assembly_uses_pipe_after_cache_clear(patcher, dirs, monkeypatch):
+    from fakes import FakeClip, FakeVAE, FakeAudioVAE
+    from h3s import h3s_gen as gen, h3s_store as store
+    p = project(id="pipe_frozen_clear")
+    p["run"] = {"operation": "generate"}
+    _, _, _, generated = gen.run_project(patcher, FakeClip(), FakeVAE(), p, FakeAudioVAE())
+    d = str(dirs[0] / "h3labstudio" / p["id"])
+    for seg, key in zip(p["segments"], generated["keys"]):
+        seg["freeze"] = gen.freeze_segment(p["id"], key)
+    store.clear(d, takes=True)
+    for key in generated["keys"]:
+        assert os.path.isfile(store.readable_master_path(d, key, 96, 64))
+        assert store.load_wave(d, key) is not None
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Frozen export must not sample or decode VAE")
+    monkeypatch.setattr(gen, "sample_segment", forbidden)
+    monkeypatch.setattr(gen, "decode_video", forbidden)
+    monkeypatch.setattr(gen, "decode_audio", forbidden)
+    monkeypatch.setattr(pipe, "select_encoder", lambda: "cpu")
+    p["run"] = {"operation": "assemble", "export_pipe": True}
+    _, _, _, result = gen.run_project(patcher, FakeClip(), FakeVAE(), p, FakeAudioVAE())
+    assert result["full"]["export_pipe_used"] is True
+    ref = result["full"]["video"]
+    assert media.video_info(str(dirs[0] / ref["subfolder"] / ref["filename"]))["has_audio"]
+    monkeypatch.setattr(pipe, "render", forbidden)
+    _, _, _, again = gen.run_project(patcher, FakeClip(), FakeVAE(), p, FakeAudioVAE())
+    assert again["full"]["export_pipe_used"] is True
+    assert again["full"]["key"] == result["full"]["key"]
+
+
+def test_smart_export_reuses_unchanged_clips(tmp_path, monkeypatch):
+    a, b = str(tmp_path / "smart_a.mp4"), str(tmp_path / "smart_b.mp4")
+    media.write_mp4(a, torch.zeros(16, 64, 96, 3), fps=24)
+    media.write_mp4(b, torch.ones(16, 64, 96, 3) * 0.6, fps=24)
+    plan = {"project_dir": str(tmp_path), "sources": [
+        {"path": a, "frames": 16, "overlap": 0, "link": "start", "colour_key": None},
+        {"path": b, "frames": 16, "overlap": 4, "link": "extend", "colour_key": None}],
+        "width": 96, "height": 64, "fps": 24, "frames": 28, "studio": False}
+    audio = {"waveform": torch.zeros(1, 2, 56000), "sample_rate": 48000}
+    dest = str(tmp_path / "smart_first.mp4")
+    pipe.smart_render(plan, dest, audio)
+    assert media.video_info(dest)["frames"] == 28
+    assert media.video_info(dest)["has_audio"]
+    decoded = media.read_frames(dest)
+    assert float(decoded[:16].mean()) < .1
+    assert float(decoded[16:].mean()) > .4
+    original = pipe._export_clip
+    seen = []
+    def tracked(*args, **kwargs):
+        result = original(*args, **kwargs)
+        seen.append(result[1])
+        return result
+    monkeypatch.setattr(pipe, "_export_clip", tracked)
+    pipe.smart_render(plan, str(tmp_path / "smart_second.mp4"), audio)
+    assert seen == [True, True]
+    media.write_mp4(b, torch.ones(16, 64, 96, 3) * 0.8, fps=24)
+    seen.clear()
+    pipe.smart_render(plan, str(tmp_path / "smart_third.mp4"), audio)
+    assert seen == [True, False]
+
+
+def test_studio_smart_warm_cache_skips_rgb(tmp_path, monkeypatch):
+    from h3s import h3s_studio_cache as sc
+    a, b = str(tmp_path / "a.mp4"), str(tmp_path / "b.mp4")
+    x = torch.linspace(.15, .5, 80).view(80,1,1,1).expand(80,64,96,3).clone()
+    y = torch.linspace(.4, .7, 84).view(84,1,1,1).expand(84,64,96,3).clone()
+    media.write_mp4(a, x, fps=24)
+    media.write_mp4(b, y, fps=24)
+    plan = {"project_dir": str(tmp_path), "sources": [
+        {"path": a, "frames": 80, "overlap": 0, "link": "start", "colour_key": "studio-a"},
+        {"path": b, "frames": 84, "overlap": 16, "link": "extend", "colour_key": "studio-b"}],
+        "width": 96, "height": 64, "fps": 24, "frames": 148, "studio": True}
+    audio = {"waveform": torch.zeros(1,2,296000), "sample_rate": 48000}
+    first = str(tmp_path / "first.mp4")
+    assert pipe.smart_render(plan, first, audio) is not None
+    assert media.video_info(first)["frames"] == 148
+    assert media.video_info(first)["has_audio"]
+    expected = media.read_frames(first)
+    original = media.read_frames
+    def forbidden(*args, **kwargs):
+        raise AssertionError("warm Studio export must not decode source RGB or encode again")
+    monkeypatch.setattr(media, "read_frames", forbidden)
+    monkeypatch.setattr(sc, "load", forbidden)
+    monkeypatch.setattr(pipe, "_encode_studio_clip", forbidden)
+    second = str(tmp_path / "second.mp4")
+    assert pipe.smart_render(plan, second, audio) is not None
+    assert torch.equal(expected, original(second))

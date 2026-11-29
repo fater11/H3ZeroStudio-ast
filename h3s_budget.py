@@ -119,12 +119,11 @@ def parts_for(frames, tokens, budget, overlap=22, min_frames=124, max_frames=362
         cursor += parts[-1]["new"]
         if len(parts) > 512:
             break
-    if parts and cursor > frames:                          # trim the tail so the shot ends where it did
-        over = cursor - frames
-        last = parts[-1]
-        cut = min(over, max(0, last["new"] - 5))
-        last["frames"] -= cut
-        last["new"] -= cut
+    # Хвост не подрезаем: кадры каждой части остаются на сетке H3. Лишние кадры последней части
+    # (сетка длиннее шота) записываются как `tail` и срезаются маркером конца при монтаже — иначе
+    # последняя часть уезжала с сетки и H3 получал длину, которой в модели нет.
+    if parts and cursor > frames:
+        parts[-1]["tail"] = cursor - frames
     for part in parts:
         part["tail"] = (part["start"] + part["frames"]) - min(frames, part["start"] + part["new"]
                                                               + (part["overlap"] if part["index"] else 0))
