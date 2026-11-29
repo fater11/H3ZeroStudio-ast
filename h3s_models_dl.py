@@ -226,6 +226,57 @@ MANIFEST: list[dict[str, Any]] = [
         "optional": True,
         "verified": True,
     },
+    {'id': 'whisper_tiny',
+     'group': 'speech',
+     'label': 'Whisper Tiny — быстрый черновой анализ пауз (многоязычный)',
+     'folder': 'whisper',
+     'filename': 'faster-whisper-tiny',
+     'url': 'https://huggingface.co/Systran/faster-whisper-tiny/resolve/main/model.bin',
+     'files': [{'filename': 'model.bin',
+                'url': 'https://huggingface.co/Systran/faster-whisper-tiny/resolve/main/model.bin'},
+               {'filename': 'config.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-tiny/resolve/main/config.json'},
+               {'filename': 'tokenizer.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-tiny/resolve/main/tokenizer.json'}],
+     'size_bytes': 78000000,
+     'size_label': '~78 MB',
+     'optional': True,
+     'verified': True,
+     'alternatives': []},
+    {'id': 'whisper_base',
+     'group': 'speech',
+     'label': 'Whisper Base — баланс скорости и точности (многоязычный)',
+     'folder': 'whisper',
+     'filename': 'faster-whisper-base',
+     'url': 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/model.bin',
+     'files': [{'filename': 'model.bin',
+                'url': 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/model.bin'},
+               {'filename': 'config.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/config.json'},
+               {'filename': 'tokenizer.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/tokenizer.json'}],
+     'size_bytes': 149000000,
+     'size_label': '~149 MB',
+     'optional': True,
+     'verified': True,
+     'alternatives': []},
+    {'id': 'whisper_small',
+     'group': 'speech',
+     'label': 'Whisper Small — точнее для русского вокала (многоязычный)',
+     'folder': 'whisper',
+     'filename': 'faster-whisper-small',
+     'url': 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin',
+     'files': [{'filename': 'model.bin',
+                'url': 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin'},
+               {'filename': 'config.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/config.json'},
+               {'filename': 'tokenizer.json',
+                'url': 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/tokenizer.json'}],
+     'size_bytes': 486000000,
+     'size_label': '~486 MB',
+     'optional': True,
+     'verified': True,
+     'alternatives': []}
 ]
 
 GROUPS = (
@@ -234,6 +285,7 @@ GROUPS = (
     ("accel", "Ускорители (опционально)"),
     ("control", "ControlNet и препроцессоры (опционально)"),
     ("face", "Рефайн лица (опционально)"),
+    ("speech", "Распознавание слов — faster-whisper CPU (для «Серии»)"),
 )
 
 _UA = "H3ZeroStudio-models/1.0"
@@ -369,6 +421,32 @@ def find_installed(folder: str, names, expected: int | None = None) -> str | Non
     return None
 
 
+def _bundle_root(m: dict[str, Any]) -> str:
+    return safe_target_path(m["folder"], m["filename"])
+
+
+def _bundle_installed(m: dict[str, Any]) -> str | None:
+    """All components must exist; a partial CTranslate2 directory is not a model."""
+    root = _bundle_root(m)
+    if all(os.path.isfile(os.path.join(root, f["filename"]))
+           and os.path.getsize(os.path.join(root, f["filename"])) > 0 for f in m["files"]):
+        return root
+    return None
+
+
+def _bundle_partial(m: dict[str, Any]) -> dict[str, Any] | None:
+    root = _bundle_root(m)
+    paths = [os.path.join(root, f["filename"]) for f in m["files"]]
+    part_bytes = sum(os.path.getsize(p) for path in paths for p in (path, path + ".part")
+                     if os.path.isfile(p))
+    return {"bytes": part_bytes, "path": root} if part_bytes else None
+
+
+def _bundle_discard_parts(m: dict[str, Any]) -> bool:
+    return all(_rm_part(os.path.join(_bundle_root(m), f["filename"]) + ".part")
+               for f in m["files"])
+
+
 def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Installed/missing (+ partial .part) for each manifest entry."""
     out = []
@@ -376,14 +454,17 @@ def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     required_missing = 0
     for m in (items or MANIFEST):
         names = _names_for(m)
-        path = find_installed(m["folder"], names)
+        path = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], names)
         part = None
         try:
-            dest = safe_target_path(m["folder"], m["filename"])
-            part_path = dest + ".part"
-            if os.path.isfile(part_path):
-                part = {"bytes": os.path.getsize(part_path), "path": part_path}
-        except Exception:
+            if m.get("files"):
+                part = _bundle_partial(m) if not path else None
+            else:
+                dest = safe_target_path(m["folder"], m["filename"])
+                part_path = dest + ".part"
+                if os.path.isfile(part_path):
+                    part = {"bytes": os.path.getsize(part_path), "path": part_path}
+        except OSError:
             part = None
         st = "installed" if path else ("partial" if part else "missing")
         if path:
@@ -475,7 +556,8 @@ def cancel(mid: str, discard: bool = False) -> dict[str, Any]:
             return {"ok": True, "job": dict(j)}
     if not discard:
         return {"ok": False, "error": "no job"}
-    gone = _rm_part(_part_path(mid))
+    m = by_id(mid)
+    gone = _bundle_discard_parts(m) if m and m.get("files") else _rm_part(_part_path(mid))
     with _lock:
         j = _jobs.get(mid)
         if j:
@@ -498,7 +580,7 @@ def start(mid: str) -> dict[str, Any]:
         if cur and cur.get("state") in ("running", "cancelling", "queued"):
             return {"ok": False, "error": "already running", "job": dict(cur)}
         dest = safe_target_path(m["folder"], m["filename"])
-        hit = find_installed(m["folder"], _names_for(m))
+        hit = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], _names_for(m))
         if hit:
             return {"ok": True, "already": True, "path": hit}
         job = {
@@ -518,7 +600,7 @@ def start_all(include_optional: bool = False) -> dict[str, Any]:
         if m.get("optional") and not include_optional:
             skipped.append(m["id"])
             continue
-        if find_installed(m["folder"], _names_for(m)):
+        if (_bundle_installed(m) if m.get("files") else find_installed(m["folder"], _names_for(m))):
             skipped.append(m["id"])
             continue
         r = start(m["id"])
@@ -529,8 +611,86 @@ def start_all(include_optional: bool = False) -> dict[str, Any]:
     return {"ok": True, "started": started, "skipped": skipped}
 
 
+def _run_bundle(mid: str, m: dict[str, Any]) -> None:
+    """Download each CTranslate2 component with resume. Never expose an incomplete bundle as installed."""
+    with _lock:
+        job = _jobs[mid]
+        job["state"] = "running"
+    root = _bundle_root(m)
+    os.makedirs(root, exist_ok=True)
+    try:
+        complete = 0
+        for entry in m["files"]:
+            target = os.path.join(root, entry["filename"])
+            if os.path.isfile(target) and os.path.getsize(target) > 0:
+                complete += os.path.getsize(target)
+                continue
+            part = target + ".part"
+            have = os.path.getsize(part) if os.path.isfile(part) else 0
+            headers = {"User-Agent": _UA}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            req = urllib.request.Request(entry["url"], headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                if have and resp.status == 200:
+                    have = 0
+                total = 0
+                cr = resp.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try:
+                        total = int(cr.rsplit("/", 1)[-1])
+                    except ValueError:
+                        pass
+                elif resp.headers.get("Content-Length"):
+                    total = have + int(resp.headers["Content-Length"])
+                with open(part, "ab" if have else "wb") as f:
+                    while True:
+                        with _lock:
+                            stop = bool(job.get("cancel"))
+                        if stop:
+                            break
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        have += len(chunk)
+                        with _lock:
+                            job["downloaded"] = complete + have
+                    if stop:
+                        break
+                if stop:
+                    break
+                if total and have != total:
+                    raise RuntimeError(f"Неполный файл {entry['filename']}: {have}/{total}")
+            if not have:
+                raise RuntimeError(f"Пустой файл {entry['filename']}")
+            os.replace(part, target)
+            complete += have
+        with _lock:
+            stopped = bool(job.get("cancel"))
+            discard = bool(job.get("discard"))
+        if stopped:
+            if discard:
+                _bundle_discard_parts(m)
+            with _lock:
+                job.update(state="cancelled" if discard else "paused",
+                           speed=0.0, finished=time.time())
+            return
+        if not _bundle_installed(m):
+            raise RuntimeError("Whisper: не все компоненты модели скачаны")
+        with _lock:
+            job.update(state="done", downloaded=complete, total=complete,
+                       speed=0.0, finished=time.time(), path=root)
+    except Exception as e:
+        with _lock:
+            job.update(state="error", speed=0.0, error=str(e)[:500], finished=time.time())
+
+
 def _run_download(mid: str) -> None:
     m = by_id(mid)
+    if m and m.get("files"):
+        _run_bundle(mid, m)
+        return
     with _lock:
         job = _jobs[mid]
         job["state"] = "running"
@@ -671,7 +831,7 @@ def reveal(mid: str = "") -> dict[str, Any]:
         m = by_id(mid)
         if not m:
             raise ValueError("Неизвестная модель")
-        found = find_installed(m["folder"], _names_for(m))
+        found = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], _names_for(m))
         if found:
             target = found
         else:
@@ -700,13 +860,23 @@ def remove(mid: str) -> dict[str, Any]:
     if job and job.get("state") in ("running", "queued", "cancelling"):
         raise RuntimeError("Сначала остановите загрузку")
     removed = []
-    found = find_installed(m["folder"], _names_for(m))
-    if found and os.path.isfile(found):
+    found = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], _names_for(m))
+    if m.get("files"):
+        root = _bundle_root(m)
+        for f in m["files"]:
+            for path in (os.path.join(root, f["filename"]),
+                         os.path.join(root, f["filename"] + ".part")):
+                if os.path.isfile(path):
+                    os.remove(path)
+                    removed.append(path)
+        if os.path.isdir(root) and not os.listdir(root):
+            os.rmdir(root)
+    elif found and os.path.isfile(found):
         os.remove(found)
         removed.append(found)
     try:
         part = safe_target_path(m["folder"], m["filename"]) + ".part"
-        if os.path.isfile(part):
+        if not m.get("files") and os.path.isfile(part):
             os.remove(part)
             removed.append(part)
     except Exception:

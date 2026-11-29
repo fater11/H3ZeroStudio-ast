@@ -288,12 +288,23 @@ export function installMenus(Editor, { C, h, ICON }) {
 
     // ---------------------------------------------------------------- «Сохранить видео»
     /** opt.mode: "all" | "range" | "clip" (opt.i). */
+    /** Сколько отрезков готово подряд: ровно их можно собрать и сохранить, не дожидаясь остальных. */
+    saveReadyPrefix() {
+      let k = 0;
+      for (; k < this.p.segments.length; k += 1) {
+        if (!this.p.segments[k]?.result?.video || this.isStale(k)) break;
+      }
+      return k;
+    },
+
     saveDialog(opt = {}) {
       this.closeSaveDialog();
       const fullOk = this.fullCurrent();
       const its = this.items();
       const allReady = () => this.genCount() > 0 && its.length >= this.genCount() && its.slice(0, this.genCount()).every((it, k) =>
         !!this.p.segments[k]?.result?.video && !this.isStale(k));
+      const doneN = this.saveReadyPrefix();                    // готовый префикс: его сохраняем и без остальных
+      const prefixEnd = doneN ? its[doneN - 1].end : 0;
       let mode = opt.mode || (fullOk || allReady() ? "all" : this.seg()?.result?.video ? "clip" : "all");
       let ci = opt.i ?? Math.max(0, this.sel);
       const ld = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } };
@@ -332,7 +343,9 @@ export function installMenus(Editor, { C, h, ICON }) {
       renderHistory();
       const vEnd = this.totalFrames();
       const fIn = h("input", { class: "h3l-in sm", type: "number", step: "0.1", min: 0, value: ((this._rangeIn ?? 0) / C.FPS).toFixed(2) });
-      const fOut = h("input", { class: "h3l-in sm", type: "number", step: "0.1", min: 0, value: ((this._rangeOut ?? vEnd) / C.FPS).toFixed(2) });
+      // Фрагмент по умолчанию заканчивается там, где кончается готовое: тянуть ползунок в неснятую часть незачем
+      const rangeEnd = doneN && doneN < this.p.segments.length ? prefixEnd : vEnd;
+      const fOut = h("input", { class: "h3l-in sm", type: "number", step: "0.1", min: 0, value: ((this._rangeOut ?? rangeEnd) / C.FPS).toFixed(2) });
       const phBtn = (inp, title) => h("button", { class: "h3l-btn sm", title, onclick: () => { inp.value = (this.playhead / C.FPS).toFixed(2); upd(); } }, T("⌖ плейхед"));
       const music = C.musicClips(this.p).length > 0 || (this.p.audio.video_volume ?? 1) !== 1;
       const mixT = this.toggle(T("Микс: музыка + звук видео ") + Math.round((this.p.audio.video_volume ?? 1) * 100) + "%", this._exportMix !== false, (v) => { this._exportMix = v; mixT.classList.toggle("on", v); }, T("Дорожка «Музыка» и громкость звука видео применяются к файлу"));
@@ -443,15 +456,23 @@ export function installMenus(Editor, { C, h, ICON }) {
           return { why: T("Отрезок не сгенерирован (или изменён) — сначала «Сгенерировать»") };
         }
         const tl = timelineSource();
-        if (!tl && !allReady()) return { why: T("Не все отрезки готовы — сначала сгенерируйте недостающие") };
-        if (mode === "all") return { source: tl?.video || null, needsAssembly: !tl, range: null, tl: 0, frames: tl?.frames || vEnd };
-        const a = Math.round(Number(fIn.value) * C.FPS), b = Math.round(Number(fOut.value) * C.FPS);
+        // Готовый префикс спасает работу: неснятые отрезки в конце не мешают сохранить то, что уже есть.
+        if (!tl && !doneN) return { why: T("Ни один отрезок ещё не готов — сначала «Сгенерировать»") };
+        if (mode === "all") {
+          return { source: tl?.video || null, needsAssembly: !tl, range: null, tl: 0,
+                   frames: tl?.frames || prefixEnd, upto: doneN - 1 };
+        }
+        const a = Math.round(Number(fIn.value) * C.FPS);
+        const limit = tl?.frames || prefixEnd;
+        const b = Math.min(Math.round(Number(fOut.value) * C.FPS), limit);
         if (!(b > a)) return { why: T("Конец фрагмента должен быть позже начала") };
-        return { source: tl?.video || null, needsAssembly: !tl, range: [Math.max(0, a), Math.min(b, tl?.frames || vEnd)], tl: 0, frames: tl?.frames || vEnd };
+        return { source: tl?.video || null, needsAssembly: !tl, range: [Math.max(0, a), b], tl: 0,
+                 frames: limit, upto: doneN - 1 };
       };
       const upd = () => {
         pills.innerHTML = "";
-        for (const [k, l] of [["all", T("Весь ролик")], ["range", T("Фрагмент (с – по)")], ["clip", T("Отрезок")]]) pills.append(h("div", { class: "h3l-pill" + (mode === k ? " on" : ""), onclick: () => { mode = k; upd(); } }, l));
+        const allLabel = allReady() ? T("Весь ролик") : T("Готовые отрезки");
+        for (const [k, l] of [["all", allLabel], ["range", T("Фрагмент (с – по)")], ["clip", T("Отрезок")]]) pills.append(h("div", { class: "h3l-pill" + (mode === k ? " on" : ""), onclick: () => { mode = k; upd(); } }, l));
         rowR.style.display = mode === "range" ? "" : "none"; rowC.style.display = mode === "clip" ? "" : "none";
         saveNameSuffix = mode === "clip" ? T("_отрезок{0}", ci + 1) : mode === "range" ? `_${fIn.value}-${fOut.value}s` : "";
         if (modernExport) updateDestination();
@@ -459,6 +480,10 @@ export function installMenus(Editor, { C, h, ICON }) {
         go.disabled = !!x.why || !!this._pendingVideoSave || saving || !!this.run.active;
         const len = x.range ? (x.range[1] - x.range[0]) / C.FPS : mode === "all" ? (x.frames || vEnd) / C.FPS : (its[ci]?.frames || 0) / C.FPS;
         info.textContent = x.why || T("≈ {0} с · mp4 H.264 + AAC · файл не перезаписывается (добавится _2, _3…)", len.toFixed(2))
+          + (doneN && doneN < this.p.segments.length && mode !== "all"
+            ? T(" · только готовые отрезки: {0} из {1}", doneN, this.p.segments.length) : "")
+          + (doneN && doneN < this.p.segments.length && mode === "all"
+            ? T(" · в фильм войдут первые {0} из {1} отрезков — остальные ещё не сняты", doneN, this.p.segments.length) : "")
           + (x.needsAssembly ? T(" · сначала соберём готовые отрезки из кэша") : "")
           + (exportColour ? T(" · цветокоррекция включена") : T(" · без цветокоррекции"))
           + (x.needsAssembly && exportPipe ? T(" · потоковый экспорт без RGB-кэша") : "");
@@ -514,6 +539,14 @@ export function installMenus(Editor, { C, h, ICON }) {
             || its.slice(0, exportSegments.length).some((it) => it.gap)
             || exportSegments.some((s) => s.upscale || s.fr || s.ar || s.freeze
               || (s.source && !s.source.swap && !Number(s.source.denoise))));
+          // Совместимая сборка собирает фильм целиком, поэтому с неснятым хвостом она не годится:
+          // обещать «часть с футажом» нельзя — такой сборки пока нет.
+          if (legacy && doneN < this.p.segments.length) {
+            saving = false; go.disabled = false; go.classList.remove("busy");
+            info.textContent = T("Часть ролика с футажом, паузами, заморозкой или обработками сохранить пока нельзя: такая сборка собирает фильм целиком — дождитесь готовых отрезков или снимите их.");
+            info.classList.add("err");
+            return;
+          }
           if (legacy && !confirm(T("В проекте есть дополнительные обработки, футаж, паузы или заблокированный звук. Для сохранения используется совместимая полная сборка; она может занять больше времени и места на диске. Продолжить?"))) {
             saving = false; go.disabled = false; go.classList.remove("busy");
             return;

@@ -540,9 +540,34 @@ def register():
             if song.get("asset"):        # клип под песню: время берём у трека, а не из формы
                 return series.plan_song(b.get("idea") or "", float(song.get("seconds") or 0) or 30,
                                         lyrics=str(song.get("lyrics") or ""),
-                                        w=int(b.get("width") or 1344), h=int(b.get("height") or 768), **kw)
+                                        w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
+                                        split_mode=str(b.get("split_mode") or "time"),
+                                        min_pause=float(b.get("min_pause") or 0.35),
+                                        word_timestamps=b.get("word_timestamps") or [],
+                                        manual_breaks=b.get("manual_breaks"),
+                                        link_mode=str(b.get("link_mode") or "mixed"), **kw)
             return series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
                                      w=int(b.get("width") or 1344), h=int(b.get("height") or 768), **kw)
+        return await _json_call(work)
+
+    @routes.post("/h3lab/series/words")
+    async def series_words(request):
+        """Only on user action: CPU transcription of a local audio asset, never download a model."""
+        from . import h3s_gen, h3s_song_split
+        b = await request.json()
+        song = b.get("song") or {}
+
+        def work():
+            if not song.get("file") or not song.get("asset"):
+                raise ValueError("Серия: сначала выберите аудиотрек проекта")
+            path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
+                                       "type": song.get("type") or "input"})
+            words = h3s_song_split.clean_words(
+                h3s_song_split.transcribe_words(path, language=str(b.get("language") or "ru")),
+                float(song.get("seconds") or 36000))
+            return {"words": words, "lyrics": h3s_song_split.lyrics_from_words(words),
+                    "backend": "faster-whisper CPU"}
+
         return await _json_call(work)
 
     @routes.post("/h3lab/series/write")

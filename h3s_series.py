@@ -11,6 +11,7 @@ import json, math, re
 
 from . import h3s_core as core
 from . import h3s_budget as budget_mod
+from . import h3s_song_split as song_split
 
 # Дольше ~13 с отрезок не делаем: время генерации почти не зависит от длины (фиксированный оверхед на
 # запуск модели и на ВАЕ), поэтому две десятисекундные части выходят быстрее и ровнее одной двадцатисекундной.
@@ -190,18 +191,68 @@ def song_shots(beats, lyrics):
             want = pool[k % len(pool)]
         shots.append(want)
         prev = want
-    return shots, chorus
+    return shots, [any(any(w in str(sec).lower() for w in CHORUS)
+                       for st, en, _, sec in lyrics if en > b["start_frame"] / core.FPS
+                       and st < (b["start_frame"] + b["new_frames"]) / core.FPS)
+                   for b in beats]
 
 
 def lines_for(beat, lyrics):
     """Строки, которые начинаются в этом отрезке: строка живёт в одном отрезке, а не во всех, куда попала."""
     lo, hi = beat["start_frame"] / core.FPS, (beat["start_frame"] + beat["new_frames"]) / core.FPS
-    return [{"t": round(st, 2), "text": line} for st, en, line, _ in lyrics if lo <= st < hi]
+    return [{"t": song_split.local_time(st, beat), "text": line}
+            for st, en, line, _ in lyrics if lo <= st < hi]
 
 
-def plan_song(idea, seconds, lyrics="", w=1344, h=768, **kw):
-    """План серии по длительности песни + раскладка планов кадра и строк по отрезкам."""
+def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
+              min_pause=0.35, word_timestamps=None, manual_breaks=None,
+              link_mode="mixed", **kw):
+    """Музыкальная серия: границы H3 по паузам между словами, либо прежняя сетка времени."""
     plan = plan_beats(idea, seconds, w=w, h=h, **kw)
+    words = song_split.clean_words(word_timestamps, plan["seconds"])
+    warnings = []
+    min_pause = max(0.2, min(2.0, float(min_pause)))
+    if split_mode == "vocal" or manual_breaks is not None:
+        if not words:
+            warnings.append("Нет подтверждённых временных меток слов: используйте локальную модель "
+                            "faster-whisper или проверьте стыки вручную.")
+        base = plan["beats"]
+        total_blocks = sum(b["blocks"] for b in base)
+        blocks = song_split.choose_blocks(total_blocks, len(base), plan["limit_blocks"],
+                                          min(BEAT_MIN_BLOCKS, total_blocks), words,
+                                          min_pause=min_pause, manual=manual_breaks)
+        cursor = 0
+        for i, (b, count) in enumerate(zip(base, blocks)):
+            boundary = cursor * 17 / core.FPS
+            seam = song_split.gap_at(words, boundary, min_pause) if i else None
+            fresh = bool(i and link_mode == "cut")
+            if i and link_mode == "mixed":
+                fresh = bool((not words and plan["cut_every"] and i % plan["cut_every"] == 0)
+                             or (seam["safe"] and
+                                 ((plan["cut_every"] and i % plan["cut_every"] == 0)
+                                  or seam["gap"] >= 1.2)))
+            if i and link_mode == "extend":
+                fresh = False
+            overlap = core.overlap_frames(plan["overlap_blocks"]) if (
+                i and not fresh and plan["overlap_blocks"]) else 0
+            b.update({"blocks": count, "start_frame": cursor * 17, "new_frames": count * 17,
+                      "frames": count * 17 + (overlap if overlap else 5),
+                      "overlap": overlap, "overlap_blocks": plan["overlap_blocks"]
+                      if i and not fresh else 0, "new_scene": fresh,
+                      "link": "cut" if i == 0 or fresh else "extend",
+                      "seconds": round(count * 17 / core.FPS, 3)})
+            b["tokens"] = _tokens_for(b["frames"], w, h, kw.get("ref_images", 0),
+                                       kw.get("ref_video_frames", 0), kw.get("cards", ()))
+            if i:
+                b["seam"] = {"at": round(boundary, 3), **seam,
+                             "manual": manual_breaks is not None}
+                if not seam["safe"]:
+                    warnings.append(f"Стык {i + 1} ({boundary:.2f} с): {seam['reason']}. "
+                                    "Проверьте слова и при необходимости измените план.")
+            cursor += count
+        plan["over_budget"] = [b["index"] for b in base if b["tokens"] > plan["budget"]]
+    elif split_mode != "time":
+        raise ValueError("Серия: неизвестный режим разбиения")
     lines = parse_lyrics(lyrics, plan["seconds"])
     shots, chorus = song_shots(plan["beats"], lines)
     for b, shot in zip(plan["beats"], shots):
@@ -209,7 +260,9 @@ def plan_song(idea, seconds, lyrics="", w=1344, h=768, **kw):
         b["lyrics"] = lines_for(b, lines)
     plan["song"] = {"seconds": plan["seconds"], "lines": len(lines),
                     "sections": sorted({sec for _, _, _, sec in lines if sec}),
-                    "chorus_beats": [b["index"] for b, c in zip(plan["beats"], chorus) if c]}
+                    "chorus_beats": [b["index"] for b, c in zip(plan["beats"], chorus) if c],
+                    "split_mode": split_mode, "min_pause": min_pause,
+                    "link_mode": link_mode, "word_count": len(words), "warnings": warnings}
     return plan
 
 

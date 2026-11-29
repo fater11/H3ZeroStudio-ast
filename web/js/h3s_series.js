@@ -36,7 +36,14 @@ export function installSeries(Editor, { C, h, ICON }) {
 .h3l-sr tr.on{background:#2b2f3a}
 .h3l-sr .err{color:#e2725b}.h3l-sr .ok{color:#63d471}
 .h3l-sr .rep{font-size:12px;color:#aab3bf;margin-top:8px;white-space:pre-wrap;max-height:110px;overflow:auto}
-.h3l-sr pre{background:#23252b;border:1px solid #34373f;border-radius:6px;padding:8px;font-size:11px;line-height:1.4;white-space:pre-wrap;max-height:460px;overflow:auto;margin:6px 0 0}`;
+.h3l-sr pre{background:#23252b;border:1px solid #34373f;border-radius:6px;padding:8px;font-size:11px;line-height:1.4;white-space:pre-wrap;max-height:460px;overflow:auto;margin:6px 0 0}
+.h3l-sr-words{height:44px;position:relative;background:#141a22;border:1px solid #363b45;border-radius:6px;margin:8px 0;overflow:hidden}
+.h3l-sr-words .word{position:absolute;top:13px;height:16px;min-width:1px;background:#578aca;border-radius:2px}
+.h3l-sr-words .edge{position:absolute;top:3px;bottom:3px;width:2px;background:#f5bd59;z-index:2}
+.h3l-sr-seams{padding:8px 0;border-bottom:1px solid #34373f}
+.h3l-sr .seam{border:1px solid #363b45;border-radius:6px;padding:6px;margin-top:5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.h3l-sr .seam input{max-width:90px}
+`;
     document.head.appendChild(s);
   };
 
@@ -59,6 +66,8 @@ export function installSeries(Editor, { C, h, ICON }) {
       const [w, hh] = C.resolution(this.p.settings);
       this.srState = { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, cutEvery: 3, refIds: [],
                        cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "ru",
+                       splitMode: "vocal", minPause: 0.35, linkMode: "mixed", words: [], manualBreaks: null,
+                       reviewSeam: 1, wordBusy: false,
                        style: "", sound: "", extra: "", useLlm: true, plan: null, written: null, shot: 0,
                        report: "", project: null };
       this.srRender();
@@ -115,7 +124,10 @@ export function installSeries(Editor, { C, h, ICON }) {
       const songSec = songAsset ? Number(songAsset.duration || 0) : 0;
       const songBlock = [
         h("b", null, T("Клип под песню")),
-        h("select", { class: "h3l-sel", onchange: (e) => { st.songId = e.target.value; st.plan = null; this.srRender(); } },
+        h("select", { class: "h3l-sel", onchange: (e) => {
+          st.songId = e.target.value; st.plan = null; st.words = []; st.manualBreaks = null;
+          this.srRender();
+        } },
           h("option", { value: "" }, T("Нет — обычная серия")),
           ...songAssets.map((a) => h("option", { value: a.id, selected: a.id === st.songId },
             T("{0} · {1} с", a.name || a.file, Math.round(Number(a.duration || 0)))))),
@@ -124,12 +136,58 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("textarea", { class: "h3l-in", rows: "6", value: st.lyrics,
             placeholder: T("Строки песни, по строке на фразу. Метка [1:05] задаёт время строки, [Припев] — раздел"),
             oninput: (e) => { st.lyrics = e.target.value; } }),
-          field(T("Язык вокала"), h("select", { class: "h3l-sel", onchange: (e) => { st.vocalLang = e.target.value; } },
+          field(T("Язык вокала"), h("select", { class: "h3l-sel", onchange: (e) => {
+            st.vocalLang = e.target.value; st.words = []; st.manualBreaks = null; st.plan = null;
+          } },
             ...[["ru", "Русский"], ["en", "English"], ["th", "ไทย"], ["zh", "中文"], ["ko", "한국어"], ["es", "Español"]]
               .map(([v, t]) => h("option", { value: v, selected: v === st.vocalLang }, t)))),
+          field("Разбиение сегментов", h("select", { class: "h3l-sel",
+            onchange: (e) => { st.splitMode = e.target.value; st.manualBreaks = null; st.plan = null; this.srRender(); } },
+            ...[["vocal", "По паузам между словами"], ["time", "Равномерно по времени"]]
+              .map(([v, label]) => h("option", { value: v, selected: v === st.splitMode }, label)))),
+          ...(st.splitMode === "vocal" ? [
+            field("Минимальная пауза (сек.)", num(st.minPause, (v) => {
+              st.minPause = Math.max(0.2, Math.min(2, Number(v) || 0.35));
+              st.plan = null; st.manualBreaks = null;
+            })),
+            field("Связи между сценами", h("select", { class: "h3l-sel",
+              onchange: (e) => { st.linkMode = e.target.value; st.plan = null; this.srRender(); } },
+              ...[["mixed", "Авто (mixed)"], ["extend", "Продолжение"], ["cut", "Монтаж"]]
+                .map(([v, label]) => h("option", { value: v, selected: v === st.linkMode }, label)))),
+          ] : []),
+          h("button", { disabled: st.wordBusy, onclick: () => this.srAnalyzeWords() },
+            st.wordBusy ? "Анализирую слова…" : (st.lyrics.trim()
+              ? "Найти паузы между словами (CPU)" : "Получить текст песни и паузы (CPU)")),
+          h("button", { onclick: () => this.openModelDownloads?.() }, "Загрузить Whisper"),
+          h("div", { class: "rep" }, st.words.length
+            ? `Слов с метками: ${st.words.length}. Проверьте текст и перестройте план.`
+            : "Для точного определения слов нужна установленная CTranslate2-модель Whisper. Текст останется черновиком для проверки."),
         ] : [h("div", { class: "rep" }, T("Выберите трек из аудио-ассетов проекта: план построится по длине песни, припев — крупный план, остальное чередуется."))]),
       ];
       const plan = st.plan;
+      const seamBeats = (plan?.song?.split_mode === "vocal" ? plan.beats.slice(1) : []);
+      const seamReview = seamBeats.length ? h("div", { class: "h3l-sr-seams" },
+        h("b", null, "Стыки песни · проверка и ручная коррекция"),
+        h("div", { class: "rep" }, "Границы привязаны к сетке 17 кадров (≈0,708 с); "
+          + "жёлтые линии — стыки, синие полоски — распознанные слова."),
+        h("div", { class: "h3l-sr-words", title: "Распознанные слова и границы" },
+          ...(st.words || []).slice(0, 600).map(w => h("div", { class: "word", title: w.word,
+            style: "left:" + (100 * w.start / plan.seconds) + "%;width:"
+              + Math.max(0.14, 100 * (w.end - w.start) / plan.seconds) + "%" })),
+          ...seamBeats.map(b => h("div", { class: "edge", title: "Стык " + (b.index + 1),
+            style: "left:" + (100 * b.start_frame / (plan.frames || 1)) + "%" }))),
+        ...(plan.song.warnings || []).map(w => h("div", { class: "rep err" }, w)),
+        ...seamBeats.map((b, i) => h("div", { class: "seam" },
+          h("span", null, "Стык " + (i + 1) + " · "),
+          h("input", { type: "number", step: "0.708333", min: "0.1", max: String(plan.seconds),
+            value: (b.start_frame / 24).toFixed(3),
+            onchange: (e) => this.srSetSeam(i, Number(e.target.value)) }),
+          h("span", { class: b.seam?.safe ? "ok" : "err" },
+            b.seam?.safe ? " ✓ вокальная пауза " : " ⚠ проверьте слова "),
+          h("span", null, b.seam?.before ? (" " + b.seam.before + " | " + b.seam.after) : ""),
+          h("button", { onclick: () => this.srSetSeam(i, (b.start_frame - 17) / 24) }, "−17 кадров"),
+          h("button", { onclick: () => this.srSetSeam(i, (b.start_frame + 17) / 24) }, "+17 кадров"))))
+        : null;
       const ideaCol = h("div", { class: "h3l-sr-col" },
         ...songBlock,
         h("b", null, T("Идея")),
@@ -174,6 +232,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const seg = st.written ? st.written.segments[st.shot] : null;
       const promptCol = h("div", { class: "h3l-sr-col wide" },
         h("b", null, T("Отрезки и промты")),
+        ...(seamReview ? [seamReview] : []),
         plan ? h("table", null, h("thead", null, h("tr", null, h("th", null, "#"), h("th", null, T("Роль")),
           h("th", null, T("Секунды")), h("th", null, T("Кадры")), h("th", null, T("Перекрытие")),
           h("th", null, T("Токены")), h("th", null, T("План кадра")), h("th", null, T("Строк")),
@@ -236,7 +295,46 @@ export function installSeries(Editor, { C, h, ICON }) {
                refs: st.refIds, cards: st.cardIds,
                ref_images: (this.p.assets || []).filter((a) => st.refIds.includes(a.id) && isImg(a)).length
                            + st.cardIds.length,
-               ...(song ? { song } : {}) };
+               ...(song ? { song, split_mode: st.splitMode, min_pause: st.minPause,
+                              link_mode: st.linkMode, word_timestamps: st.words,
+                              manual_breaks: st.manualBreaks } : {}) };
+    },
+
+    async srAnalyzeWords() {
+      const st = this.srState, song = this.srSong();
+      if (!song || st.wordBusy) return;
+      st.wordBusy = true;
+      st.report = "Whisper анализирует вокал на CPU; видеокарта не используется.";
+      this.srRender();
+      try {
+        const result = await this.host.call("/h3lab/series/words", {
+          song, language: st.vocalLang
+        });
+        st.words = result.words || [];
+        if (!st.lyrics.trim() && result.lyrics) {
+          st.lyrics = result.lyrics;
+          st.report = "Текст песни заполнен распознанным черновиком. Проверьте ошибки и нажмите «План отрезков».";
+        } else {
+          st.report = st.words.length ? "Метки слов готовы. Введённый текст сохранён."
+            : "Whisper не нашёл слов. Попробуйте более чистую вокальную дорожку.";
+        }
+        st.manualBreaks = null;
+        st.plan = null;
+      } catch (e) {
+        st.report = String(e.message || e);
+      } finally {
+        st.wordBusy = false;
+        this.srRender();
+      }
+    },
+
+    async srSetSeam(index, seconds) {
+      const st = this.srState;
+      if (!st.plan || !Number.isFinite(seconds)) return;
+      const previous = st.manualBreaks || st.plan.beats.slice(1).map(b => b.start_frame / 24);
+      st.manualBreaks = [...previous];
+      st.manualBreaks[index] = seconds;
+      await this.srPlan();
     },
 
     async srPlan() {
