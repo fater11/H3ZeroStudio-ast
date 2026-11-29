@@ -315,6 +315,7 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("span", null, b.seam?.before ? (" " + b.seam.before + " | " + b.seam.after) : ""),
           h("span", null, b.seam?.safe ? "" : T("(пауза {0} с)", Number(b.seam?.gap || 0).toFixed(2))),
           h("button", { onclick: () => this.srListen(b.start_frame / 24) }, T("▶ 3 с")),
+          h("button", { title: T("Убрать этот стык — два отрезка станут одним"), onclick: () => this.srDropSeam(i) }, T("✕ стык")),
           h("button", { onclick: () => this.srSetSeam(i, (b.start_frame - 17) / 24) }, T("−17 кадров")),
           h("button", { onclick: () => this.srSetSeam(i, (b.start_frame + 17) / 24) }, T("+17 кадров")))))
         : null;
@@ -357,7 +358,9 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("td", null, `${Math.round(b.tokens / 1000)}k`),
           h("td", null, b.shot ? shotLabel(b.shot) : ""),
           h("td", null, (b.lyrics || []).length ? String((b.lyrics || []).length) : ""),
-          h("td", { class: b.tokens > plan.budget ? "err" : "ok" }, b.link === "extend" ? T("продолжение") : b.new_scene ? T("новая сцена") : T("стык"))));
+          h("td", { class: b.tokens > plan.budget ? "err" : "ok" }, b.link === "extend" ? T("продолжение") : b.new_scene ? T("новая сцена") : T("стык")),
+          h("td", null, h("button", { title: T("Разделить этот отрезок: новый стык в его середине"),
+            onclick: () => this.srSplitBeat(i) }, T("＋ стык")))));
       });
       const seg = st.written ? st.written.segments[st.shot] : null;
       const promptCol = h("div", { class: "h3l-sr-col wide" },
@@ -366,7 +369,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         plan ? h("table", null, h("thead", null, h("tr", null, h("th", null, "#"), h("th", null, T("Роль")),
           h("th", null, T("Секунды")), h("th", null, T("Кадры")), h("th", null, T("Перекрытие")),
           h("th", null, T("Токены")), h("th", null, T("План кадра")), h("th", null, T("Строк")),
-          h("th", null, T("Связь")))), h("tbody", null, ...rows))
+          h("th", null, T("Связь")), h("th", null, T("Сегменты")))), h("tbody", null, ...rows))
           : h("div", { class: "rep" }, T("Нажмите «План отрезков»")),
         h("div", null,
           h("button", { onclick: () => this.srProject(false) }, T("Создать проект")),
@@ -561,6 +564,43 @@ export function installSeries(Editor, { C, h, ICON }) {
         say(String(e.message || e));
         this.toast?.(String(e.message || e), true);
       }
+    },
+
+    /** Разделить отрезок: новый стык в середине, дальше план пересчитывается по нему. */
+    async srSplitBeat(i) {
+      const st = this.srState, plan = st.plan;
+      if (!plan || !plan.beats[i]) { this.toast?.(T("Сначала постройте план отрезков"), true); return; }
+      const b = plan.beats[i];
+      const mid = (Number(b.start_frame) + Number(b.frames) / 2) / 24;
+      await this.srInsertSeam(mid);
+    },
+
+    async srInsertSeam(seconds) {
+      const st = this.srState;
+      const base = (st.plan?.beats || []).slice(1).map((b) => b.start_frame / 24);
+      const list = [...(st.manualBreaks || base), seconds].sort((a, b) => a - b);
+      st.manualBreaks = list;
+      st.beats = list.length + 1;                 // сервер сверяет число ручных границ с числом отрезков
+      this.toast?.(T("Добавлен стык {0} с → отрезков {1}", seconds.toFixed(2), list.length + 1));
+      await this.srPlan();
+    },
+
+    /** Убрать стык: два отрезка сливаются в один. */
+    async srDropSeam(index) {
+      const st = this.srState;
+      const base = (st.plan?.beats || []).slice(1).map((b) => b.start_frame / 24);
+      const list = [...(st.manualBreaks || base)];
+      if (index < 0 || index >= list.length) return;
+      const natural = (st.plan?.beats || []).length;
+      if (list.length < natural - 1) {          // меньше, чем помещается по длительности, план не собрать
+        this.toast?.(T("План не даёт меньше {0} отрезков — увеличьте длительность", natural), true);
+        return;
+      }
+      list.splice(index, 1);
+      st.manualBreaks = list;
+      st.beats = list.length + 1;
+      this.toast?.(T("Стык убран → отрезков {0}", list.length + 1));
+      await this.srPlan();
     },
 
     async srSetSeam(index, seconds) {
