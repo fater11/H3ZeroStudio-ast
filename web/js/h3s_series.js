@@ -60,7 +60,7 @@ export function installSeries(Editor, { C, h, ICON }) {
 .h3l-sr-col.wide{flex:1;min-width:380px}
 .h3l-sr label{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px;color:#aab3bf;padding:3px 0}
 .h3l-sr input,.h3l-sr select,.h3l-sr textarea{background:#23252b;color:#e8e8ea;border:1px solid #34373f;border-radius:6px;padding:4px 6px;max-width:170px}
-.h3l-sr textarea{width:100%;max-width:none;min-height:90px;font-size:12px;line-height:1.45}
+.h3l-sr textarea{width:100%;max-width:none;min-height:90px;font-size:12px;line-height:1.45;resize:vertical}
 .h3l-sr button{background:#23252b;color:#e8e8ea;border:1px solid #34373f;border-radius:7px;padding:5px 10px;cursor:pointer;font-size:12px;margin:3px 3px 0 0}
 .h3l-sr button.pri{background:#3b5bdb;border-color:#3b5bdb}
 .h3l-sr table{width:100%;border-collapse:collapse;font-size:12px}
@@ -95,7 +95,18 @@ export function installSeries(Editor, { C, h, ICON }) {
   const contains = (list, k) => !!(list || []).find((s) => s && s.index === k);
   const input = (value, oninput, type = "text") => h("input", { type, value: value ?? "", oninput: (e) => oninput(e.target.value) });
   const num = (value, oninput) => input(value, oninput, "number");
-  const area = (value, oninput) => h("textarea", { value: value ?? "", oninput: (e) => oninput(e.target.value) });
+  // Высоту, которую пользователь выставил мышью, запоминаем между перерисовками панели.
+  const AREA_SIZES = {};
+  const area = (value, oninput, key, extra) => {
+    const el = h("textarea", Object.assign({ value: value ?? "", oninput: (e) => oninput(e.target.value) }, extra || {}));
+    if (!key) return el;
+    if (AREA_SIZES[key]) el.style.height = AREA_SIZES[key];
+    const keep = () => { if (el.style.height || el.offsetHeight) AREA_SIZES[key] = el.style.height || el.offsetHeight + "px"; };
+    el.addEventListener("pointerup", keep);
+    el.addEventListener("mouseup", keep);
+    el.addEventListener("blur", keep);
+    return el;
+  };
 
   Object.assign(Editor.prototype, {
     openSeries() {
@@ -189,9 +200,8 @@ export function installSeries(Editor, { C, h, ICON }) {
             T("{0} · {1} с", a.name || a.file, Math.round(Number(a.duration || 0)))))),
         ...(songAsset ? [
           h("div", { class: "rep" }, T("Длительность взята у трека: {0} с. Видео идёт за звуком, липсинк по тексту.", songSec)),
-          h("textarea", { class: "h3l-in", rows: "6", value: st.lyrics,
-            placeholder: T("Строки песни, по строке на фразу. Метка [1:05] задаёт время строки, [Припев] — раздел"),
-            oninput: (e) => { st.lyrics = e.target.value; } }),
+          area(st.lyrics, (v) => { st.lyrics = v; }, "lyrics", { class: "h3l-in", rows: "6",
+            placeholder: T("Строки песни, по строке на фразу. Метка [1:05] задаёт время строки, [Припев] — раздел") }),
           field(T("Язык вокала"), h("select", { class: "h3l-sel", onchange: (e) => {
             st.vocalLang = e.target.value; st.words = []; st.manualBreaks = null; st.plan = null;
           } },
@@ -219,9 +229,12 @@ export function installSeries(Editor, { C, h, ICON }) {
               ? T("Найти паузы между словами (CPU)") : T("Получить текст песни и паузы (CPU)"))),
           h("button", { onclick: () => this.openModelDownloads?.() }, T("Загрузить Whisper")),
           st.stampMsg ? h("div", { class: "rep", style: "margin:4px 0" }, st.stampMsg) : null,
-          st.wordBusy ? h("div", { class: "h3l-prog" },
-            h("i", { style: "width:" + Math.max(2, Math.round((st.wordProgress || 0) * 100)) + "%" }),
-            h("span", null, Math.round((st.wordProgress || 0) * 100) + "%")) : null,
+          st.wordBusy ? (() => {
+            const bar = h("i", { style: "width:" + Math.max(2, Math.round((st.wordProgress || 0) * 100)) + "%" });
+            const pct = h("span", null, Math.round((st.wordProgress || 0) * 100) + "%");
+            st._prog = { bar, pct };                      // обновляем только их, не перестраивая панель
+            return h("div", { class: "h3l-prog" }, bar, pct);
+          })() : null,
           h("div", { class: "rep" }, st.words.length
             ? T("Слов с метками: {0}. Проверьте текст и перестройте план.", st.words.length)
             : T("Для точного определения слов нужна установленная CTranslate2-модель Whisper. Текст останется черновиком для проверки.")),
@@ -298,7 +311,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const ideaCol = h("div", { class: "h3l-sr-col" },
         ...songBlock,
         h("b", null, T("Идея")),
-        area(st.idea, (v) => { st.idea = v; }),
+        area(st.idea, (v) => { st.idea = v; }, "idea"),
         field(T("Длительность, с"), num(st.seconds, (v) => { st.seconds = Number(v) || 30; })),
         field(T("Ширина"), num(st.width, (v) => { st.width = Number(v) || 1344; })),
         field(T("Высота"), num(st.height, (v) => { st.height = Number(v) || 768; })),
@@ -478,13 +491,12 @@ export function installSeries(Editor, { C, h, ICON }) {
           st.wordProgress = Number(s.progress || 0);
           const el = Math.round((Date.now() - t0) / 1000);
           const eta = st.wordProgress > 0.02 ? Math.max(1, Math.round(el * (1 - st.wordProgress) / st.wordProgress)) : null;
-          st.wordModel = [s.model, s.device && s.device !== "cuda" ? s.device : s.device ? T("GPU") : ""]
+          st.wordModel = [s.model, s.device === "cuda" ? T("GPU") : (s.device ? T("CPU") : "")]
             .filter(Boolean).join(" · ");
-          st.report = T("Whisper: {0}% · прошло {1} с{2}",
-                        Math.round(st.wordProgress * 100), el,
+          st.report = T("Whisper: {0}% · прошло {1} с{2}", Math.round(st.wordProgress * 100), el,
                         eta !== null ? T(" · осталось ~{0} с", eta) : "")
             + (st.wordModel ? " · " + st.wordModel : "");
-          this.srRender();
+          this.srTick();                                 // только полоска и процент, панель не перестраивается
         }
         throw new Error(T("Распознавание идёт слишком долго — остановите и проверьте модель Whisper"));
       } catch (e) {
@@ -498,6 +510,18 @@ export function installSeries(Editor, { C, h, ICON }) {
     },
 
     /** Время строк из Whisper: вставляем метки в текст, сам текст не трогаем. */
+    /** Обновить только полоску прогресса, не перестраивая панель (иначе нельзя ни печатать, ни тянуть размеры). */
+    srTick() {
+      const st = this.srState, ref = st && st._prog;
+      const pct = Math.round((st?.wordProgress || 0) * 100);
+      if (ref && ref.bar?.isConnected) {
+        ref.bar.style.width = Math.max(2, pct) + "%";
+        if (ref.pct) ref.pct.textContent = pct + "%";
+        return;
+      }
+      this.srRender();
+    },
+
     async srStampLyrics() {
       const st = this.srState;
       const say = (m) => { st.stampMsg = m; st.report = m; this.srRender(); };
