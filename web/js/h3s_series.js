@@ -218,6 +218,7 @@ export function installSeries(Editor, { C, h, ICON }) {
             st.wordBusy ? T("Анализирую слова…") : (st.lyrics.trim()
               ? T("Найти паузы между словами (CPU)") : T("Получить текст песни и паузы (CPU)"))),
           h("button", { onclick: () => this.openModelDownloads?.() }, T("Загрузить Whisper")),
+          st.stampMsg ? h("div", { class: "rep", style: "margin:4px 0" }, st.stampMsg) : null,
           st.wordBusy ? h("div", { class: "h3l-prog" },
             h("i", { style: "width:" + Math.max(2, Math.round((st.wordProgress || 0) * 100)) + "%" }),
             h("span", null, Math.round((st.wordProgress || 0) * 100) + "%")) : null,
@@ -501,22 +502,21 @@ export function installSeries(Editor, { C, h, ICON }) {
       const st = this.srState;
       if (!(st.words || []).length) { this.toast?.(T("Сначала распознайте слова"), true); return; }
       if (!st.lyrics.trim()) { this.toast?.(T("Сначала введите текст песни"), true); return; }
+      const say = (m) => { st.stampMsg = m; st.report = m; this.srRender(); };
       try {
-        st.report = T("Проставляю время строк…"); this.srRender();
+        say(T("Проставляю время строк…"));
         const r = await this.host.call("/h3lab/series/align",
           { lyrics: st.lyrics, seconds: Number(st.seconds) || 0, words: st.words });
         if (!r || !r.text) throw new Error(T("Сервер вернул пустой текст"));
         st.lyrics = r.text;
         st.plan = null;
-        st.report = r.stamped
+        say(r.stamped
           ? T("Метки времени поставлены: {0} строк{1}", r.stamped,
               (r.weak || []).length ? T(" · ненадёжных: {0}", r.weak.length) : "")
-          : T("Не удалось сопоставить строки со словами — проверьте текст");
-        this.srRender();
+          : T("Не удалось сопоставить строки со словами — проверьте текст"));
       } catch (e) {
-        st.report = String(e.message || e);
-        this.toast?.(st.report, true);
-        this.srRender();
+        say(String(e.message || e));
+        this.toast?.(String(e.message || e), true);
       }
     },
 

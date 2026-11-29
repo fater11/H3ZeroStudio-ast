@@ -645,10 +645,14 @@ def register():
     @routes.post("/h3lab/series/align")
     async def series_align(request):
         """Проставить в тексте песни время строк по меткам слов Whisper (текст пользователя не переписывается)."""
-        from . import h3s_series
-        b = await request.json()
-        return await _json_call(h3s_series.stamp_lyrics, str(b.get("lyrics") or ""),
-                                float(b.get("seconds") or 0), list(b.get("words") or []))
+        import traceback
+        try:
+            from . import h3s_series
+            b = await request.json()
+            return await _json_call(h3s_series.stamp_lyrics, str(b.get("lyrics") or ""),
+                                    float(b.get("seconds") or 0), list(b.get("words") or []))
+        except Exception:
+            return web.json_response({"ok": False, "error": traceback.format_exc()[-800:]}, status=400)
 
     @routes.post("/h3lab/series/wave")
     async def series_wave(request):
