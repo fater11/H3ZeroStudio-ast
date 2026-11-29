@@ -642,6 +642,14 @@ def register():
         jid = (request.query.get("id") or "").strip()
         return await _json_call(lambda: h3s_song_split.words_job_state(jid))
 
+    @routes.post("/h3lab/series/align")
+    async def series_align(request):
+        """Проставить в тексте песни время строк по меткам слов Whisper (текст пользователя не переписывается)."""
+        from . import h3s_series
+        b = await request.json()
+        return await _json_call(h3s_series.stamp_lyrics, str(b.get("lyrics") or ""),
+                                float(b.get("seconds") or 0), list(b.get("words") or []))
+
     @routes.post("/h3lab/series/wave")
     async def series_wave(request):
         """Пики волны трека для ручной проверки стыков: CPU, локальный файл, без рендера и запросов в сеть."""

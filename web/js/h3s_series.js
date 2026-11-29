@@ -211,6 +211,9 @@ export function installSeries(Editor, { C, h, ICON }) {
               ...[["mixed", T("Авто (mixed)")], ["extend", T("Продолжение")], ["cut", T("Монтаж")]]
                 .map(([v, label]) => h("option", { value: v, selected: v === st.linkMode }, label)))),
           ] : []),
+          h("button", { disabled: st.wordBusy || !(st.words || []).length, onclick: () => this.srStampLyrics(),
+            title: T("Дописать начало каждой строки из распознанных слов: [1:05.20] текст") },
+            T("Подставить время в текст")),
           h("button", { disabled: st.wordBusy, onclick: () => this.srAnalyzeWords() },
             st.wordBusy ? T("Анализирую слова…") : (st.lyrics.trim()
               ? T("Найти паузы между словами (CPU)") : T("Получить текст песни и паузы (CPU)"))),
@@ -493,9 +496,37 @@ export function installSeries(Editor, { C, h, ICON }) {
       }
     },
 
+    /** Время строк из Whisper: вставляем метки в текст, сам текст не трогаем. */
+    async srStampLyrics() {
+      const st = this.srState;
+      if (!(st.words || []).length) { this.toast?.(T("Сначала распознайте слова"), true); return; }
+      if (!st.lyrics.trim()) { this.toast?.(T("Сначала введите текст песни"), true); return; }
+      try {
+        st.report = T("Проставляю время строк…"); this.srRender();
+        const r = await this.host.call("/h3lab/series/align",
+          { lyrics: st.lyrics, seconds: Number(st.seconds) || 0, words: st.words });
+        if (!r || !r.text) throw new Error(T("Сервер вернул пустой текст"));
+        st.lyrics = r.text;
+        st.plan = null;
+        st.report = r.stamped
+          ? T("Метки времени поставлены: {0} строк{1}", r.stamped,
+              (r.weak || []).length ? T(" · ненадёжных: {0}", r.weak.length) : "")
+          : T("Не удалось сопоставить строки со словами — проверьте текст");
+        this.srRender();
+      } catch (e) {
+        st.report = String(e.message || e);
+        this.toast?.(st.report, true);
+        this.srRender();
+      }
+    },
+
     async srSetSeam(index, seconds) {
       const st = this.srState;
-      if (!st.plan || !Number.isFinite(seconds)) return;
+      const t = typeof seconds === "string" ? Number(String(seconds).replace(",", ".")) : seconds;
+      if (!st.plan) { this.toast?.(T("Сначала постройте план отрезков"), true); return; }
+      if (!Number.isFinite(t)) { this.toast?.(T("Введите время числом, например 8.5"), true); return; }
+      this.toast?.(T("Стык {0}: {1} с", index + 1, t.toFixed(2)));
+      seconds = t;
       const previous = st.manualBreaks || st.plan.beats.slice(1).map(b => b.start_frame / 24);
       st.manualBreaks = [...previous];
       st.manualBreaks[index] = seconds;
@@ -509,7 +540,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         st.plan = await this.host.call("/h3lab/series/plan", this.srPayload());
         st.written = null; st.shot = Math.min(st.shot, st.plan.beats.length - 1);
         st.report = st.plan.over_budget.length ? T("Есть отрезки сверх бюджета: {0}", st.plan.over_budget.join(", ")) : "";
-      } catch (e) { st.report = String(e.message || e); }
+      } catch (e) { st.report = String(e.message || e); this.toast?.(st.report, true); }
       this.srRender();
     },
 

@@ -236,6 +236,40 @@ def lines_for(beat, lyrics):
             for st, en, line, _ in lyrics if lo <= st < hi]
 
 
+def stamp_lyrics(text, seconds, words=None):
+    """Проставить в тексте песни время строк, найденное Whisper («[1:05.20] строка»).
+
+    Текст строк не меняется, добавляется только метка в начале — дальше `parse_lyrics` читает её
+    как обычное время и не нуждается в повторном выравнивании.
+    """
+    meta = []
+    parse_lyrics(text, seconds, words=words or [], meta=meta)
+    by_line = {}
+    for row in meta or []:
+        if not isinstance(row, dict):
+            continue
+        by_line.setdefault(str(row.get("line") or "").strip(), []).append(row)
+    out, weak, used = [], [], 0
+    for raw in str(text or "").splitlines():
+        s = raw.rstrip()
+        body = s.strip()
+        if not body or _LT.match(body) or (_LS.match(body) and not any(ch.isdigit() for ch in _LS.match(body).group(1))):
+            out.append(s)                                  # раздел или пустая строка остаются как были
+            continue
+        rows = by_line.get(body) or []
+        row = rows.pop(0) if rows else None
+        start = float((row or {}).get("start") or -1)
+        if start < 0:
+            out.append(s)
+            continue
+        stamp = "[%d:%05.2f]" % (int(start // 60), start % 60)
+        out.append(stamp + " " + body)
+        used += 1
+        if (row or {}).get("ambiguous") or float((row or {}).get("confidence") or 1) < 0.5:
+            weak.append(body)
+    return {"text": "\n".join(out), "lines": meta or [], "stamped": used, "weak": weak}
+
+
 def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
               min_pause=0.35, word_timestamps=None, manual_breaks=None,
               link_mode="mixed", **kw):
