@@ -229,7 +229,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const pct = (t) => 100 * Math.max(0, Math.min(1, t / Math.max(0.001, plan.seconds))) + "%";
       // Паузы: настоящие зазоры между словами, а не любой тёмный участок волны
       const pauses = [];
-      if (wave && (st.words || []).length && plan.song) {
+      if (wave && (st.words || []).length && plan?.song) {
         const ws = st.words, minPause = Number(plan.song.min_pause) || 0.35;
         for (let k = 1; k < ws.length; k += 1) {
           const gap = ws[k].start - ws[k - 1].end;
