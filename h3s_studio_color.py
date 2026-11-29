@@ -263,7 +263,7 @@ def _step(n, h, w):
     return max(1, min(int(n), _CHUNK // max(1, h * w)))
 
 
-def stats(imgs, start=0, window=0):
+def stats(imgs, start=0, window=0, device=None):
     """[L* mean, a* mean, b* mean, L* spread, a* spread, b* spread] over up to SAMPLE frames from `start` on, or None."""
     x = imgs[int(start):int(start) + int(window)] if window and int(window) > 0 else imgs[int(start):]
     n = int(x.shape[0])
@@ -274,7 +274,7 @@ def stats(imgs, start=0, window=0):
     n, h, w = int(x.shape[0]), int(x.shape[1]), int(x.shape[2])
     tot, sq, count = torch.zeros(3, dtype=torch.float64), torch.zeros(3, dtype=torch.float64), 0
     for s in range(0, n, _step(n, h, w)):
-        flat = to_lab(x[s:s + _step(n, h, w)].float()).reshape(-1, 3).double()
+        flat = to_lab(x[s:s + _step(n, h, w)].to(device=device or x.device, dtype=torch.float32)).reshape(-1, 3).double()
         tot += flat.sum(0).cpu()
         sq += (flat ** 2).sum(0).cpu()
         count += int(flat.shape[0])
@@ -283,10 +283,10 @@ def stats(imgs, start=0, window=0):
     return torch.tensor([*mean.tolist(), *spread.tolist()], dtype=torch.float32)
 
 
-def pull(imgs, ref, start=0, clip_no=0):
+def pull(imgs, ref, start=0, clip_no=0, device=None):
     """imgs eased toward `ref` (stats of clip 1's opening): frames before `start` (the trimmed head) untouched, the pull
     fading in over RAMP frames from there and held after."""
-    cur = stats(imgs, start)
+    cur = stats(imgs, start, device=device)
     if ref is None or cur is None:
         return imgs
     st_vec = torch.tensor([STRENGTH, CHROMA_STRENGTH, CHROMA_STRENGTH], dtype=torch.float32)
@@ -308,10 +308,10 @@ def pull(imgs, ref, start=0, clip_no=0):
     h, wd = int(imgs.shape[1]), int(imgs.shape[2])
     for s in range(start, n, _step(n, h, wd)):
         e = min(n, s + _step(n, h, wd))
-        src = imgs[s:e].float()
+        src = imgs[s:e].to(device=device or imgs.device, dtype=torch.float32)
         rgb = to_rgb(to_lab(src) * g.to(src.device) + b.to(src.device))
         wt = w[s:e].to(src.device).view(-1, 1, 1, 1)
-        out[s:e] = (src * (1.0 - wt) + rgb * wt).to(imgs.dtype)
+        out[s:e] = (src * (1.0 - wt) + rgb * wt).to(device=imgs.device, dtype=imgs.dtype)
     print("[H3ZS]   clip %d: anchor to clip 1 L*%+.2f a*%+.2f b*%+.2f spread x(%.3f,%.3f,%.3f)"
           % (clip_no, float(want[0]), float(want[1]), float(want[2]), gains[0], gains[1], gains[2]), flush=True)
     return out

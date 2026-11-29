@@ -372,6 +372,56 @@ def register():
         return await _json_call(tv.order_run, b.get("id") or "", b.get("limit"), b.get("only"),
                                 bool(b.get("force")))
 
+    @routes.get("/h3lab/upscale/relay/check")
+    async def relay_check(request):
+        """Есть ли RelayVSR на диске и узел OreX: без них кнопка апскейла честно не предлагается."""
+        from . import h3s_upscale_video as relay
+        return web.json_response(relay.available())
+
+    @routes.post("/h3lab/upscale/relay")
+    async def relay_queue(request):
+        """Финальный апскейл готового видео через RelayVSR x2: постановка в очередь ComfyUI."""
+        from . import h3s_upscale_video as relay
+        b = await request.json()
+        return await _json_call(relay.queue, b.get("path") or b.get("video") or "",
+                                b.get("prefix"), output_resolution=str(b.get("output_resolution") or "Default"),
+                                input_resolution=str(b.get("input_resolution") or "Default"),
+                                chunk_frames=int(b.get("chunk_frames") or 180),
+                                overlap_frames=int(b.get("overlap_frames") or 15),
+                                steps=int(b.get("steps") or 1), cfg=float(b.get("cfg") or 1.0),
+                                detail=float(b.get("detail") if b.get("detail") is not None else 1.0),
+                                encoder=str(b.get("encoder") or "x264_medium"),
+                                stream_decode=bool(b.get("stream_decode", True)),
+                                continue_if_stopped=bool(b.get("continue_if_stopped", True)),
+                                seed=int(b.get("seed") or 777))
+
+    @routes.get("/h3lab/upscale/relay/state")
+    async def relay_state(request):
+        """Состояние апскейла и абсолютный путь готового файла (JS не должен склеивать пути вручную)."""
+        from . import h3s_upscale_video as relay
+        pid = (request.query.get("id") or "").strip()
+        if not pid:
+            return web.json_response({"ok": False, "error": "нет id задания"}, status=400)
+
+        def work():
+            got = relay.state(pid)
+            out_dir = ""
+            try:
+                import folder_paths
+                out_dir = folder_paths.get_output_directory()
+            except Exception:
+                pass
+            files = []
+            for f in got.get("files") or []:
+                row = dict(f)
+                if out_dir and f.get("filename"):
+                    row["path"] = os.path.join(out_dir, str(f.get("subfolder") or ""), str(f["filename"]))
+                files.append(row)
+            done = [f for f in files if f.get("type") == "output"]
+            return {"ok": True, "status": got["status"], "error": got.get("error") or "",
+                    "files": files, "path": (done[-1]["path"] if done else "")}
+        return await _json_call(work)
+
     @routes.post("/h3lab/tv/approve")
     async def tv_approve(request):
         """Утвердить тексты сцен: черновик шаблона не уходит в GPU, пока человек его не принял."""

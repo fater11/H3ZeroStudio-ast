@@ -1,0 +1,107 @@
+"""Финальный апскейл RelayVSR: граф ComfyUI, чанки по сетке 15 кадров, честная проверка наличия."""
+import os
+
+import pytest
+
+from h3s import h3s_upscale_video as relay
+
+MODEL = "RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors"
+VAE = "relayvsr_flash_vae_x2_fp32.safetensors"
+
+
+
+def _stub(monkeypatch, models, vaes):
+    monkeypatch.setattr(relay, "_folder", lambda kind: list(models if kind == "diffusion_models" else vaes))
+
+
+def test_graph_is_load_video_plus_relay_chunked(monkeypatch):
+    _stub(monkeypatch, ["RelayVSR\\relayvsr_x2_lightx2v_int8_convrot.safetensors"], [VAE])
+    g = relay.graph("clip.mp4", prefix="video/test", output_resolution="4k")
+    assert g["1"]["class_type"] == "LoadVideo" and g["1"]["inputs"]["file"] == "clip.mp4"
+    assert g["4"]["class_type"] == relay.NODE
+    assert g["4"]["inputs"]["video"] == ["1", 0] and g["4"]["inputs"]["model"] == ["2", 0]
+    # имя модели берётся из списка ComfyUI: подпапка приходит с обратным слэшем
+    assert g["2"]["inputs"]["unet_name"] == "RelayVSR\\relayvsr_x2_lightx2v_int8_convrot.safetensors"
+    assert g["3"]["inputs"]["vae_name"] == VAE
+    assert g["4"]["inputs"]["output_resolution"] == "4k"
+    assert g["4"]["inputs"]["steps"] == 1 and g["4"]["inputs"]["cfg"] == 1.0
+
+
+def test_chunks_and_overlap_stay_multiples_of_fifteen(monkeypatch):
+    _stub(monkeypatch, [MODEL], [VAE])
+    g = relay.graph("clip.mp4", chunk_frames=187, overlap_frames=7)
+    assert g["4"]["inputs"]["chunk_frames"] % 15 == 0
+    assert g["4"]["inputs"]["overlap_frames"] % 15 == 0
+    g = relay.graph("clip.mp4", chunk_frames=5000, overlap_frames=999)
+    assert g["4"]["inputs"]["chunk_frames"] <= 4095 and g["4"]["inputs"]["overlap_frames"] <= 240
+
+
+def test_unknown_resolution_and_encoder_fall_back(monkeypatch):
+    _stub(monkeypatch, [MODEL], [VAE])
+    g = relay.graph("clip.mp4", output_resolution="8k", encoder="magic")
+    assert g["4"]["inputs"]["output_resolution"] == "Default"
+    assert g["4"]["inputs"]["video_encoder"] == "x264_medium"
+
+
+def test_available_explains_what_is_missing(monkeypatch):
+    _stub(monkeypatch, [], [])
+    ok = relay.available()
+    assert ok["ok"] is False and "RelayVSR x2" in ok["reason"]
+
+
+def test_queue_refuses_to_start_without_the_model(monkeypatch, tmp_path):
+    _stub(monkeypatch, [], [])
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"x")
+    with pytest.raises(RuntimeError) as err:
+        relay.queue(str(src))
+    assert "недоступен" in str(err.value)
+
+
+def test_stage_copies_a_file_into_the_comfy_inputs(tmp_path, monkeypatch):
+    inp = tmp_path / "input"
+    monkeypatch.setattr(relay, "_input_dir", lambda: str(inp))
+    src = tmp_path / "out" / "clip.mp4"
+    src.parent.mkdir()
+    src.write_bytes(b"video")
+    name = relay.stage(str(src))
+    assert (inp / name).is_file() and name.endswith("clip.mp4")
+    again = relay.stage(str(inp / name))        # уже внутри input: копия не нужна
+    assert again == name
+
+
+def test_routes_and_the_programme_button_exist():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    routes = open(os.path.join(root, "routes.py"), encoding="utf-8").read()
+    assert '@routes.post("/h3lab/upscale/relay")' in routes
+    assert '@routes.get("/h3lab/upscale/relay/state")' in routes
+    assert '@routes.get("/h3lab/upscale/relay/check")' in routes
+    js = open(os.path.join(root, "web", "js", "h3s_tv_studio.js"), encoding="utf-8").read()
+    assert "Апскейл RelayVSR x2" in js and '"/h3lab/upscale/relay"' in js
+
+
+@pytest.mark.skipif(os.environ.get("H3LAB_RELAY_SMOKE") != "1",
+                    reason="живой прогон на GPU: включите H3LAB_RELAY_SMOKE=1 при запущенном ComfyUI")
+def test_relay_upscale_end_to_end(tmp_path):
+    """Реальный прогон: 320x180 → 640x360 (x2/пресет 720p), длительность и звук сохраняются."""
+    import shutil
+    import subprocess
+    import time as _time
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("нет ffmpeg")
+    src = tmp_path / "in.mp4"
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)], check=True)
+    q = relay.queue(str(src), prefix="video/relay_pytest", chunk_frames=45, overlap_frames=15)
+    deadline = _time.time() + 600
+    while _time.time() < deadline:
+        st = relay.state(q["prompt_id"])
+        if st["status"] in ("done", "error"):
+            break
+        _time.sleep(5)
+    assert st["status"] == "done", st
+    files = [f for f in st["files"] if f.get("type") == "output"]
+    assert files and files[-1]["metadata"]["width"] > 320

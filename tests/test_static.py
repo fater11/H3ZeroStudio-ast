@@ -1152,7 +1152,7 @@ def test_node_inputs_match_russian_locale():
     for nid in ("ZL_H3ZeroStudioLab", "ZL_H3StudioLab"):
         d = ru[nid]
         assert d["display_name"] == "H3ZeroStudio Lab · Таймлайн (эксперимент)" and CYR.search(d["description"])
-        assert set(d["inputs"]) == {"project", "assembly_mode", "model", "clip", "vae", "audio_vae", "audio", "global_seed", "sampler", "model_pass2", "sampler_pass2"} and set(d["outputs"]) == {"0", "1", "2"}
+        assert set(d["inputs"]) == {"project", "assembly_mode", "model", "clip", "vae", "audio_vae", "audio", "global_seed", "sampler", "model_pass2", "sampler_pass2"} and set(d["outputs"]) == {"0", "1"}
         assert all(CYR.search(d["inputs"][k]["tooltip"]) for k in d["inputs"])   # every input has a Russian tooltip
 
 

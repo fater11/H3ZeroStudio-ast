@@ -2640,7 +2640,7 @@ def level_lock_joins(images, parts, items, results, n, gaps=(), gap_at=()):
 _GENERATION_LOCK = threading.RLock()
 
 
-def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, stream_output=False):
+def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, stream_output=False, return_latent=True):
     from . import h3s_vram
     try:
         h3s_vram.acquire("gen", evict=True)
@@ -2677,7 +2677,7 @@ def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=Non
             gb = 0.0
         from . import h3s_chars
         with vram_headroom(gb), h3s_chars.LOCK, _reference_vae_scope():   # characters protected; reference latents reused only for this run
-            out = _run_project(model, clip, vae, project, audio_vae, audio, node_id, preview_factory, stream_output=stream_output)
+            out = _run_project(model, clip, vae, project, audio_vae, audio, node_id, preview_factory, stream_output=stream_output, return_latent=return_latent)
         _run_end(rec, "done", out[3] if isinstance(out, tuple) and len(out) > 3 and isinstance(out[3], dict) else None)
         return out
     except BaseException as e:   # interrupted / failed: the polling editor must see the run as ended
@@ -2721,16 +2721,16 @@ def video_lock_weights(total, overlap_latent, ramp_latent=0):
     return w
 
 
-def run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, stream_output=False):
+def run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, stream_output=False, return_latent=True):
     """Single-flight guard for shared generation state; never overlap two runs."""
     with _GENERATION_LOCK:
         return _run_project_serialized(model, clip, vae, project, audio_vae, audio, node_id, preview_factory,
                                        sampler=sampler, model_pass2=model_pass2,
                                        sampler_pass2=sampler_pass2,
-                                       global_seed=global_seed, stream_output=stream_output)
+                                       global_seed=global_seed, stream_output=stream_output, return_latent=return_latent)
 
 
-def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, stream_output=False):
+def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, stream_output=False, return_latent=True):
     proj = core.limited_project(core.normalize_project(project))
     PIFLOW_RUN["frames"].clear()
     core.validate_ref_flf_exclusive(proj)
@@ -3300,7 +3300,25 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             reason = "не подключён audio_vae для звука отрезков"
         else:
             from . import h3s_stream_export as pipe_export
-            plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode)
+            def restore_export_media(i, key, need_video, need_audio):
+                if need_video and s.get("piflow_steps") in (2, 4):
+                    raise RuntimeError("pi-H3: missing DWD master; regenerate the affected take")
+                comfy.model_management.throw_exception_if_processing_interrupted()
+                notify("phase", seg=i, phase="decode" if need_video else "audio_mix")
+                saved = load_av_cache(seg_pt_path(d, key, frozen[i]))
+                device = comfy.model_management.intermediate_device()
+                if need_video:
+                    frames = decode_video(vae, saved["v"].to(device))
+                    store.save_master(d, key, saved["v"], frames, fps)
+                    del frames
+                if need_audio:
+                    au = decode_audio(audio_vae, saved["a"].to(device), normalize=False)
+                    store.save_wave(d, key, au["waveform"][0].cpu(), au["sample_rate"])
+                if frozen[i]:
+                    store.protect_frozen_media(d, key)
+                log(f"Streaming export: restored media for segment {i+1} from AV checkpoint")
+            repair = restore_export_media if not return_latent else None
+            plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode, repair=repair)
             if plan and plan.get("no_colour"):
                 log("Streaming Studio: preparing missing colour caches during encoding")
             if plan and plan.get("frozen_preview"):
@@ -3365,27 +3383,34 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 images = render_export(encoder)
                         log(f"FFmpeg pipe: encoded {plan['frames']} frames from {len(items)} cached takes "
                             f"without the decoded/stitch float32 disk chains in {time.perf_counter() - pipe_t0:.1f}s")
+                    # Only after successful mux: no eviction during active encoding.
+                    try:
+                        pipe_export.prune_export_cache(d)
+                    except OSError as exc:
+                        vlog(f"export cache cleanup skipped: {exc}")
                     # Preserve the full ComfyUI LATENT output of classic assembly.
                     # Only RGB frames are streamed; latents need no RGB disk spool.
-                    video_parts, audio_parts = [], []
-                    previous_audio = None
-                    for j, (clip_item, clip_key) in enumerate(zip(items, keys)):
-                        saved = load_av_cache(seg_pt_path(d, clip_key, frozen[j]))
-                        clip_v, clip_a = saved["v"], saved["a"]
-                        overlap_frames = int(clip_item["overlap"]) if j else 0
-                        if overlap_frames:
-                            video_parts.append(clip_v[:, :, core.latent_t(overlap_frames):])
-                            start_frame = int(items[j - 1]["frames"]) - overlap_frames
-                            overlap_audio = previous_audio.shape[-1] - round(
-                                start_frame / core.FPS * core.AUDIO_LATENT_FPS)
-                            audio_parts.append(clip_a[..., max(0, overlap_audio):])
-                        else:
-                            video_parts.append(clip_v)
-                            audio_parts.append(clip_a)
-                        previous_audio = clip_a
-                    lat_v = torch.cat(video_parts, dim=2)
-                    lat_a = torch.cat(audio_parts, dim=-1)
-                    latent = {"samples": comfy.nested_tensor.NestedTensor((lat_v, lat_a))}
+                    latent = None
+                    if return_latent:
+                        video_parts, audio_parts = [], []
+                        previous_audio = None
+                        for j, (clip_item, clip_key) in enumerate(zip(items, keys)):
+                            saved = load_av_cache(seg_pt_path(d, clip_key, frozen[j]))
+                            clip_v, clip_a = saved["v"], saved["a"]
+                            overlap_frames = int(clip_item["overlap"]) if j else 0
+                            if overlap_frames:
+                                video_parts.append(clip_v[:, :, core.latent_t(overlap_frames):])
+                                start_frame = int(items[j - 1]["frames"]) - overlap_frames
+                                overlap_audio = previous_audio.shape[-1] - round(
+                                    start_frame / core.FPS * core.AUDIO_LATENT_FPS)
+                                audio_parts.append(clip_a[..., max(0, overlap_audio):])
+                            else:
+                                video_parts.append(clip_v)
+                                audio_parts.append(clip_a)
+                            previous_audio = clip_a
+                        lat_v = torch.cat(video_parts, dim=2)
+                        lat_a = torch.cat(audio_parts, dim=-1)
+                        latent = {"samples": comfy.nested_tensor.NestedTensor((lat_v, lat_a))}
                     results = [dict(proj["segments"][it["index"]].get("result") or {},
                                     index=it["index"], key=keys[i], cached=True, frames=it["frames"])
                                for i, it in enumerate(items)]
@@ -3826,6 +3851,16 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             post_phase(i, "master")
             master_t0 = time.perf_counter()
             store.save_master(d, k, v, frames, fps)
+            if not return_latent and not studio_mode and not core.level_lock_frames(proj):
+                try:
+                    from . import h3s_stream_export as pipe_export
+                    pipe_export.prewarm_take(d, store.readable_master_path(d,k,run_w,run_h),
+                                             int(frames.shape[0]), int(it["overlap"]) if i else 0,
+                                             run_w,run_h,fps)
+                    pipe_export.prune_export_cache(d)
+                except Exception as exc:
+                    comfy.model_management.throw_exception_if_processing_interrupted()
+                    vlog(f"export prewarm skipped: {exc}")
             master_done_t = time.perf_counter()
             if eta_clock is not None:
                 eta_clock.finish_post(i, master_done_t - post_t0)
@@ -4107,13 +4142,14 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         # No full movie in these actions. Downstream ComfyUI outputs remain valid,
         # but intentionally represent just the last clip (one preview frame),
         # never an incorrectly truncated assembled timeline.
-        if len(seg_v):
-            tail_index = run_wave_keys[-1][2] if run_wave_keys else len(seg_v) - 1
-            tail_v = seg_v[tail_index]
-            tail_a = seg_a[tail_index]
-        else:
-            tail_data = load_av_cache(seg_pt_path(d, keys[-1], frozen[-1]))
-            tail_v, tail_a = tail_data["v"], tail_data["a"]
+        if return_latent:
+            if len(seg_v):
+                tail_index = run_wave_keys[-1][2] if run_wave_keys else len(seg_v) - 1
+                tail_v = seg_v[tail_index]
+                tail_a = seg_a[tail_index]
+            else:
+                tail_data = load_av_cache(seg_pt_path(d, keys[-1], frozen[-1]))
+                tail_v, tail_a = tail_data["v"], tail_data["a"]
         if operation == "generate":
             images = (last_generated_preview if last_generated_preview is not None
                       else torch.zeros((1, run_h, run_w, 3), dtype=torch.float32))
@@ -4125,7 +4161,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             out_audio = {"waveform": waveform[0].unsqueeze(0), "sample_rate": int(waveform[1])}
         else:
             out_audio = {"waveform": torch.zeros((1, 2, 4410)), "sample_rate": 44100}
-        latent = {"samples": comfy.nested_tensor.NestedTensor((tail_v, tail_a))}
+        latent = {"samples": comfy.nested_tensor.NestedTensor((tail_v, tail_a))} if return_latent else None
         elapsed = round(time.perf_counter() - t0, 1)
         notify("done", elapsed=elapsed, full=None, segments=results, audio_source=src_info,
                regions=[], operation=operation)
@@ -4154,7 +4190,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     elif any(seg_up.shape(j) is not None for j in range(len(seg_up))) or span_wh:
         log(f"stitch: mixed canvases -> frames resized to {cw_}x{ch_}; the latent output keeps the base latents ({run_w}x{run_h})")
     out_frames = DiskTensorList(chain_dir, 'stitch_frames')
-    out_v = DiskTensorList(chain_dir, 'stitch_video_latents')
+    out_v = DiskTensorList(chain_dir, 'stitch_video_latents') if return_latent else None
     out_a = DiskTensorList(chain_dir, 'stitch_audio_latents')
     gap_parts = []   # (index into out_frames) of the black gap fillers: not clips (level lock / seam rating skip them)
     for i, it in enumerate(run_items):
@@ -4169,12 +4205,14 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             out_frames.append(torch.zeros((g_i, ch_, cw_, int(fr_i.shape[3])), dtype=fr_i.dtype))
         out_frames.append(fr_i)
         if ovf:
-            out_v.append(seg_v[i][:, :, core.latent_t(ovf):])
+            if return_latent:
+                out_v.append(seg_v[i][:, :, core.latent_t(ovf):])
             f_start = run_items[i - 1]["frames"] - ovf
             a_ov = seg_a[i - 1].shape[-1] - round(f_start / core.FPS * core.AUDIO_LATENT_FPS)
             out_a.append(seg_a[i][..., max(0, a_ov):])
         else:
-            out_v.append(seg_v[i])
+            if return_latent:
+                out_v.append(seg_v[i])
             out_a.append(seg_a[i])
     frames = direct = None   # the last clip's frames from the loop above are no longer needed (they would stay alive to the end)
     stream_file = os.path.join(d, f".stream_{os.getpid()}_{threading.get_ident()}.frames") if stream_output else None
@@ -4215,11 +4253,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         level_lock_joins(images, [n_ for k, n_ in enumerate(out_lens) if k not in gap_parts], run_items, results, level_n,
                          gaps=[out_lens[k] for k in gap_parts], gap_at=gap_parts)
     # Allocate only the final tensors; intermediate scene slices stay on disk.
-    lat_v = cat_disk_latents(out_v, 2)
+    lat_v = cat_disk_latents(out_v, 2) if return_latent else None
     lat_a = cat_disk_latents(out_a, -1)
-    out_v.close()
+    if out_v is not None:
+        out_v.close()
     out_a.close()
-    latent = {"samples": comfy.nested_tensor.NestedTensor((lat_v, lat_a))}
+    latent = {"samples": comfy.nested_tensor.NestedTensor((lat_v, lat_a))} if return_latent else None
     seam = core.audio_seam_params(proj)
     if audio_cov is not None and audio_z is not None:   # seams covered by the locked track are left as they are
         seam["skip"] = [bool(i and it["overlap"] and audio_cov[round(it["start"] / fps * core.AUDIO_LATENT_FPS):

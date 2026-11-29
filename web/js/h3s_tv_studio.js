@@ -150,7 +150,8 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           h("button", { onclick: () => this.tvDupes() }, T("Проверить повторы")),
           h("button", { onclick: () => this.tvOverlay() }, T("Наложить логотип и текст")),
           h("button", { onclick: () => this.tvLoop() }, T("Сделать цикл")),
-          h("button", { onclick: () => this.tvPlaylist() }, T("Собрать плейлист"))),
+          h("button", { onclick: () => this.tvPlaylist() }, T("Собрать плейлист")),
+          h("button", { onclick: () => this.tvRelay() }, T("Апскейл RelayVSR x2"))),
         h("div", { class: "rep" }, st.dupes || ""));
 
       body.append(brandCol, orderCol, scenesCol);
@@ -271,6 +272,29 @@ export function installTvStudio(Editor, { C, h, ICON }) {
         const r = await this.host.call("/h3lab/tv/overlay", { video: prog.file, brand, logo: brand.logo || "",
           out: o.id + "-overlay", seconds: brand.cta_seconds ? [tail, prog.seconds] : undefined });
         st.dupes = T("Готово:") + " " + r.file + ` — ${prog.clips} / ${r.seconds} s`;
+      } catch (e) { st.dupes = String(e.message || e); }
+      this.tvRender();
+    },
+
+    // Финальный апскейл готовой программы через RelayVSR x2: программа → входы ComfyUI → очередь.
+    async tvRelay() {
+      const st = this.tvState, o = st.order;
+      if (!o) { st.dupes = T("Нет выбранного заказа"); this.tvRender(); return; }
+      try {
+        const prog = await this.tvProgram();
+        const q = await this.host.call("/h3lab/upscale/relay", {
+          path: prog.file, prefix: "video/" + o.id + "_relay2x", output_resolution: "2k" });
+        st.dupes = T("Апскейл RelayVSR запущен: {0}", q.prompt_id);
+        const poll = async (n) => {
+          if (n > 240) return;                       // ~20 минут: дальше просто перестаём опрашивать
+          try {
+            const s = await this.host.get("/h3lab/upscale/relay/state", { id: q.prompt_id });
+            if (s.status === "done") { st.dupes = T("Апскейл готов: {0}", s.path || ""); this.tvRender(); return; }
+            if (s.status === "error") { st.dupes = T("Ошибка апскейла: ") + (s.error || ""); this.tvRender(); return; }
+          } catch (e) { /* сетевой сбой опроса не должен терять задание: пробуем снова */ }
+          setTimeout(() => poll(n + 1), 5000);
+        };
+        setTimeout(() => poll(0), 5000);
       } catch (e) { st.dupes = String(e.message || e); }
       this.tvRender();
     },

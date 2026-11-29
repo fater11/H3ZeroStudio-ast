@@ -245,3 +245,102 @@ def test_studio_smart_warm_cache_skips_rgb(tmp_path, monkeypatch):
     second = str(tmp_path / "second.mp4")
     assert pipe.smart_render(plan, second, audio) is not None
     assert torch.equal(expected, original(second))
+
+
+def test_nvdec_failure_retries_software(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(pipe, "_nvdec_eligible", lambda *a: True)
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=1 if len(calls)==1 else 0, stderr=b"")
+    monkeypatch.setattr(pipe.subprocess, "run", run)
+    command = ["ffmpeg", "-i", "input.mp4", "out.mp4"]
+    result = pipe._run_clip_encoder(command, "input.mp4", str(tmp_path/"out.mp4"),
+                                    24, "nvenc", lambda p: True)
+    assert result.returncode == 0
+    assert calls[0][1:3] == ["-hwaccel", "cuda"]
+    assert calls[1] == command
+
+
+def test_node_has_no_latent_output(monkeypatch):
+    from h3s import nodes, h3s_gen as gen
+    seen = {}
+    def run(*args, **kwargs):
+        seen.update(kwargs)
+        return torch.zeros(1, 8, 8, 3), {"sample_rate": 48000}, None, {}
+    monkeypatch.setattr(gen, "run_project", run)
+    node = nodes.ZL_H3ZeroStudioLab()
+    assert node.RETURN_TYPES == ("IMAGE", "AUDIO")
+    assert len(node.run("{}")["result"]) == 2
+    assert seen["return_latent"] is False
+
+
+def test_export_cache_prune_never_touches_originals(tmp_path):
+    cache = tmp_path / "cache"
+    clips = cache / "export_segments"
+    clips.mkdir(parents=True)
+    oldest = clips / ("a"*32 + ".mp4")
+    newest = clips / ("b"*32 + ".mp4")
+    original = cache / "seg_original.pt"
+    frozen = tmp_path / "frozen" / "master.mp4"
+    frozen.parent.mkdir()
+    for p in (oldest, newest, original, frozen):
+        p.write_bytes(b"x"*100)
+    os.utime(oldest,(1,1))
+    os.utime(newest,(2,2))
+    assert pipe.prune_export_cache(str(tmp_path), max_bytes=100, reserve_bytes=0) == 1
+    assert not oldest.exists() and newest.exists() and original.exists() and frozen.exists()
+
+
+def test_colour_gpu_failure_falls_back(monkeypatch):
+    monkeypatch.setattr(pipe, "_colour_device", lambda: "cuda")
+    seen = []
+    def compute(device=None):
+        seen.append(device)
+        if device:
+            raise RuntimeError("simulated CUDA OOM")
+        return 42
+    assert pipe._colour_call(compute) == 42
+    assert seen == ["cuda", None]
+
+
+def test_export_repairs_only_missing_take(patcher, dirs, monkeypatch):
+    from fakes import FakeClip, FakeVAE, FakeAudioVAE
+    from h3s import h3s_gen as gen, h3s_store as store
+    p = project(id="pipe_repair")
+    p["run"] = {"operation": "generate"}
+    _, _, _, made = gen.run_project(patcher, FakeClip(), FakeVAE(), p, FakeAudioVAE())
+    d = str(dirs[0] / "h3labstudio" / p["id"])
+    key = made["keys"][1]
+    os.remove(store.readable_master_path(d,key,96,64))
+    os.remove(store.readable_wave_path(d,key))
+    calls = []
+    orig = gen.decode_video
+    def decode(*args, **kwargs):
+        calls.append(1)
+        return orig(*args, **kwargs)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("export must not sample")
+    monkeypatch.setattr(gen, "decode_video", decode)
+    monkeypatch.setattr(gen, "sample_segment", forbidden)
+    monkeypatch.setattr(pipe, "select_encoder", lambda: "cpu")
+    p["run"] = {"operation": "assemble", "export_pipe": True}
+    _, _, latent, result = gen.run_project(patcher, FakeClip(), FakeVAE(), p, FakeAudioVAE(), return_latent=False)
+    assert latent is None and result["full"]["export_pipe_used"]
+    assert len(calls) == 1
+    assert os.path.isfile(store.readable_master_path(d,key,96,64))
+    assert store.load_wave(d,key) is not None
+
+
+def test_export_prewarm_reuses_cache(tmp_path, monkeypatch):
+    path = str(tmp_path / "master.mp4")
+    media.write_mp4(path, torch.zeros(16,64,96,3), fps=24)
+    assert pipe.prewarm_take(str(tmp_path),path,16,4,96,64,24,"cpu")
+    plan = {"project_dir": str(tmp_path), "width": 96, "height": 64, "fps": 24}
+    entry = {"path": path, "frames":16, "overlap":4}
+    def forbidden(*a, **kw):
+        raise AssertionError("prewarmed segment must not be encoded again")
+    monkeypatch.setattr(pipe, "_run_clip_encoder", forbidden)
+    _, hit = pipe._export_clip(plan,entry,12,"cpu")
+    assert hit
