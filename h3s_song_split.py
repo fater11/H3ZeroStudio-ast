@@ -2,6 +2,7 @@
 import bisect
 import os
 import math
+import re
 
 
 def clean_words(rows, duration):
@@ -140,6 +141,61 @@ def local_model_dir():
                     return path
     return None
 
+
+
+_WORD_RE = re.compile(r"[^\w\u0400-\u04FF]+", re.UNICODE)
+
+
+def _norm_word(text):
+    """Слово для сопоставления: регистр, пунктуация и «ё» не должны решать, та ли это строка."""
+    return _WORD_RE.sub("", str(text or "").lower()).replace("ё", "е")
+
+
+def align_lines(lines, words, min_confidence=0.5):
+    """Временные границы строк из меток Whisper; текст пользователя остаётся как есть.
+
+    Строка сопоставляется с распознанными словами по порядку, начиная от последнего найденного места:
+    повторный припев поэтому попадает на следующее исполнение, а не на первое. Ненадёжное совпадение
+    (меньше половины слов строки нашлось в окне) помечается `ambiguous`, чтобы UI предложил ручную правку,
+    а не выдавал случайную границу за точную. Слова пользователя не заменяются ошибками распознавания:
+    выходные `line` — ровно то, что ввёл человек.
+    """
+    rows, cursor = [], 0
+    count = len(words or [])
+    for line, section in lines or []:
+        tokens = [t for t in (_norm_word(x) for x in str(line or "").split()) if t]
+        if not tokens or not count:
+            rows.append({"line": line, "section": section, "start": None, "end": None,
+                         "confidence": 0.0, "ambiguous": True, "matched": 0})
+            continue
+        window = len(tokens) * 3 + 8
+        best = None
+        for start in range(cursor, min(count, cursor + window)):
+            hits, first, last = 0, None, None
+            i, j = 0, start
+            limit = min(count, start + len(tokens) * 2 + 4)
+            while i < len(tokens) and j < limit:
+                if _norm_word(words[j].get("word")) == tokens[i]:
+                    hits += 1
+                    first = j if first is None else first
+                    last = j
+                    i += 1
+                j += 1
+            if hits and (best is None or (hits, -abs(start - cursor)) > (best[3], -abs(best[0] - cursor))):
+                best = (start, first, last, hits)
+        if not best or best[1] is None:
+            rows.append({"line": line, "section": section, "start": None, "end": None,
+                         "confidence": 0.0, "ambiguous": True, "matched": 0})
+            continue
+        _, first, last, hits = best
+        confidence = round(hits / float(len(tokens)), 3)
+        rows.append({"line": line, "section": section,
+                     "start": round(float(words[first]["start"]), 3),
+                     "end": round(float(words[last]["end"]), 3),
+                     "confidence": confidence, "ambiguous": confidence < float(min_confidence),
+                     "matched": hits})
+        cursor = (int(last) if last is not None else cursor) + 1
+    return rows
 
 
 def lyrics_from_words(words):

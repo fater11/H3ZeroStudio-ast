@@ -442,9 +442,38 @@ def _bundle_partial(m: dict[str, Any]) -> dict[str, Any] | None:
     return {"bytes": part_bytes, "path": root} if part_bytes else None
 
 
-def _bundle_discard_parts(m: dict[str, Any]) -> bool:
-    return all(_rm_part(os.path.join(_bundle_root(m), f["filename"]) + ".part")
-               for f in m["files"])
+def _bundle_discard(m: dict[str, Any]) -> dict[str, Any]:
+    """Явная отмена пакета: .part убираем всегда, а готовые файлы — только если пакет НЕ полный.
+
+    Раньше здесь удалялись лишь `.part`, поэтому уже скачанный `model.bin` оставался лежать рядом с
+    недокачанным `config.json`, а каталог навсегда показывал «partial»: «Отменить и удалить» сообщала
+    об успехе, но мусор оставался. Полностью установленный пакет не трогаем никогда — для него есть
+    отдельное «Удалить», и случайная отмена не должна сносить рабочую модель.
+    """
+    root = _bundle_root(m)
+    complete = _bundle_installed(m) is not None
+    deleted, kept = [], []
+    for f in m["files"]:
+        path = os.path.join(root, f["filename"])
+        part = path + ".part"
+        if os.path.isfile(part) and _rm_part(part):
+            deleted.append(os.path.basename(part))
+        if complete:
+            kept.append(os.path.basename(path))
+        elif os.path.isfile(path):
+            for _ in range(20):                        # Windows can hold the handle for a moment
+                try:
+                    os.remove(path)
+                    deleted.append(os.path.basename(path))
+                    break
+                except OSError:
+                    time.sleep(0.1)
+    if not complete:
+        try:
+            os.rmdir(root)                             # only succeeds when nothing is left
+        except OSError:
+            pass
+    return {"deleted": deleted, "kept": kept, "complete": complete}
 
 
 def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -557,12 +586,19 @@ def cancel(mid: str, discard: bool = False) -> dict[str, Any]:
     if not discard:
         return {"ok": False, "error": "no job"}
     m = by_id(mid)
-    gone = _bundle_discard_parts(m) if m and m.get("files") else _rm_part(_part_path(mid))
+    if m and m.get("files"):
+        gone = _bundle_discard(m)
+        ok = bool(gone["deleted"]) or bool(gone["kept"]) or gone["complete"]
+        deleted = gone["deleted"]
+    else:
+        part = _part_path(mid)
+        gone = bool(_rm_part(part))
+        ok, deleted = gone, ([os.path.basename(part)] if part and gone else [])
     with _lock:
         j = _jobs.get(mid)
         if j:
             j.update(state="cancelled", downloaded=0, speed=0.0, error=None, finished=time.time())
-        return {"ok": gone, "job": dict(j) if j else None, "deleted": gone}
+        return {"ok": ok, "job": dict(j) if j else None, "deleted": deleted}
 
 
 def pause(mid: str) -> dict[str, Any]:
@@ -671,7 +707,7 @@ def _run_bundle(mid: str, m: dict[str, Any]) -> None:
             discard = bool(job.get("discard"))
         if stopped:
             if discard:
-                _bundle_discard_parts(m)
+                _bundle_discard(m)          # .part и уже скачанные компоненты неполного пакета
             with _lock:
                 job.update(state="cancelled" if discard else "paused",
                            speed=0.0, finished=time.time())

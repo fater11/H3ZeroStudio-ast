@@ -72,7 +72,11 @@ def test_vocal_plan_respects_budget_grid_and_original_duration():
     plan = S.plan_song("Девушка поёт", 30, w=960, h=544, beats=3, budget=200000,
                        split_mode="vocal", word_timestamps=words, min_pause=0.35,
                        link_mode="mixed", lyrics="[0:01] Начало\n[0:19] Припев")
-    assert sum(b["new_frames"] for b in plan["beats"]) == existing["frames"]
+    grid = sum(b["new_frames"] for b in plan["beats"])
+    # сетка H3 не короче песни и выступает не больше чем на один блок: лишние кадры срежет маркер конца
+    assert plan["film_frames"] == 720 and plan["timeline_frames"] == grid
+    assert plan["film_frames"] <= grid < plan["film_frames"] + 17
+    assert abs(plan["seconds"] - 30.0) < 0.01
     assert not plan["over_budget"]
     assert len(plan["beats"]) == 3
     assert all((b["frames"] - 5) % 17 == 0 and
@@ -103,3 +107,75 @@ def test_manual_grid_time_cannot_break_project_length():
                          beats=3, split_mode="vocal", word_timestamps=[],
                          manual_breaks=seams)
     assert [b["new_frames"] for b in edited["beats"]] == [b["new_frames"] for b in base["beats"]]
+
+
+def _word_rows(pairs):
+    return [{"start": a, "end": b, "word": w} for w, a, b in pairs]
+
+
+def test_user_lines_take_their_times_from_the_audio_not_from_equal_division():
+    """Критерий ТЗ: строка остаётся текстом пользователя, но получает реальные границы из слов Whisper."""
+    words = _word_rows([("Мы", 0.2, 0.5), ("идём", 0.55, 0.9), ("по", 1.0, 1.1), ("улице", 1.2, 1.8),
+                        ("И", 7.0, 7.1), ("свет", 7.2, 7.6), ("горит", 7.7, 8.2)])
+    text = "Мы идём по улице\nИ свет горит"          # без меток времени
+    meta = []
+    rows = S.parse_lyrics(text, 10.0, words=words, meta=meta)
+    assert [r[2] for r in rows] == ["Мы идём по улице", "И свет горит"]     # орфография пользователя цела
+    assert rows[0][0] == pytest.approx(0.2, abs=0.05)
+    assert rows[1][0] == pytest.approx(7.0, abs=0.05)                       # а не 5.0 от равного деления
+    assert meta[0]["end"] == pytest.approx(1.8, abs=0.05)                   # конец строки тоже из аудио
+
+
+def test_case_punctuation_and_yo_do_not_break_the_match():
+    words = _word_rows([("всё", 2.0, 2.3), ("ещё", 2.4, 2.7), ("впереди", 2.8, 3.3)])
+    rows = S.parse_lyrics("ВСЁ, ещё впереди!", 5.0, words=words)
+    assert rows[0][0] == pytest.approx(2.0, abs=0.05)
+
+
+def test_unknown_lines_are_flagged_instead_of_invented():
+    words = _word_rows([("Совсем", 0.5, 1.0), ("другие", 1.1, 1.6), ("слова", 1.7, 2.2)])
+    meta = []
+    rows = S.parse_lyrics("Строка, которой нет в записи", 6.0, words=words, meta=meta)
+    assert rows and rows[0][2] == "Строка, которой нет в записи"            # текст не подменён
+    assert meta[0]["ambiguous"] is True and meta[0]["confidence"] < 0.5
+
+
+def test_repeated_chorus_goes_to_the_next_occurrence():
+    words = _word_rows([("припев", 0.5, 1.0), ("куплет", 3.0, 3.6),
+                        ("припев", 6.0, 6.5), ("снова", 6.6, 7.0)])
+    rows = S.parse_lyrics("припев\nкуплет\nприпев", 9.0, words=words)
+    starts = [round(r[0], 2) for r in rows]
+    assert starts == [pytest.approx(0.5, abs=0.05), pytest.approx(3.0, abs=0.05),
+                      pytest.approx(6.0, abs=0.05)]
+
+
+def test_explicit_stamps_win_and_sections_survive():
+    words = _word_rows([("слово", 0.5, 1.0)])
+    rows = S.parse_lyrics("[Куплет]\n[0:04] слово", 6.0, words=words)
+    assert rows[0][0] == pytest.approx(4.0, abs=0.01) and rows[0][3] == "Куплет"
+
+
+def test_plan_reports_alignment_confidence_to_the_ui():
+    words = _word_rows([("Мы", 0.2, 0.5), ("идём", 0.55, 0.9)])
+    plan = S.plan_song("клип", 10.0, lyrics="Мы идём", split_mode="vocal", word_timestamps=words,
+                       w=1344, h=768)
+    align = plan["song"]["lines_alignment"]
+    assert align and align[0]["confidence"] == pytest.approx(1.0)
+    assert plan["song"]["alignment_weak"] == []
+
+
+def test_song_longer_than_the_h3_grid_keeps_its_full_length():
+    """Критерий ТЗ: 30 с песни → план не короче 720 кадров, сегменты остаются на сетке H3."""
+    plan = S.plan_song("клип", 30.0, lyrics="", split_mode="time", w=1344, h=768, budget=134_000)
+    assert plan["film_frames"] == 720
+    assert sum(b["frames"] for b in plan["beats"]) >= 720
+    assert all(b["blocks"] * 17 >= 51 for b in plan["beats"])
+    assert all(b["blocks"] <= S.MAX_BLOCKS for b in plan["beats"])
+
+
+def test_built_project_cuts_the_film_exactly_to_the_song():
+    plan = S.plan_song("клип", 30.0, lyrics="", split_mode="time", w=1344, h=768, budget=134_000)
+    written = S.write_series(plan, fetch=None)
+    proj = S.build_project(plan, written, name="song_length")
+    assert proj["end"] == 720 and proj["end_mode"] == "fixed"
+    assert sum(int(s["frames"]) for s in proj["segments"]) >= 720

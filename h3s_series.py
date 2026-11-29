@@ -49,7 +49,7 @@ def _split_even(total_blocks, parts):
 
 def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beats=None,
                min_blocks=BEAT_MIN_BLOCKS, ref_images=0, ref_video_frames=0, cards=(), fps=core.FPS,
-               cut_every=3):
+               cut_every=3, exact_frames=None):
     """План серии: отрезки, их кадры, связь между ними и оценка токенов.
 
     `seconds` — сколько всего нового материала (перекрытия в него не считаются), `beats` — желаемое число
@@ -96,7 +96,27 @@ def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beat
                           if len(blocks) > 1 else "начало+финал",
                           "tokens": _tokens_for(frames, w, h, ref_images, ref_video_frames, cards)})
         cursor += new_frames
-    return {"idea": str(idea or "").strip(), "seconds": round(cursor / fps, 3), "requested_seconds": float(seconds),
+    # Финальный фильм должен быть не короче песни: сетка H3 даёт 17k кадров нового материала, то есть
+    # 714 кадров на 30 с песни. Последний отрезок добирает блоки, а лишние кадры срежет маркер конца
+    # (`end`), поэтому не теряется ни конец песни, ни последняя вокальная фраза.
+    film = int(exact_frames or 0)
+    if film > cursor:
+        extra = int(math.ceil((film - cursor) / 17.0))
+        last = beats_out[-1]
+        if last["blocks"] + extra > limit:
+            raise ValueError(f"Серия: чтобы дотянуть фильм до {film} кадров, последний отрезок выходит "
+                             f"за предел {limit} блоков — добавьте отрезок или уменьшите песню")
+        last["blocks"] += extra
+        last["new_frames"] = 17 * last["blocks"]
+        last["frames"] = last["new_frames"] + (last["overlap"] if last["overlap"] else 5)
+        last["seconds"] = round(last["new_frames"] / fps, 3)
+        last["tokens"] = _tokens_for(last["frames"], w, h, ref_images, ref_video_frames, cards)
+        cursor += extra * 17
+    # `seconds`/`frames` — это фильм (по песне), `timeline_*` — сетка H3, которая может быть длиннее на блок
+    return {"idea": str(idea or "").strip(), "seconds": round((film or cursor) / fps, 3),
+            "requested_seconds": float(seconds),
+            "film_frames": film or cursor, "timeline_frames": cursor,
+            "timeline_seconds": round(cursor / fps, 3),
             "frames": cursor, "width": int(w), "height": int(h), "budget": budget,
             "limit_blocks": limit, "overlap_blocks": overlap_blocks, "cut_every": cut_every, "beats": beats_out,
             "over_budget": [b["index"] for b in beats_out if b["tokens"] > budget]}
@@ -117,11 +137,14 @@ _LT = re.compile(r"^\[(\d{1,2}):(\d{1,2}(?:\.\d+)?)\]\s*(.*)$")
 _LS = re.compile(r"^\[(.+?)\]$")
 
 
-def parse_lyrics(text, seconds):
+def parse_lyrics(text, seconds, words=None, meta=None):
     """Строки песни по времени: [(start, end, line, section)].
 
     Метка вида `[1:05]` задаёт начало строки, `[Припев]` (не время) переключает раздел.
-    Строки без меток делятся равномерно по всей длительности — другого ориентира у нас нет.
+    Если переданы метки слов Whisper, строки без метки времени получают границы из аудио: строка
+    сопоставляется с распознанными словами (`song_split.align_lines`), а не делится ровно по всей песне.
+    Введённый текст не переписывается; явные метки `[m:ss]` главнее выравнивания. `meta` — список для UI:
+    там достоверность каждой строки и флаг неоднозначного сопоставления.
     """
     total = max(0.1, float(seconds))
     rows, section = [], ""
@@ -148,6 +171,15 @@ def parse_lyrics(text, seconds):
         rows = [r for r in rows if r[1] is not None]
     if not rows:
         return []
+    aligned = None
+    if words:
+        aligned = song_split.align_lines([(r[1], r[2]) for r in rows], words)
+        for i, r in enumerate(rows):
+            a = aligned[i]
+            if r[0] is None and a["start"] is not None and not a["ambiguous"]:
+                r[0] = a["start"]
+        if meta is not None:
+            meta[:] = aligned
     if all(r[0] is None for r in rows):                    # меток нет — делим время ровно
         step = total / len(rows)
         for i, r in enumerate(rows):
@@ -208,7 +240,7 @@ def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
               min_pause=0.35, word_timestamps=None, manual_breaks=None,
               link_mode="mixed", **kw):
     """Музыкальная серия: границы H3 по паузам между словами, либо прежняя сетка времени."""
-    plan = plan_beats(idea, seconds, w=w, h=h, **kw)
+    plan = plan_beats(idea, seconds, w=w, h=h, exact_frames=int(round(float(seconds) * core.FPS)), **kw)
     words = song_split.clean_words(word_timestamps, plan["seconds"])
     warnings = []
     min_pause = max(0.2, min(2.0, float(min_pause)))
@@ -253,7 +285,8 @@ def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
         plan["over_budget"] = [b["index"] for b in base if b["tokens"] > plan["budget"]]
     elif split_mode != "time":
         raise ValueError("Серия: неизвестный режим разбиения")
-    lines = parse_lyrics(lyrics, plan["seconds"])
+    align_meta = []
+    lines = parse_lyrics(lyrics, plan["seconds"], words=words or None, meta=align_meta)
     shots, chorus = song_shots(plan["beats"], lines)
     for b, shot in zip(plan["beats"], shots):
         b["shot"] = shot
@@ -262,7 +295,11 @@ def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
                     "sections": sorted({sec for _, _, _, sec in lines if sec}),
                     "chorus_beats": [b["index"] for b, c in zip(plan["beats"], chorus) if c],
                     "split_mode": split_mode, "min_pause": min_pause,
-                    "link_mode": link_mode, "word_count": len(words), "warnings": warnings}
+                    "link_mode": link_mode, "word_count": len(words), "warnings": warnings,
+                    # достоверность выравнивания строк: UI показывает «проверьте» на неоднозначных
+                    "lines_alignment": [{k: a.get(k) for k in ("line", "start", "end", "confidence", "ambiguous")}
+                                        for a in align_meta],
+                    "alignment_weak": [a["line"] for a in align_meta if a.get("ambiguous")]}
     return plan
 
 
@@ -918,6 +955,13 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     project["settings"]["overlap_blocks"] = int(plan["overlap_blocks"])
     project["settings"]["continuity_ref"] = bool(plan["overlap_blocks"])
     project["settings"]["fps"] = core.FPS
+    # Песня длиннее сетки H3: маркер конца режет фильм ровно по кадрам песни (30 с → 720 кадров),
+    # последняя вокальная фраза остаётся внутри, а не обрывается на последнем блоке.
+    film = int(plan.get("film_frames") or 0)
+    total = sum(int(b["frames"]) for b in plan["beats"])
+    if film and film < total:
+        project["end"] = film
+        project["end_mode"] = "fixed"
     return project
 
 

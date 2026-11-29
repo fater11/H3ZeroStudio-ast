@@ -77,3 +77,58 @@ def test_bundle_mocked_download_is_local_and_complete(tmp_path, monkeypatch):
         assert not list(location.glob("*.part"))
     finally:
         mdl._jobs.pop(m["id"], None)
+
+
+def test_cancel_discard_removes_a_half_downloaded_bundle(tmp_path, monkeypatch):
+    """«Отменить и удалить» не оставляет готовый model.bin рядом с недокачанным файлом."""
+    root = tmp_path / "whisper"
+    monkeypatch.setattr(mdl, "_folder_roots", lambda kind: [str(root)])
+    m = mdl.by_id("whisper_tiny")
+    path = Path(mdl.safe_target_path("whisper", m["filename"]))
+    path.mkdir(parents=True)
+    (path / "model.bin").write_bytes(b"model")
+    (path / "config.json.part").write_bytes(b"half")
+    assert mdl.status_scan([m])["models"][0]["status"] == "partial"
+    got = mdl.cancel("whisper_tiny", discard=True)
+    assert got["ok"] and "model.bin" in got["deleted"] and "config.json.part" in got["deleted"]
+    assert not path.exists(), "пустой каталог недокачанной модели тоже убираем"
+    assert mdl.status_scan([m])["models"][0]["status"] == "missing"
+
+
+def test_cancel_discard_never_deletes_an_installed_model(tmp_path, monkeypatch):
+    root = tmp_path / "whisper"
+    monkeypatch.setattr(mdl, "_folder_roots", lambda kind: [str(root)])
+    m = mdl.by_id("whisper_tiny")
+    path = Path(mdl.safe_target_path("whisper", m["filename"]))
+    path.mkdir(parents=True)
+    for name in ("model.bin", "config.json", "tokenizer.json"):
+        (path / name).write_bytes(b"ok")
+    got = mdl.cancel("whisper_tiny", discard=True)
+    assert got["ok"] and got["deleted"] == []
+    assert all((path / n).is_file() for n in ("model.bin", "config.json", "tokenizer.json"))
+    assert mdl.status_scan([m])["models"][0]["status"] == "installed"
+
+
+def test_pause_keeps_the_part_file_for_resume(tmp_path, monkeypatch):
+    root = tmp_path / "whisper"
+    monkeypatch.setattr(mdl, "_folder_roots", lambda kind: [str(root)])
+    m = mdl.by_id("whisper_tiny")
+    path = Path(mdl.safe_target_path("whisper", m["filename"]))
+    path.mkdir(parents=True)
+    (path / "model.bin.part").write_bytes(b"half")
+    got = mdl.cancel("whisper_tiny", discard=False)
+    assert got["ok"] is False and (path / "model.bin.part").is_file()
+
+
+def test_cancelled_bundle_can_be_installed_again(tmp_path, monkeypatch):
+    root = tmp_path / "whisper"
+    monkeypatch.setattr(mdl, "_folder_roots", lambda kind: [str(root)])
+    m = mdl.by_id("whisper_tiny")
+    path = Path(mdl.safe_target_path("whisper", m["filename"]))
+    path.mkdir(parents=True)
+    (path / "model.bin").write_bytes(b"model")
+    mdl.cancel("whisper_tiny", discard=True)
+    path.mkdir(parents=True)                       # повторная установка начинается с чистого каталога
+    for name in ("model.bin", "config.json", "tokenizer.json"):
+        (path / name).write_bytes(b"ok")
+    assert mdl.status_scan([m])["models"][0]["status"] == "installed"
