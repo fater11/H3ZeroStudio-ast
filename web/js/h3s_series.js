@@ -211,7 +211,7 @@ export function installSeries(Editor, { C, h, ICON }) {
               ...[["mixed", T("Авто (mixed)")], ["extend", T("Продолжение")], ["cut", T("Монтаж")]]
                 .map(([v, label]) => h("option", { value: v, selected: v === st.linkMode }, label)))),
           ] : []),
-          h("button", { disabled: st.wordBusy || !(st.words || []).length, onclick: () => this.srStampLyrics(),
+          h("button", { disabled: st.wordBusy, onclick: () => this.srStampLyrics(),
             title: T("Дописать начало каждой строки из распознанных слов: [1:05.20] текст") },
             T("Подставить время в текст")),
           h("button", { disabled: st.wordBusy, onclick: () => this.srAnalyzeWords() },
@@ -500,9 +500,13 @@ export function installSeries(Editor, { C, h, ICON }) {
     /** Время строк из Whisper: вставляем метки в текст, сам текст не трогаем. */
     async srStampLyrics() {
       const st = this.srState;
-      if (!(st.words || []).length) { this.toast?.(T("Сначала распознайте слова"), true); return; }
-      if (!st.lyrics.trim()) { this.toast?.(T("Сначала введите текст песни"), true); return; }
       const say = (m) => { st.stampMsg = m; st.report = m; this.srRender(); };
+      if (!st.lyrics.trim()) { say(T("Сначала введите текст песни")); this.toast?.(st.stampMsg, true); return; }
+      if (!(st.words || []).length) {                 // нет меток — сначала распознаём, потом ставим время
+        say(T("Сначала распознаю слова, потом проставлю время…"));
+        await this.srAnalyzeWords();
+        if (!(st.words || []).length) return;         // причина уже показана анализом
+      }
       try {
         say(T("Проставляю время строк…"));
         const r = await this.host.call("/h3lab/series/align",

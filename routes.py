@@ -647,10 +647,14 @@ def register():
         """Проставить в тексте песни время строк по меткам слов Whisper (текст пользователя не переписывается)."""
         import traceback
         try:
+            import json as _json
             from . import h3s_series
             b = await request.json()
-            return await _json_call(h3s_series.stamp_lyrics, str(b.get("lyrics") or ""),
-                                    float(b.get("seconds") or 0), list(b.get("words") or []))
+            raw = await _json_call(h3s_series.stamp_lyrics, str(b.get("lyrics") or ""),
+                                   float(b.get("seconds") or 0), list(b.get("words") or []))
+            # мета строк может содержать не-сериализуемые значения: приводим к JSON один раз здесь
+            payload = _json.loads(raw.body.decode("utf-8"))
+            return web.json_response(_json.loads(_json.dumps(payload, default=str)))
         except Exception:
             return web.json_response({"ok": False, "error": traceback.format_exc()[-800:]}, status=400)
 
