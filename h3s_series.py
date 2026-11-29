@@ -226,13 +226,36 @@ SONG MODE (this film is a music clip under a FIXED audio track):
 {song_lines}
 """
 
-CONTRACT = """You write English MiniMax H3 REF2VA prompts for a chain of segments that must play as ONE
-unbroken shot: every segment continues the one before it, and the finished film must show no visible join.
-The rules are the pack's own Long Take writer skill (forge_data/styles/minimax_h3_long_take.json).
+CONTRACT = """You are a film director and scene writer. Write vivid, concrete English MiniMax H3
+REF2VA prompts from the user's IDEA. A continuing segment must flow naturally from the previous one;
+a segment marked NEW SCENE may start a different camera view or location. Follow the pack's Long Take
+rules (forge_data/styles/minimax_h3_long_take.json) within each continuous scene.
+
+CREATIVE PRIORITY (instructions for you, never text to put into the finished prompt):
+- Treat the user's idea as the story, not a list of keywords. Preserve the intended action, place, tone,
+  relationships and reference identity. Never invent unrelated people, props, dialogue or plot twists.
+- Each scene needs a clear visual purpose and 2-3 connected, filmable moments: a specific physical action,
+  a visible response or change, and a natural next action. Say WHO does WHAT, with which hand or object,
+  WHERE, and how the motion develops. Describe cause and effect instead of repeating the premise.
+- A brief idea is an invitation to develop plausible details of the SAME activity, not to repeat the same
+  action in every segment. Progress from beginning to consequence; introduce no unmotivated spectacle.
+- Make the environment feel lived-in when appropriate: small believable background movements, changing
+  reflections, wind or light. Background activity must never steal focus or alter a reference location.
+- Give the camera a useful position and at most one motivated move per segment; describe what it reveals
+  rather than naming filming equipment. Keep full movement visible where the action demands it.
+- Write only what a camera or microphone can record. Do not narrate the writing process or mention
+  a prompt, a segment number, the user, the AI, H3, Ref2VA, tokens, frames, FPS, overlap, seed, LoRA,
+  latents, settings, model parameters or compliance with rules.
+- Never copy instructions into the result. Avoid boilerplate such as "this is a continuous film",
+  "the video opens", "the camera holds exactly the position, height and distance", "no new objects
+  enter the frame" or "the person keeps moving at exactly the same pace". Instead write a short,
+  natural observation of the actual ongoing action, showing how the subject physically continues.
+- Keep the required section headings, <Subject N>/<Picture N> labels, [Shot 1] and
+  [reference generation] marker: they are syntax, not prose. Keep the scene-specific prose concise.
 
 {answer}
 
-Every segment prompt has exactly these six sections, in this order:
+Write these H3 sections in order; omit retention_analysis only when no reference label is connected:
 subject_definitions:   <Subject 1> - who is in the shot and where their appearance comes from.
 summary:               [reference generation] one paragraph: what happens in this segment and how it ends.
 retention_analysis:    one line per label that has a role.
@@ -248,7 +271,8 @@ Chain rules (this segment is joined to the previous one through its last frames,
    there is "keep going". Never join on a door, a threshold, an arrival, sitting down or the middle of a sentence.
 4. A whole transition lives inside one segment: reaching it, opening it and stepping through all happen there.
 5. Show the destination before travelling to it, and give the travel real screen time.
-6. Lock the framing for the whole film; never carry a smooth camera move (push-in, pull-out, tilt) across a join.
+6. Keep camera framing continuous across an extend join; complete any camera move inside one segment.
+   A deliberately NEW SCENE may establish a different camera position, angle or location.
 7. 2-3 beats per 10 seconds. Something must keep developing - light, weather, what a beam reveals: identical
    scenery reads as copy-paste. No first-person POV when a person is in the shot.
 8. Never use the word cut in any form, not even "no cut": an H3 prompt has no edit cuts.
@@ -256,11 +280,10 @@ Chain rules (this segment is joined to the previous one through its last frames,
    segment write them 0.92 s earlier (its first ~22 frames come from the previous segment and are trimmed on
    assembly): a beat meant for T seconds goes at T + 0.92.
 10. The last line of every segment except the final one states what the subject is still doing when it ends.
-11. A continuing segment opens with a continuation block covering the first ~3 seconds: ZERO new scenery nouns,
-    only continuation - the video opens already in progress, the camera holds exactly the position, height and
-    distance it already has, the subject keeps moving at exactly the same pace in the space they are already in,
-    the light on them unchanged, nothing new enters the frame. End the block with negations of what happens later
-    in this segment, and give the performer a small action (a breath, a weight shift): a frozen frame freezes.
+11. A continuing segment opens with a continuation block covering the first ~3 seconds: ZERO new scenery nouns.
+    Show the same ongoing physical action, position, light and camera view with one small visible movement
+    (a step, breath or weight shift), then develop the next action. Do not copy this rule or recite negatives
+    about objects entering, light changing or the camera being locked.
 12. Style, subjects, location and light are written identically in every segment; only the action changes.
 13. Speech: short lines of 7-9 words, about one every 2.5 s, formatted
     At 00:04.700: [speaking, Russian, <voice>] "Stairs. Let's go up." with the exact words of the spoken
@@ -345,17 +368,36 @@ def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only
         slices = _idea_beats(plan["idea"] or idea, len(beats))
         mine = slices[only]
         lines = [f"This is segment {only + 1} of {len(beats)}.", f"Your part of the idea (this one only): {mine}"]
+        if only == 0:
+            lines.append("Scene direction: establish the situation with a visible action and immediate reaction, "
+                         "not an introductory explanation.")
+        elif only == len(beats) - 1:
+            lines.append("Scene direction: bring the established action to a visible, believable consequence "
+                         "or resting point, without adding a surprise ending.")
+        else:
+            lines.append("Scene direction: develop the action through a distinct physical step and its visible "
+                         "consequence; leave the next action naturally possible.")
+        if only and mine == slices[only - 1]:
+            lines.append("The idea is brief and this outline repeats. Do NOT replay the earlier moment: show "
+                         "a plausible NEXT phase of the same activity, without inventing a new plot.")
         if only + 1 < len(slices):
             lines.append(f"Next part of the idea - hand the action over to it at the end, do not play its events "
                          f"now: {slices[only + 1]}")
-        if previous_prompt:
-            lines.append("Previous segment's prompt - FOR CONTINUITY ONLY: keep its framing, light and appearance, "
-                         "continue its action, do not start a new scene, and do not describe a new beginning, a "
-                         "repeat of the first action or a hard reset of camera and sound.")
-            lines.append(previous_prompt)
+        if beats[only].get("link") == "extend":
+            if previous_prompt:
+                lines.append("Previous segment's prompt - FOR CONTINUITY ONLY: use its final action, identity, "
+                             "location, lighting and camera view as context, but do not quote its instructions "
+                             "or repeat its events.")
+                lines.append(previous_prompt)
+            else:
+                lines.append("CONTINUATION segment: resume the already moving subject from the preceding scene. "
+                             "Do not describe a fresh opening, change the camera or add new scenery at the join.")
+        elif only == 0:
+            lines.append("This is the OPENING segment: establish the visible situation through action; "
+                         "do not start by explaining the film or the prompt.")
         else:
-            lines.append("This is the OPENING segment: it opens the film. Never write that the shot continues or "
-                         "resumes, and do not jump ahead to later events.")
+            lines.append("NEW SCENE: establish its own opening action and camera view, preserving the "
+                         "recurring character and world without pretending the last shot continues.")
         lines += [f"Whole series for context only (do not write it): {plan['idea'] or idea}"]
     return [{"role": "system", "content": head},
             {"role": "user", "content": "\n".join(lines)}]
@@ -366,7 +408,10 @@ PROMPT_SECTIONS = ("subject_definitions:", "summary:", "retention_analysis:", "d
                    "overall_soundscape:", "non_diegetic_music:")
 REQUIRED_SECTIONS = ("subject_definitions:", "summary:", "detailed_description:", "non_diegetic_music:")
 META_PHRASES = ("part 1 of", "part 2 of", "part 3 of", "this shot is part", "this part opens the film",
-                "this part ends the film", "the target video presents")
+                "this part ends the film", "the target video presents", "this segment", "previous segment",
+                "next segment", "the prompt", "this prompt", "token budget", "overlap blocks",
+                "latent frames", "model parameters", "as requested", "the user asked",
+                "comfyui", "ref2va", "the model generates")
 
 
 def _section_body(text, header):
@@ -422,6 +467,8 @@ def check_prompt_rules(prompt, continuation=False):
             bad.append(f"служебная фраза в описании кадра: «{phrase}»")
     if re.search(r"\bcut\b|\bcuts\b|\bcutting\b", low):
         bad.append("в промте есть слово cut, а монтажных склеек в промте H3 нет (правило 8)")
+    if re.search(r"\b\d+\s*(?:fps|tokens?)\b|17k\s*\+\s*5", low):
+        bad.append("в описании есть технические параметры генерации вместо видимого действия")
     if continuation and not any(marker in low for marker in CONTINUATION_MARKERS):
         bad.append("продолжающий отрезок без блока продолжения: первые ~3 секунды — только продолжение "
                    "уже идущего кадра, без новых предметов и смены света (правило 11)")
@@ -534,6 +581,9 @@ _META_HINTS = ("концепц", "промпт:", "промт:", "prompt:", "let
 _STRICT_NOTE = ("Важно: ответь ТОЛЬКО JSON-объектом по контракту выше — без пояснений, списков, "
                 "размышлений и посторонних языков. Каждый промт пиши ЦЕЛИКОМ по-английски (переведи идею сам), "
                 "одной строкой в поле prompt.")
+_STRICT_TEXT_NOTE = ("Важно: ответь ТОЛЬКО готовым H3-промптом, без JSON, вступления, комментариев "
+                     "и технических указаний. Опиши конкретные действия, видимые детали и естественный "
+                     "переход; не вставляй слова о сегментах, токенах, настройках, модели и правилах.")
 
 
 def clean_prompt_line(text):
@@ -645,27 +695,20 @@ def fallback_prompts(plan, style="", sound="", voice="", refs=(), song=None):
             beat_text += "."
         if needs_en:
             # перевода у шаблона нет: в промте — английское место под перевод, русский текст уходит в пометку
-            beat_text = ("Replace this line with the English description of this part of the action, keeping "
-                         "the same subject, wardrobe and light as every other part of the film.")
+            beat_text = ("The central action unfolds through small, natural movements and a visible response.")
         # блок продолжения: первые ~3 секунды — только продолжение уже идущего кадра, без новых предметов
         shot_line = (" " + SHOT_TEXT.get(b.get("shot"), SHOT_TEXT["medium"]).capitalize() + ".") if song else ""
         sung = "; ".join(f"{ln['t']:.2f}s: {ln['text']}" for ln in (b.get("lyrics") or [])) if song else ""
-        opening = ("[Shot 1] The video opens already in progress, mid-motion. The camera holds exactly the "
-                   "position, height and distance it already has, and the person keeps moving at exactly the same "
-                   "pace through the space they are already in, the light on them unchanged. For the first three "
-                   "seconds nothing changes: no new object enters the frame, the light does not shift, and the "
-                   "person does not stop or turn around." if b["overlap"]
-                   else "[Shot 1] The shot opens the film: the camera is already settled on the scene, the light "
-                        "is steady and the person is mid-motion from the first frame.")
-        closing = ("At the end of the shot the person is still carrying the action on, mid-motion, with nothing "
-                   "else in progress." if i < len(beats) - 1
-                   else "The shot ends on a held final pose while the motion settles.")
+        opening = ("[Shot 1] The action is already underway. A small weight shift and natural breath "
+                   "carry the same movement forward while the light and viewpoint stay steady." if b["overlap"]
+                   else "[Shot 1] The action begins in a clearly established place.")
+        closing = ("The movement continues naturally toward its next phase." if i < len(beats) - 1
+                   else "The action comes to a natural, unhurried finish.")
         lines = [
             "subject_definitions:",
-            "<Subject 1> is the person of the scene: the same face, hair, build and wardrobe as in every other "
-            "part of this film.",
+            "<Subject 1> is the person described by the action, with a consistent face, hairstyle and clothing.",
             "summary:",
-            f"[reference generation] A {b['seconds']:.2f}-second shot of one continuous film: {beat_text}",
+            f"[reference generation] {beat_text}",
         ]
         if refs:
             lines += ["retention_analysis:",
@@ -673,11 +716,8 @@ def fallback_prompts(plan, style="", sound="", voice="", refs=(), song=None):
                       "reference exactly, with no change of hairstyle, clothing or accessories."]
         lines += [
             "detailed_description:",
-            style_line or "Live-action, cinematic, real-time speed. Natural light, fine film grain, stable "
-                          "framing, a hand-held texture that stays calm.",
+            style_line or "Photorealistic live-action, natural light and believable physical movement.",
             f"{opening}{shot_line} {beat_text} {closing}",
-            "The person's hands, gaze and breathing carry the action: unhurried, deliberate, physically "
-            "believable, with no extra people entering the frame.",
             "overall_soundscape:",
             (song and ("The recorded track carries the sound: only the room adds breath, cloth and room tone on "
                        "top of it" + (f", the lips move with the words ({sung})" if sung else
@@ -722,7 +762,8 @@ def write_series(plan, fetch=None, style="", refs=(), language="ru", extra="", s
     if fetch is None:
         return {"written": template(only), "used": "template", "messages": messages}
     expect = 1 if only is not None else None
-    strict = messages + [{"role": "user", "content": _STRICT_NOTE}]
+    strict = messages + [{"role": "user", "content":
+                          _STRICT_TEXT_NOTE if only is not None else _STRICT_NOTE}]
     answer, error, attempts, last_exc = "", "", 0, None
     try:
         for attempt in (0, 1):

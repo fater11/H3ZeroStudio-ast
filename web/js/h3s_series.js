@@ -260,7 +260,10 @@ export function installSeries(Editor, { C, h, ICON }) {
       // упиралась в потолок и отдавала обрезанный ответ, который не разбирался как JSON
       const cap = Math.max(4000, Math.min(32000, Number(cfg.max_tokens) || 16000));
       const refNotes = this.srNotes();
+      const previous = k > 0 && st.plan.beats[k]?.link === "extend"
+        ? (st.written?.segments?.[k - 1]?.prompt || "") : "";
       const body = { plan: st.plan, idea: st.idea, style: st.style, sound: st.sound, extra: st.extra,
+                     previous_prompt: previous,
                      only: k, use_llm: useLlm !== false, allow_fallback: false,
                      refs: st.refIds, ref_notes: refNotes,
                      song: this.srSong() || undefined,

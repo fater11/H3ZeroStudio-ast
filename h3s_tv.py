@@ -158,25 +158,48 @@ def snap_down(frames, low=None, high=None):
     return GRID * k + 5
 
 
-def plan(minutes, pace="medium", cta_text="", language="ru"):
-    """Split a program into H3-legal scenes: story beats plus CTA slots.
+def plan(minutes, pace="medium", cta_text="", language="ru", cta_seconds=None, cta_every=CTA_EVERY,
+         mode="clips"):
+    """Раскладка программы: сюжетные сцены на сетке H3 плюс рекламные вставки заданной длины.
 
-    Every scene is on the H3 grid (17k+5) and inside the trained range, so the sum lands within one
-    17-frame block (~0.7 s) of the requested duration — an exact total is not representable on the grid.
+    Сюжетная сцена живёт на сетке 17k+5 внутри обученного диапазона. Вставка — нет: это монтажный блок
+    (логотип, текст, готовый ролик), H3 его не генерирует, поэтому её длина берётся ровно из `cta_seconds`,
+    а не подгоняется под сетку. Итог программы точен: лишние кадры хвостовой сюжетной сцены срезаются при
+    экспорте (`exported_frames`).
+
+    `mode`: `clips` — каждая сцена самостоятельный проект, все связи cut, сводит их монтаж на экспорте.
+    Связная история (extend между сценами) требует одного проекта с переносом латентов и появится вместе с
+    интеграцией `h3s_series`: пока режим не реализован, порядок честнее отказать, чем ставить ложный extend.
     """
+    if mode not in ("clips",):                     # shortcut: story mode ждёт интеграции h3s_series (этап 4)
+        raise ValueError("AI TV: связная история делается через «Серию» (h3s_series) — режим ещё не подключён")
     total = int(round(float(minutes) * 60 * FPS))
     low, high = PACE.get(pace if pace in PACE else "medium", PACE["medium"])
-    scenes, left, i = [], total, 0
+    every = max(1, int(cta_every or CTA_EVERY))
+    secs = float(DEFAULT_BRAND["cta_seconds"] if cta_seconds is None else (cta_seconds or 0))
+    cta_frames = int(round(secs * FPS)) if (cta_text and secs > 0) else 0
+    scenes, left, story, last_cta = [], total, 0, False
     while left > 0:
-        want = snap_down(max(left, TRAINED[0]), low, high)   # a legal scene, may overrun into the tail
-        kind = "cta" if (cta_text and i and i % CTA_EVERY == 0) else "story"
-        scenes.append({"index": len(scenes), "kind": kind, "frames": int(want),
-                       "seconds": round(want / FPS, 3), "text": cta_text if kind == "cta" else "",
-                       "prompt": "", "cast": [], "scene": "", "link": "cut" if not scenes else "extend"})
+        # вставка идёт после каждых `every` сюжетных сцен, но не первой и не две подряд
+        if cta_frames and story and not last_cta and story % every == 0 and left > cta_frames:
+            scenes.append({"index": len(scenes), "kind": "cta", "frames": cta_frames,
+                           "seconds": round(cta_frames / FPS, 3), "text": cta_text, "prompt": "", "cast": [],
+                           "scene": "", "link": "cut", "generated": False, "grid": False})
+            left -= cta_frames
+            last_cta = True
+            continue
+        want = snap_down(max(left, TRAINED[0]), low, high)    # легальная сцена, хвост может выйти за бюджет
+        scenes.append({"index": len(scenes), "kind": "story", "frames": int(want),
+                       "seconds": round(want / FPS, 3), "text": "", "prompt": "", "cast": [], "scene": "",
+                       # в режиме клипов продолжения между проектами нет: связь cut — это правда
+                       "link": "cut",                  # сцены независимы: продолжения между проектами нет
+                       "generated": True, "grid": True})
         left -= want
-        i += 1
+        story += 1
+        last_cta = False
     for s in scenes:
         s["language"] = language
+        s["mode"] = mode
     return scenes
 
 
@@ -191,12 +214,15 @@ def exported_frames(scenes, total=None):
     return out
 
 
-def order_create(name, brand_id, minutes, pace="medium", cast=None, prompt_prefix=""):
+def order_create(name, brand_id, minutes, pace="medium", cast=None, prompt_prefix="", cta_every=CTA_EVERY,
+                 mode="clips"):
     b = brand_get(brand_id)
     if not b:
         raise ValueError("AI TV: бренд не найден: " + str(brand_id))
     text = b.get("cta_text") or ""
-    scenes = plan(minutes, pace, text, b.get("language", "ru"))
+    cta_seconds = float(b.get("cta_seconds") or 0)
+    scenes = plan(minutes, pace, text, b.get("language", "ru"), cta_seconds=cta_seconds,
+                  cta_every=cta_every, mode=mode)
     prefix = (b.get("style_prefix") or "") + (" " + prompt_prefix if prompt_prefix else "")
     for s in scenes:
         s["cast"] = [c for c in (cast or b.get("casts") or [])]
@@ -205,6 +231,7 @@ def order_create(name, brand_id, minutes, pace="medium", cast=None, prompt_prefi
     actual = round(sum(s["frames"] for s in scenes) / FPS, 3)
     order = {"id": slug(name, "order") + "-" + str(int(time.time()))[-5:], "name": str(name or "")[:80],
              "brand": b["id"], "minutes": float(minutes), "pace": pace, "scenes": scenes,
+             "mode": mode, "cta_seconds": cta_seconds, "cta_every": int(cta_every or CTA_EVERY),
              "actual_seconds": actual, "frames_total": int(sum(s["frames"] for s in scenes)),
              "frames_requested": int(round(float(minutes) * 60 * FPS)),
              "created": time.time(), "status": "draft", "playlist": [], "dupes": []}
@@ -538,6 +565,50 @@ def playlist_export(videos, out, width=None, height=None, fps=FPS):
             "canvas": [W, H], "fps": rate, "normalized": changed}
 
 
+def scene_key(order, brand, scene):
+    """Ключ актуальности результата: промт, кадры, референсы, модель и параметры сцены.
+
+    Сцена, у которой ключ не совпадает с сохранённым, считается устаревшей — её файл мог быть снят с другими
+    настройками, и для заказа это уже не «готово».
+    """
+    import hashlib
+    r = normalize_render(brand.get("render"))
+    payload = {"prompt": scene.get("prompt") or "", "frames": int(scene.get("frames") or 0),
+               "refs": [str(x) for x in (scene.get("refs") or [])], "seed": int(r["seed"]) + int(scene["index"]),
+               "render": {k: r[k] for k in ("model", "clip", "vae", "audio_vae", "width", "height", "steps",
+                                            "piflow_steps", "sampler", "scheduler", "no_audio")},
+               "brand": brand.get("id") or "", "style": brand.get("style_prefix") or ""}
+    return hashlib.sha1(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def valid_scene_file(scene, path):
+    """Готовность — это целый файл нужной длины с видеодорожкой, а не просто существование имени."""
+    if not path or not os.path.isfile(str(path)):
+        return False
+    try:
+        info = probe(path)
+    except Exception:
+        return False
+    if not info.get("seconds"):
+        return False
+    want = float(scene.get("seconds") or 0)
+    return not want or abs(float(info["seconds"]) - want) <= max(0.5, want * 0.1)
+
+
+def still_queued(prompt_id, port):
+    """Задание всё ещё в очереди или в истории ComfyUI — второй раз его не отправляем."""
+    import urllib.request, urllib.error
+    for url in (f"http://127.0.0.1:{port}/history/{prompt_id}", f"http://127.0.0.1:{port}/queue"):
+        try:
+            with urllib.request.urlopen(url, timeout=5) as f:
+                body = json.loads(f.read() or b"{}")
+        except (urllib.error.HTTPError, OSError, ValueError):
+            return False
+        if prompt_id in json.dumps(body):
+            return True
+    return False
+
+
 def scene_media(order):
     """Finished scene files of an order, in scene order (from the pack's project folders)."""
     try:
@@ -551,7 +622,7 @@ def scene_media(order):
         folder = os.path.join(base, pid)
         files = sorted((f for f in os.listdir(folder) if f.startswith("full_") and f.endswith(".mp4")),
                        key=lambda n: os.path.getmtime(os.path.join(folder, n))) if os.path.isdir(folder) else []
-        out.append(os.path.join(folder, files[-1]) if files else None)
+        out.append(os.path.join(folder, files[-1]) if (files and s.get("generated", True)) else None)
     return out
 
 
@@ -590,8 +661,13 @@ def _prompt_server_port():
         return 8188
 
 
-def order_run(order_id, limit=None):
-    """Queue every pending scene of the order as a normal prompt (FIFO behind whatever runs now)."""
+def order_run(order_id, limit=None, only=None, force=False):
+    """Идемпотентная очередь: отправляем только то, чего нет, что устарело или что просили заново.
+
+    Повторное «Запустить» не должно плодить дубли в очереди ComfyUI: сцена с готовым файлом нужной длины и
+    тем же ключом параметров остаётся готовой, сцена, чьё задание ещё висит в очереди или в истории, не
+    отправляется второй раз, а вставка-карточка вообще не генерация.
+    """
     import urllib.request, urllib.error
     order = order_get(order_id)
     if not order:
@@ -602,8 +678,37 @@ def order_run(order_id, limit=None):
     r = normalize_render(brand.get("render"))
     if not r["model"] or not r["clip"] or not r["vae"]:
         raise ValueError("AI TV: в бренде не заполнены модель, энкодер и VAE")
-    port, sent, results = _prompt_server_port(), [], []
-    for scene in order.get("scenes", [])[:limit or None]:
+    port = _prompt_server_port()
+    pick = None
+    if only is not None:
+        pick = {int(x) for x in (only if isinstance(only, (list, tuple, set)) else [only])}
+    media = scene_media(order)
+    sent, errors, ready, waiting, cards = [], [], [], [], []
+    for scene, path in zip(order.get("scenes", []), media):
+        idx = int(scene["index"])
+        if pick is not None and idx not in pick:
+            continue
+        if limit and len(sent) + len(ready) >= int(limit):
+            break
+        if not scene.get("generated", True):             # вставка — монтажный блок, H3 её не генерирует
+            scene["state"] = "card"
+            cards.append(idx)
+            continue
+        key = scene_key(order, brand, scene)
+        if scene.get("key") != key:
+            had_key = bool(scene.get("key"))          # первый запуск ключа не имеет — это не «устарело»
+            scene["key"] = key
+            # файл под этим id мог быть снят с другими настройками: он не пропадает, но и не «готово»
+            scene["stale"] = bool(had_key and path and valid_scene_file(scene, path))
+            scene["state"] = "draft"
+        if not force and scene.get("prompt_id") and scene.get("state") in ("queued", "running") \
+                and still_queued(scene["prompt_id"], port):
+            waiting.append(idx)
+            continue
+        if not force and valid_scene_file(scene, path) and not scene.get("stale"):
+            scene["state"] = "ready"
+            ready.append(idx)
+            continue
         project = _project_for_scene(order, brand, scene)
         graph = {"1": {"class_type": "ZL_H3ZeroStudioLab",
                        "inputs": {"project": json.dumps(project, ensure_ascii=False),
@@ -615,19 +720,34 @@ def order_run(order_id, limit=None):
             with urllib.request.urlopen(req, timeout=60) as f:
                 scene["prompt_id"] = json.loads(f.read())["prompt_id"]
                 scene["queued"] = time.time()
-                sent.append(scene["index"])
+                scene["state"] = "queued"
+                scene["error"] = ""
+                sent.append(idx)
         except (urllib.error.HTTPError, OSError, ValueError) as e:
+            scene["state"] = "failed"
             scene["error"] = str(e)[:300]
-            results.append({"index": scene["index"], "error": str(e)[:200]})
-    order["status"] = "running" if sent else order.get("status", "draft")
+            errors.append({"index": idx, "error": str(e)[:200]})
+    done = len(ready) + len(cards)
+    total = len(order.get("scenes", []))
+    order["status"] = ("completed" if done >= total else ("running" if sent or waiting else
+                                                          order.get("status", "draft")))
     order_update(order)
-    return {"order": order["id"], "queued": sent, "errors": results}
+    return {"order": order["id"], "queued": sent, "ready": ready, "waiting": waiting, "cards": cards,
+            "errors": errors, "done": done, "total": total}
 
 
 def status(order):
     media = scene_media(order)
-    return {"order": order["id"], "scenes": [{"index": s["index"], "kind": s["kind"],
-                                             "seconds": s["seconds"],
-                                             "ready": bool(m and os.path.isfile(m)),
-                                             "file": m} for s, m in zip(order.get("scenes", []), media)],
-            "ready": sum(1 for m in media if m and os.path.isfile(m)), "total": len(media)}
+    brand = brand_get(order.get("brand") or "") or {}
+    out, ready = [], 0
+    for s, m in zip(order.get("scenes", []), media):
+        card = not s.get("generated", True)
+        ok = bool(m and valid_scene_file(s, m)) if not card else True
+        stale = bool(m) and not card and s.get("key") and s.get("key") != scene_key(order, brand, s)
+        if ok and not stale:
+            ready += 1
+        out.append({"index": s["index"], "kind": s["kind"], "seconds": s["seconds"], "card": card,
+                    "ready": ok and not stale, "stale": stale, "state": s.get("state") or "draft",
+                    "file": m, "error": s.get("error") or ""})
+    return {"order": order.get("id"), "scenes": out, "ready": ready, "total": len(media),
+            "status": order.get("status") or "draft"}

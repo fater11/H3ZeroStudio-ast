@@ -19,7 +19,8 @@ def test_plan_keeps_h3_grid_and_exact_total(tmp_path, monkeypatch):
         assert sum(frames) >= want and sum(frames) - want < tv.TRAINED[0]
         assert all((f - 5) % tv.GRID == 0 for f in frames), frames
         assert all(tv.TRAINED[0] <= f <= tv.TRAINED[1] for f in frames), frames
-        assert scenes[0]["link"] == "cut" and all(s["link"] == "extend" for s in scenes[1:])
+        # сцены независимы: ложного продолжения между отдельными проектами нет
+        assert all(s["link"] == "cut" for s in scenes)
 
 
 def test_plan_inserts_cta_slots_and_pace_bounds(tmp_path, monkeypatch):
@@ -183,3 +184,136 @@ def test_overlay_checks_duration_before_marking_done(tmp_path, monkeypatch):
     got = tv.overlay_export(src, out, {"name": "B", "logo_pos": "tl", "cta_text": "Скидка"}, None, None)
     assert os.path.isfile(str(out)) and got["seconds"] == pytest.approx(1.5, abs=0.2)
     assert got["source_seconds"] == pytest.approx(1.5, abs=0.1)
+
+
+def test_plan_respects_cta_seconds_and_never_stacks_ads(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    scenes = tv.plan(3, "medium", "Заходите к нам", "ru", cta_seconds=3.0, cta_every=2)
+    cta = [s for s in scenes if s["kind"] == "cta"]
+    assert cta, "вставки должны быть"
+    assert all(s["frames"] == 72 for s in cta)                    # ровно 3 с (72 кадра), сетка H3 не применяется
+    idx = [s["index"] for s in scenes if s["kind"] == "cta"]
+    assert all(b - a > 1 for a, b in zip(idx, idx[1:])), idx      # две вставки подряд запрещены
+    assert scenes[0]["kind"] == "story"                           # программа не начинается с рекламы
+    assert all(not s["generated"] for s in cta)                    # вставку не генерируем
+    assert all(s["generated"] for s in scenes if s["kind"] == "story")
+    assert sum(tv.exported_frames(scenes, 3 * 60 * tv.FPS)) == 3 * 60 * tv.FPS
+
+
+def test_clips_mode_refuses_a_false_extend(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    scenes = tv.plan(3, "medium", "")
+    assert all(s["link"] == "cut" for s in scenes)
+    with pytest.raises(ValueError):
+        tv.plan(3, "medium", "", mode="story")      # связная история — через «Серию», не подменой link
+
+
+def test_order_run_skips_ad_cards(tmp_path, monkeypatch):
+    """Вставка не отправляется в ComfyUI: она собирается на монтаже, а не генерацией."""
+    import urllib.request
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    tv.brand_save({"name": "Bar", "cta_text": "Скидка", "cta_seconds": 3,
+                   "render": {"model": "m", "clip": "c", "vae": "v"}})
+    order = tv.order_create("Реклама", "bar", 3, "medium", cta_every=2)
+    cta_idx = [s["index"] for s in order["scenes"] if s["kind"] == "cta"]
+    assert cta_idx
+
+    class Resp:
+        def __init__(self): self.ok = True
+        def read(self): return json.dumps({"prompt_id": "p1"}).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    sent = []
+    def fake(req, timeout=None):
+        sent.append(req.full_url)
+        return Resp()
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    got = tv.order_run(order["id"])
+    assert got["cards"] == cta_idx and not set(cta_idx) & set(got["queued"])
+    saved = tv.order_get(order["id"])
+    assert saved["scenes"][cta_idx[0]]["state"] == "card"
+
+
+def _serve(monkeypatch, queued_ids=(), history=None):
+    """Подставной сервер ComfyUI: считаем отправленные задания, очередь и историю отдаём как есть."""
+    import urllib.request
+    sent = []
+
+    class Resp:
+        def __init__(self, body): self.body = body
+        def read(self): return self.body.encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake(req, timeout=None):
+        url = req.full_url
+        if url.endswith("/prompt"):
+            sent.append(json.loads(req.data))
+            return Resp(json.dumps({"prompt_id": f"pid{len(sent)}"}))
+        if "/history/" in url:
+            pid = url.rsplit("/", 1)[-1]
+            return Resp(json.dumps({pid: (history or {}).get(pid, {})} if pid in (history or {}) else {}))
+        if url.endswith("/queue"):
+            return Resp(json.dumps({"queue_pending": [[i] for i in queued_ids]}))
+        return Resp("{}")
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    return sent
+
+
+def _order_with_render(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    tv.brand_save({"name": "Bar", "render": {"model": "m", "clip": "c", "vae": "v", "vae_audio": ""}})
+    return tv.order_create("Показ", "bar", 3, "medium")
+
+
+def test_second_run_does_not_duplicate_a_queued_scene(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    sent = _serve(monkeypatch)
+    first = tv.order_run(order["id"])
+    assert first["queued"] and len(sent) == len(first["queued"])
+    # задания всё ещё висят в очереди ComfyUI — второй запуск ничего не отправляет
+    sent.clear()
+    monkeypatch.setattr(tv, "still_queued", lambda pid, port: True)
+    again = tv.order_run(order["id"])
+    assert sent == [] and again["queued"] == [] and again["waiting"] == first["queued"]
+
+
+def test_ready_scene_with_a_valid_file_is_not_regenerated(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    clip = _clip(tmp_path / "full_00001.mp4", seconds=float(order["scenes"][0]["seconds"]),
+                 size="160x120", fps=tv.FPS)
+    media = [clip] + [None] * (len(order["scenes"]) - 1)
+    monkeypatch.setattr(tv, "scene_media", lambda o: media)
+    monkeypatch.setattr(tv, "still_queued", lambda pid, port: False)
+    sent = _serve(monkeypatch)
+    got = tv.order_run(order["id"])
+    assert 0 not in got["queued"] and 0 in got["ready"] and sent
+    assert all(r["prompt"]["1"]["inputs"]["project"] for r in sent)      # остальные сцены ушли как промты
+
+
+def test_changed_parameters_mark_the_old_result_stale(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    clip = _clip(tmp_path / "full_00001.mp4", seconds=float(order["scenes"][0]["seconds"]),
+                 size="160x120", fps=tv.FPS)
+    monkeypatch.setattr(tv, "scene_media", lambda o: [clip] + [None] * (len(order["scenes"]) - 1))
+    monkeypatch.setattr(tv, "still_queued", lambda pid, port: False)
+    _serve(monkeypatch)
+    tv.order_run(order["id"])                        # ключ записан
+    brand = tv.brand_get("bar")
+    brand["render"]["steps"] = 12                    # сцена снята с другими настройками
+    tv.brand_save(brand)
+    st = tv.status(tv.order_get(order["id"]))
+    assert st["scenes"][0]["stale"] is True and st["scenes"][0]["ready"] is False
+    got = tv.order_run(order["id"])
+    assert 0 in got["queued"]                        # устаревшая сцена перегенерируется
+
+
+def test_only_and_force_select_what_to_resend(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    monkeypatch.setattr(tv, "still_queued", lambda pid, port: True)
+    sent = _serve(monkeypatch)
+    tv.order_run(order["id"])
+    got = tv.order_run(order["id"], only=[2], force=True)
+    assert got["queued"] == [2]
+    assert len(sent) == len(tv.order_get(order["id"])["scenes"]) + 1

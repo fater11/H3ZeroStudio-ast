@@ -361,13 +361,15 @@ def register():
         b = await request.json()
         return await _json_call(tv.order_create, b.get("name") or "", b.get("brand") or "",
                                 b.get("minutes") or 3, b.get("pace") or "medium",
-                                b.get("cast") or [], b.get("prompt_prefix") or "")
+                                b.get("cast") or [], b.get("prompt_prefix") or "",
+                                int(b.get("cta_every") or tv.CTA_EVERY), str(b.get("mode") or "clips"))
 
     @routes.post("/h3lab/tv/order/run")
     async def tv_order_run(request):
         from . import h3s_tv as tv
         b = await request.json()
-        return await _json_call(tv.order_run, b.get("id") or "", b.get("limit"))
+        return await _json_call(tv.order_run, b.get("id") or "", b.get("limit"), b.get("only"),
+                                bool(b.get("force")))
 
     @routes.get("/h3lab/tv/order")
     async def tv_order_get(request):

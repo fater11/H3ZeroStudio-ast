@@ -112,8 +112,10 @@ def test_fallback_writer_makes_one_prompt_per_beat():
         assert "Neon night look." in prompt and "Distant crowd." in prompt
         assert "subject_definitions:" in prompt and "summary:" in prompt
         assert "[reference generation]" in prompt and "detailed_description:" in prompt
-    assert "opens the film" in first and "opens already in progress" in second
-    assert "still carrying the action on" in second and "still carrying the action on" not in last
+    assert "The action begins in a clearly established place" in first
+    assert "The action is already underway" in second
+    assert "The movement continues naturally toward its next phase" in second
+    assert "The action comes to a natural, unhurried finish" in last
     assert written["segments"][0]["note"].startswith("шаблон")          # the template says it is a draft
 
 
@@ -124,7 +126,7 @@ def test_the_template_gives_every_beat_its_own_part_of_the_idea():
     assert "The first thought." in segs[0]["prompt"] and "The second thought!" not in segs[0]["prompt"]
     assert "The second thought!" in segs[1]["prompt"] and "The first thought." not in segs[1]["prompt"]
     # и предложения не склеиваются чужой строкой посередине
-    assert "The first thought. At the end of the shot" in segs[0]["prompt"]
+    assert "The first thought. The movement continues naturally" in segs[0]["prompt"]
 
 
 def test_the_template_does_not_claim_references_it_does_not_have():
@@ -157,8 +159,8 @@ def test_write_series_uses_the_writer_and_falls_back_on_a_bad_answer():
 
     fell = S.write_series(plan, fetch=broken, style="Sunny field.")
     assert fell["used"] == "template" and fell["error"] and len(fell["written"]["segments"]) == 2
-    assert "opens the film" in fell["written"]["segments"][0]["prompt"]
-    assert "opens already in progress" in fell["written"]["segments"][1]["prompt"]
+    assert "The action begins in a clearly established place" in fell["written"]["segments"][0]["prompt"]
+    assert "The action is already underway" in fell["written"]["segments"][1]["prompt"]
     with pytest.raises(ValueError):
         S.write_series(plan, fetch=broken, allow_fallback=False)
     offline = S.write_series(plan)
@@ -191,7 +193,7 @@ def test_writing_one_segment_at_a_time():
     fell = S.write_series(plan, fetch=broken, only=1)
     assert fell["used"] == "template" and fell["error"] == "Fetch timeout"
     assert [s["index"] for s in fell["written"]["segments"]] == [1]     # the template fills just this beat
-    assert "opens already in progress" in fell["written"]["segments"][0]["prompt"]
+    assert "The action is already underway" in fell["written"]["segments"][0]["prompt"]
     with pytest.raises(ValueError):
         S.write_series(plan, fetch=lambda m: json.dumps({"segments": [{"prompt": "a"}, {"prompt": "b"}]}),
                        only=0, allow_fallback=False)
@@ -254,7 +256,7 @@ def _chatty_then_json(plan):
         calls["n"] += 1
         if calls["n"] == 1:
             return "分词思考：应当描述 мастерская 和 часы."      # рассуждение вместо JSON
-        assert "ТОЛЬКО JSON" in messages[-1]["content"]          # повтор идёт с усиленным заданием
+        assert "ТОЛЬКО готовым H3-промптом" in messages[-1]["content"]  # повтор без JSON и рассуждений
         return json.dumps({"title": "Часы", "logline": "", "segments": [
             {"prompt": good_prompt("She winds the wall clock; light from the window falls on the gears."),
              "note": ""}]}, ensure_ascii=False)
@@ -340,7 +342,8 @@ def test_a_russian_idea_never_leaks_into_the_prompt():
     plan = S.plan_beats("Мастер чинит часы", 12, w=960, h=544, budget=200_000, beats=2)
     seg = S.fallback_prompts(plan)["segments"][0]
     assert "Мастер чинит часы" not in seg["prompt"] and "Мастер чинит часы" in seg["note"]
-    assert "Replace this line with the English description" in seg["prompt"]
+    assert "The central action unfolds through small" in seg["prompt"]
+    assert "Replace this line" not in seg["prompt"]
     assert S.check_prompt_rules(seg["prompt"]) == []
 
 
@@ -387,6 +390,42 @@ def test_the_writer_brief_carries_the_chain_rules():
     assert "English" in contract
     msgs = S.writer_messages("Anything", plan, only=1)
     assert f"Write SEGMENT 2 of {len(plan['beats'])} ONLY" in msgs[0]["content"]
+
+
+def test_writer_develops_the_idea_without_technical_prose_or_false_openings():
+    plan = S.plan_beats("A woman repairs a bicycle.", 50, w=960, h=544,
+                        budget=200_000, beats=5, cut_every=3)
+    creative = S.writer_messages(plan["idea"], plan, only=1, previous_prompt=good_prompt("She lifts the wheel."))
+    system, user = creative[0]["content"], creative[1]["content"]
+    assert "WHO does WHAT" in system and "Do not narrate the writing process" in system
+    assert "plausible NEXT phase" in user
+    assert "She lifts the wheel." in user and "FOR CONTINUITY ONLY" in user
+    assert "OPENING segment" not in user
+    without_previous = S.writer_messages(plan["idea"], plan, only=2)[1]["content"]
+    assert "CONTINUATION segment" in without_previous
+    assert "OPENING segment" not in without_previous
+    new_scene = S.writer_messages(plan["idea"], plan, only=3,
+                                  previous_prompt=good_prompt("She lifts the wheel."))[1]["content"]
+    assert "NEW SCENE" in new_scene
+    assert "She lifts the wheel." not in new_scene
+
+
+def test_technical_metadata_is_rejected_and_the_writer_retries_with_real_action():
+    plan = S.plan_beats("A woman repairs a bicycle.", 12, w=960, h=544, budget=200_000)
+    technical = good_prompt("This segment uses a token budget and 24 FPS for the model.")
+    assert any("служебная" in e for e in S.check_prompt_rules(technical))
+    assert any("технические" in e for e in S.check_prompt_rules(technical))
+    tries = []
+
+    def fetch(messages):
+        tries.append(messages)
+        return technical if len(tries) == 1 else good_prompt(
+            "She tightens the front wheel, tests its rotation, then wipes grease from her fingertips.")
+
+    result = S.write_series(plan, fetch=fetch, only=0, allow_fallback=False)
+    assert result["used"] == "llm" and result["attempts"] == 2
+    assert "She tightens the front wheel" in result["written"]["segments"][0]["prompt"]
+    assert "ТОЛЬКО готовым H3-промптом" in tries[1][-1]["content"]
 
 
 def test_a_continuation_prompt_needs_the_continuation_block():
