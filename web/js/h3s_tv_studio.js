@@ -131,8 +131,10 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           const row = (s && s.scenes[i]) || {};
           rows.push(h("tr", null, h("td", null, String(i + 1)), h("td", null, sc.kind),
             h("td", null, `${sc.seconds}${T(" с")}`), h("td", null, `${sc.frames} ${T("кадр.")}`),
-            h("td", { class: row.card || row.ready ? "ok" : (row.stale || sc.error ? "err" : "wait") },
-              row.card ? T("Монтаж") : row.stale ? T("устарело")
+            h("td", { class: row.card || row.ready ? "ok" : (row.blocked || row.stale || sc.error ? "err" : "wait"),
+                      title: row.blocked || "" },
+              row.card ? T("Монтаж") : row.blocked ? T("Утвердить")
+                : row.stale ? T("устарело")
                 : row.ready ? T("Готово") : (sc.error ? T("Ошибка") : T("В очереди")))));
         });
       }
@@ -143,6 +145,7 @@ export function installTvStudio(Editor, { C, h, ICON }) {
         h("div", null,
           h("button", { class: "pri", onclick: () => this.tvRunOrder() }, T("Запустить очередь")),
           h("button", { onclick: () => this.tvWritePrompts() }, T("Написать промты")),
+          h("button", { onclick: () => this.tvApprove() }, T("Утвердить промты")),
           h("button", { onclick: () => this.tvOpenOrder(o && o.id) }, T("Обновить статус")),
           h("button", { onclick: () => this.tvDupes() }, T("Проверить повторы")),
           h("button", { onclick: () => this.tvOverlay() }, T("Наложить логотип и текст")),
@@ -189,9 +192,24 @@ export function installTvStudio(Editor, { C, h, ICON }) {
     async tvRunOrder() {
       const id = (this.tvState.order || {}).id;
       if (!id) return;
-      try { const r = await this.host.call("/h3lab/tv/order/run", { id }); this.tvState.report = `${T("В очереди:")} ${(r.queued || []).length}`; }
+      try {
+        const r = await this.host.call("/h3lab/tv/order/run", { id });
+        this.tvState.report = `${T("В очереди:")} ${(r.queued || []).length}`
+          + ((r.blocked || []).length ? ` · ${T("Требуют утверждения:")} ${r.blocked.length}` : "");
+      }
       catch (e) { this.tvState.report = String(e.message || e); }
       await this.tvOpenOrder(id);
+    },
+
+    // Черновик шаблона не уходит в GPU, пока человек его не принял: утверждение явное и сохраняется.
+    async tvApprove() {
+      const st = this.tvState, o = st.order;
+      if (!o) return;
+      try {
+        const d = await this.host.call("/h3lab/tv/approve", { id: o.id });
+        st.report = `${T("Утвердить промты")}: ${(d.approved || []).length}`;
+      } catch (e) { st.report = String(e.message || e); }
+      await this.tvOpenOrder(o.id);
     },
 
     // Промты сцен пишет тот же ассистент, что и «Серия»: по одному отрезку за вызов, чтобы длинная программа

@@ -261,10 +261,14 @@ def _serve(monkeypatch, queued_ids=(), history=None):
     return sent
 
 
-def _order_with_render(tmp_path, monkeypatch):
+def _order_with_render(tmp_path, monkeypatch, approve=True):
     monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
     tv.brand_save({"name": "Bar", "render": {"model": "m", "clip": "c", "vae": "v", "vae_audio": ""}})
-    return tv.order_create("Показ", "bar", 3, "medium")
+    order = tv.order_create("Показ", "bar", 3, "medium")
+    if approve:
+        tv.order_approve(order["id"])          # шаблонные тексты сцен проходят проверку как у человека
+        order = tv.order_get(order["id"])
+    return order
 
 
 def test_second_run_does_not_duplicate_a_queued_scene(tmp_path, monkeypatch):
@@ -407,3 +411,107 @@ def test_program_refuses_to_skip_a_missing_scene(tmp_path, monkeypatch):
     with pytest.raises(ValueError) as e:
         tv.build_program(order["id"])
     assert "нет готовых файлов" in str(e.value)
+
+
+def _png_logo(path, size="96x96", color="red"):
+    subprocess.run([tv.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s={size}:d=1",
+                    "-frames:v", "1", str(path)], check=True, capture_output=True)
+    return str(path)
+
+
+def test_cta_card_with_a_png_logo_and_cyrillic_text(tmp_path, monkeypatch):
+    """Ошибка «Stream map '1:a' matches no streams»: логотип сдвигал аудиовход, а индекс был жёстким."""
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    logo = _png_logo(tmp_path / "logo.png")
+    tv.brand_save({"name": "Bar", "cta_text": "Скидка 20% на всё", "cta_seconds": 4,
+                   "render": {"model": "m", "clip": "c", "vae": "v", "width": 320, "height": 240}})
+    order = tv.order_create("Реклама", "bar", 3, "medium", cta_every=2)
+    got = tv.cta_card(order, tv.brand_get("bar"), logo=logo)
+    info = tv.probe(got["file"])
+    assert info["seconds"] == pytest.approx(4.0, abs=0.2)
+    assert info["has_audio"] and info["width"] and info["height"]
+    assert got["text"] == "Скидка 20% на всё"
+
+
+def test_cta_card_without_logo_still_works(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    tv.brand_save({"name": "Bar", "cta_text": "Заходите", "cta_seconds": 2,
+                   "render": {"model": "m", "clip": "c", "vae": "v"}})
+    order = tv.order_create("Реклама", "bar", 2, "medium", cta_every=2)
+    got = tv.cta_card(order, tv.brand_get("bar"), logo=None)
+    info = tv.probe(got["file"])
+    assert info["seconds"] == pytest.approx(2.0, abs=0.2) and info["has_audio"]
+
+
+def test_program_with_a_logo_builds_cards_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "root", lambda: str(tmp_path))
+    logo = _png_logo(tmp_path / "logo.png", color="blue")
+    tv.brand_save({"name": "Bar", "cta_text": "Скидка", "cta_seconds": 2,
+                   "render": {"model": "m", "clip": "c", "vae": "v"}})
+    order = tv.order_create("Программа", "bar", 1, "medium", cta_every=2)
+    story = [s for s in order["scenes"] if s["kind"] == "story"]
+    clips = [_clip(tmp_path / f"full_{i}.mp4", seconds=float(s["seconds"]), size="160x120",
+                   fps=tv.FPS, audio=True) for i, s in enumerate(story)]
+    it = iter(clips)
+    media = [next(it) if s["kind"] == "story" else None for s in order["scenes"]]
+    monkeypatch.setattr(tv, "scene_media", lambda o: media)
+    got = tv.build_program(order["id"], logo=logo)
+    assert got["cards"] and all(os.path.isfile(c["file"]) for c in got["cards"])
+    assert got["seconds"] > 0
+
+
+def test_empty_prompt_is_never_sent_to_the_gpu(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    order["scenes"][0]["prompt"] = ""
+    tv.order_update(order)
+    sent = _serve(monkeypatch)
+    got = tv.order_run(order["id"])
+    assert got["blocked"] and got["blocked"][0]["index"] == 0
+    assert "промт пуст" in got["blocked"][0]["reason"]
+    assert 0 not in got["queued"] and sent
+    saved = tv.order_get(order["id"])
+    assert saved["scenes"][0]["state"] == "blocked"
+
+
+def test_template_draft_waits_for_an_explicit_approval(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch, approve=False)
+    _serve(monkeypatch)
+    got = tv.order_run(order["id"])
+    assert got["queued"] == [] and got["blocked"]
+    assert all("черновик не утверждён" in b["reason"] for b in got["blocked"])
+    tv.order_approve(order["id"])
+    again = tv.order_run(order["id"])
+    assert again["queued"] and again["blocked"] == []
+
+
+def test_llm_text_goes_to_the_queue_without_approval(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch, approve=False)
+    fake = json.dumps({"segments": [
+        {"index": i, "note": "llm", "prompt": s["prompt"] + "\nA woman lifts a tray and smiles at the counter."}
+        for i, s in enumerate([x for x in order["scenes"] if x["kind"] == "story"])]})
+    tv.write_prompts(order, tv.brand_get("bar"), fetch=lambda messages: fake)
+    _serve(monkeypatch)
+    got = tv.order_run(order["id"])
+    assert got["blocked"] == [] and got["queued"]
+
+
+def test_force_does_not_bypass_the_prompt_gate(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch, approve=False)
+    _serve(monkeypatch)
+    got = tv.order_run(order["id"], force=True)
+    assert got["queued"] == [] and got["blocked"]
+
+
+def test_editing_an_approved_prompt_resets_the_approval(tmp_path, monkeypatch):
+    order = _order_with_render(tmp_path, monkeypatch)
+    story = [s for s in order["scenes"] if s["kind"] == "story"]
+    fake = json.dumps({"segments": [
+        {"index": i, "note": "llm", "prompt": s["prompt"] + "\nThe same woman turns the sign towards the street."}
+        for i, s in enumerate(story)]})
+    tv.write_prompts(order, tv.brand_get("bar"), fetch=lambda messages: fake)   # новый текст
+    fresh = tv.order_get(order["id"])
+    assert all(not s.get("approved") for s in fresh["scenes"] if s["kind"] == "story")
+    st = tv.status(fresh)
+    # новый текст от модели утверждения не требует, но старое ручное утверждение снято
+    story_rows = [s for s in st["scenes"] if s["kind"] == "story"]
+    assert all(s["source"] == "llm" and not s["approved"] and not s["blocked"] for s in story_rows)

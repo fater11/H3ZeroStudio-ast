@@ -372,6 +372,13 @@ def register():
         return await _json_call(tv.order_run, b.get("id") or "", b.get("limit"), b.get("only"),
                                 bool(b.get("force")))
 
+    @routes.post("/h3lab/tv/approve")
+    async def tv_approve(request):
+        """Утвердить тексты сцен: черновик шаблона не уходит в GPU, пока человек его не принял."""
+        from . import h3s_tv as tv
+        b = await request.json()
+        return await _json_call(tv.order_approve, b.get("id") or "", b.get("only"))
+
     @routes.post("/h3lab/tv/program")
     async def tv_program(request):
         """Программа целиком: готовые сцены плюс рекламные вставки, собранные монтажом, а не генерацией."""

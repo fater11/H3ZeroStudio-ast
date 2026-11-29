@@ -708,9 +708,14 @@ def write_prompts(order, brand, fetch=None, only=None, previous_prompt="", extra
         text = str(seg.get("prompt") or "").strip()
         if not text:
             continue
+        previous = str(story[i].get("prompt") or "")
         story[i]["prompt"] = text
         story[i]["note"] = str(seg.get("note") or "")
         story[i]["draft"] = str(seg.get("note") or "").startswith("шаблон")
+        story[i]["source"] = "template" if story[i]["draft"] else "llm"
+        if text != previous:                       # новая правка требует нового утверждения
+            story[i]["approved"] = False
+        story[i]["blocked"] = scene_block_reason(story[i])
         used += 1
     if used and order.get("id"):                # промты сохраняем сами: их ждёт и очередь, и перезапуск UI
         order_update(order)
@@ -765,10 +770,14 @@ def cta_card(order, brand, out=None, text=None, seconds=None, logo=None):
         vf.append("[0:v]null[v]")
         base = "[v]"
 
+    # Аудиовход идёт последним, и его номер зависит от логотипа: жёсткий «1:a» ломался на карточке с PNG
+    # («Stream map '1:a' matches no streams»), потому что логотип занимал вход номер один.
+    audio_input = inputs.count("-i")
+
     def build(tmp):
         subprocess.run([ffmpeg(), "-v", "error", "-y", *inputs, "-f", "lavfi", "-t", f"{secs:.3f}",
                         "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", ";".join(vf),
-                        "-map", base, "-map", "1:a", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        "-map", base, "-map", f"{audio_input}:a", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
                         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-shortest",
                         "-movflags", "+faststart", tmp], check=True, capture_output=True)
 
@@ -813,6 +822,48 @@ def _prompt_server_port():
         return 8188
 
 
+def scene_block_reason(scene):
+    """Почему сцену нельзя отправлять в GPU: пустой текст или неутверждённый шаблонный черновик.
+
+    Текст от писателя (модели) готов к работе; шаблонный черновик — только заготовка, и человек обязан
+    его увидеть и утвердить. Пустая строка не отправляется никогда: H3 сгенерирует что угодно, и это
+    оплаченный впустую прогон. Возврат причины, а не bool, чтобы UI показывал, что именно сделать.
+    """
+    if not scene.get("generated", True):
+        return ""
+    text = str(scene.get("prompt") or "").strip()
+    if not text:
+        return "промт пуст — сцену нужно написать (кнопка «Написать промты» или ручная правка)"
+    if scene.get("draft") and not scene.get("approved"):
+        return "шаблонный черновик не утверждён — проверьте текст и нажмите «Утвердить»"
+    return ""
+
+
+def order_approve(order_id, only=None):
+    """Явное утверждение текстов: черновик становится рабочим промтом, правка сбрасывает утверждение."""
+    order = order_get(order_id)
+    if not order:
+        raise ValueError("AI TV: заказ не найден: " + str(order_id))
+    pick = None
+    if only is not None:
+        pick = {int(x) for x in (only if isinstance(only, (list, tuple, set)) else [only])}
+    approved = []
+    for scene in order.get("scenes", []):
+        if pick is not None and int(scene["index"]) not in pick:
+            continue
+        if not str(scene.get("prompt") or "").strip():
+            continue
+        if scene.get("approved"):
+            continue
+        scene["approved"] = True
+        scene["blocked"] = ""
+        if scene.get("state") in ("blocked", ""):
+            scene["state"] = "draft"
+        approved.append(int(scene["index"]))
+    order_update(order)
+    return {"order": order["id"], "approved": approved}
+
+
 def order_run(order_id, limit=None, only=None, force=False):
     """Идемпотентная очередь: отправляем только то, чего нет, что устарело или что просили заново.
 
@@ -835,7 +886,7 @@ def order_run(order_id, limit=None, only=None, force=False):
     if only is not None:
         pick = {int(x) for x in (only if isinstance(only, (list, tuple, set)) else [only])}
     media = scene_media(order)
-    sent, errors, ready, waiting, cards = [], [], [], [], []
+    sent, errors, ready, waiting, cards, blocked_out = [], [], [], [], [], []
     for scene, path in zip(order.get("scenes", []), media):
         idx = int(scene["index"])
         if pick is not None and idx not in pick:
@@ -845,6 +896,14 @@ def order_run(order_id, limit=None, only=None, force=False):
         if not scene.get("generated", True):             # вставка — монтажный блок, H3 её не генерирует
             scene["state"] = "card"
             cards.append(idx)
+            continue
+        # Проверка текста стоит до force/готовности: force перегенерирует утверждённую сцену, но не
+        # проносит пустой или неутверждённый черновик в GPU.
+        blocked = scene_block_reason(scene)
+        if blocked:
+            scene["state"] = "blocked"
+            scene["blocked"] = blocked
+            blocked_out.append({"index": idx, "reason": blocked})
             continue
         key = scene_key(order, brand, scene)
         if scene.get("key") != key:
@@ -885,7 +944,7 @@ def order_run(order_id, limit=None, only=None, force=False):
                                                           order.get("status", "draft")))
     order_update(order)
     return {"order": order["id"], "queued": sent, "ready": ready, "waiting": waiting, "cards": cards,
-            "errors": errors, "done": done, "total": total}
+            "errors": errors, "blocked": blocked_out, "done": done, "total": total}
 
 
 def status(order):
@@ -900,6 +959,8 @@ def status(order):
             ready += 1
         out.append({"index": s["index"], "kind": s["kind"], "seconds": s["seconds"], "card": card,
                     "ready": ok and not stale, "stale": stale, "state": s.get("state") or "draft",
-                    "file": m, "error": s.get("error") or ""})
+                    "file": m, "error": s.get("error") or "",
+                    "source": s.get("source") or "", "draft": bool(s.get("draft")),
+                    "approved": bool(s.get("approved")), "blocked": scene_block_reason(s)})
     return {"order": order.get("id"), "scenes": out, "ready": ready, "total": len(media),
             "status": order.get("status") or "draft"}
