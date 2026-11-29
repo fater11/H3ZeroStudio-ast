@@ -32,6 +32,7 @@ crossfades the overlap frames. VRAM is freed between chunks, so the peak is one 
 Audio is kept 1:1 through H3's native audio denoise mask (all rows clean); the overlap with the previous
 upscaled clip is kept the same way on the video side (video denoise mask 0 + x0 lock), so seams match.
 """
+import os
 import gc
 import inspect
 import math
@@ -52,6 +53,9 @@ NATIVE_NODE = "MiniMaxH3LatentUpscaleWithModel"     # ComfyUI core (PR #17412)
 NATIVE_LOADER = "LatentUpscaleModelLoader"
 PIXAROMA_NODE = "PixaromaH3LatentUpscale"           # ComfyUI-Pixaroma ≥ 1.4.238
 LEARNED_FOLDER = "latent_upscale_models"
+# Апскейлеры чужих архитектур (KandinskySR KVAE, RelayVSR, SeedVR2) обучены на своих латентах:
+# между проходами H3 они дают мусор, поэтому в список межпроходного апскейла не попадают никогда.
+FOREIGN_TOKENS = ("kandinsky", "relayvsr", "relay_vsr", "seedvr")
 # Prefer native → Pixaroma → LBH 3D/2D; only load a model in its matching architecture.
 BACKEND_ORDER = ("native", "pixaroma", "lbh", "lbh2d")
 OFFICIAL_TOKENS = 37 * (768 // 32) * (1344 // 32)   # 1344x768, 124 frames: the token count H3 is made for
@@ -72,6 +76,7 @@ def learned_models():
         names = [n for n in folder_paths.get_filename_list(LEARNED_FOLDER) if n.lower().endswith((".safetensors", ".pth"))]
     except Exception:
         return []
+    names = [n for n in names if not any(t in os.path.basename(n).lower() for t in FOREIGN_TOKENS)]
     h3 = [n for n in names if "h3" in n.lower() or "minimax" in n.lower()]
     return h3 or names
 

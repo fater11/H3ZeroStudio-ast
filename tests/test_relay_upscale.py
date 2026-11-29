@@ -205,3 +205,25 @@ def test_downloader_manifest_offers_kandinsky_as_optional(monkeypatch):
         assert row["folder"] == folder and row["size_bytes"] == size
         assert row["optional"] is True and row["verified"] is True
         assert row["url"].startswith("https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI/")
+
+
+def test_foreign_latent_upscalers_are_never_offered_between_passes(monkeypatch):
+    """Kandinsky/Relay/SeedVR-апскейлеры обучены на своих латентах: между проходами H3 их не предлагаем."""
+    import sys as _sys
+
+    from h3s import h3s_upscale as up
+
+    class _FP:
+        folder_names_and_paths = {"latent_upscale_models": []}
+
+        @staticmethod
+        def get_filename_list(kind):
+            return ["kandinsky6_sr_latent_upscaler_x2_bf16.safetensors",
+                    "relayvsr_x2_latent.safetensors",
+                    "seedvr2_3b_latent.safetensors",
+                    "minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors"]
+
+    monkeypatch.setitem(_sys.modules, "folder_paths", _FP)
+    got = up.learned_models()
+    assert got and all("minimax" in n.lower() for n in got), got
+    assert not any("kandinsky" in n.lower() or "relay" in n.lower() or "seedvr" in n.lower() for n in got)
