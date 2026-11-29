@@ -347,7 +347,11 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("button", { class: "pri", onclick: () => this.srPlan() }, T("План отрезков")),
           h("button", { onclick: () => this.srWrite() }, T("Написать промты"))),
         h("div", { class: "rep" }, plan ? T("Отрезков: {0} · всего {1} с · бюджет {2}k токенов", plan.beats.length, plan.seconds.toFixed(1), Math.round(plan.budget / 1000)) : T("Плана пока нет")),
-        h("div", { class: "rep" }, st.report || ""));
+        (() => {
+          const el = h("div", { class: "rep" }, st.report || "");
+          st._status = el;                       // сюда пишутся статусы вместо полной перерисовки
+          return el;
+        })());
 
       const rows = [];
       (plan ? plan.beats : []).forEach((b, i) => {
@@ -365,7 +369,11 @@ export function installSeries(Editor, { C, h, ICON }) {
       const seg = st.written ? st.written.segments[st.shot] : null;
       const promptCol = h("div", { class: "h3l-sr-col wide" },
         h("b", null, T("Отрезки и промты")),
-        st.report ? h("div", { class: "rep err", style: "margin:4px 0" }, st.report) : null,
+        st.report ? (() => {
+          const el = h("div", { class: "rep err", style: "margin:4px 0" }, st.report);
+          st._status2 = el;
+          return el;
+        })() : null,
         ...(seamReview ? [seamReview] : []),
         plan ? h("table", null, h("thead", null, h("tr", null, h("th", null, "#"), h("th", null, T("Роль")),
           h("th", null, T("Секунды")), h("th", null, T("Кадры")), h("th", null, T("Перекрытие")),
@@ -529,6 +537,16 @@ export function installSeries(Editor, { C, h, ICON }) {
     },
 
     /** Время строк из Whisper: вставляем метки в текст, сам текст не трогаем. */
+    /** Строка статуса: обновляем текстом, не перестраивая панель. */
+    srStatus() {
+      const st = this.srState;
+      let alive = false;
+      for (const el of [st?._status, st?._status2]) {
+        if (el && el.isConnected) { el.textContent = st.report || ""; alive = true; }
+      }
+      if (!alive) this.srRender();
+    },
+
     /** Обновить только полоску прогресса, не перестраивая панель (иначе нельзя ни печатать, ни тянуть размеры). */
     srTick() {
       const st = this.srState, ref = st && st._prog;
@@ -672,14 +690,20 @@ export function installSeries(Editor, { C, h, ICON }) {
       let fromModel = 0, errors = 0;
       st.allAtOnce = false;
       for (let k = 0; k < n; k++) {
-        st.report = T("Пишу промты… {0}/{1}", k + 1, n); this.srRender();
+        st.report = T("Пишу промты… {0}/{1}", k + 1, n); this.srStatus();
         try {
           if (await this.srWriteOne(k, st.useLlm) === "llm") fromModel++;
           if (st.allAtOnce) { fromModel = n; break; }            // the whole series arrived in one answer
         } catch (e) {
           errors++;
           if (!st.firstError) st.firstError = String(e.message || e);
-          try { await this.srWriteOne(k, false); } catch (_e) { /* the plan stays, the prompt is empty */ }
+          let ok = false;
+          if (st.useLlm) {                                       // один повтор: сеть и модель иногда отваливаются
+            st.report = T("Повтор отрезка {0}…", k + 1); this.srStatus();
+            await new Promise((r) => setTimeout(r, 4000));
+            try { ok = (await this.srWriteOne(k, true)) === "llm"; if (ok) fromModel++; } catch (_e2) { /* шаблон ниже */ }
+          }
+          if (!ok) { try { await this.srWriteOne(k, false); } catch (_e) { /* план остаётся, промт пустой */ } }
         }
       }
       st.used = fromModel ? "llm" : "template";
