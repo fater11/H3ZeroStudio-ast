@@ -708,11 +708,11 @@ export function installSeries(Editor, { C, h, ICON }) {
       st.firstError = ""; st.used = ""; st.doneCount = 0;
       let fromModel = 0;
       st.allAtOnce = false;
-      // Отрезки пишутся параллельно (3 сразу): каждый — отдельный запрос к модели, ожидание сети
-      // и размышлений идёт одновременно. Продолжения (extend) ждут свой предыдущий отрезок.
+      // По одному: параллельные запросы к OmniRoute отваливаются мгновенно (проверено: 3 сразу → ответ
+      // за 0.5 с вместо 20 с, то есть откат в шаблон и повторы). Последовательный ход работает стабильно.
       const done = new Array(n).fill(false);
       const ready = (k) => k === 0 || st.plan.beats[k]?.link !== "extend" || done[k - 1];
-      const workers = Math.min(3, n);
+      const workers = 1;
       let next = 0, running = 0, finished = 0;
       await new Promise((resolve) => {
         const pump = () => {
