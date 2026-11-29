@@ -570,6 +570,22 @@ def register():
 
         return await _json_call(work)
 
+    @routes.post("/h3lab/series/wave")
+    async def series_wave(request):
+        """Пики волны трека для ручной проверки стыков: CPU, локальный файл, без рендера и запросов в сеть."""
+        from . import h3s_gen, h3s_media
+        b = await request.json()
+        song = b.get("song") or {}
+
+        def work():
+            if not song.get("file") or not song.get("asset"):
+                raise ValueError("Серия: сначала выберите аудиотрек проекта")
+            path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
+                                       "type": song.get("type") or "input"})
+            return h3s_media.audio_peaks(path, int(b.get("buckets") or 900))
+
+        return await _json_call(work)
+
     @routes.post("/h3lab/series/write")
     async def series_write(request):
         import asyncio

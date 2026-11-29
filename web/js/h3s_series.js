@@ -12,6 +12,39 @@ const isImg = (a) => Boolean(a) && a.category !== "audio" && a.category !== "vid
 const shotLabel = (shot) => shot === "close" ? T("крупный план") : shot === "medium" ? T("средний план")
   : shot === "wide" ? T("общий план") : shot === "detail" ? T("деталь") : "";
 
+/** Волна трека в canvas: пики из ответа сервера, ширина — по фактическому размеру элемента. */
+function drawWave(canvas, wave, pauses) {
+  const peaks = (wave && wave.peaks) || [];
+  if (!canvas || !peaks.length) return;
+  const paint = () => {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = globalThis.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(rect.width * dpr)), hgt = Math.max(1, Math.round(rect.height * dpr));
+    canvas.width = w; canvas.height = hgt;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, hgt);
+    ctx.fillStyle = "#578aca";
+    const mid = hgt / 2;
+    peaks.forEach((p, i) => {
+      const x = (i / peaks.length) * w;
+      const bw = Math.max(1, w / peaks.length);
+      const amp = Math.max(Math.abs(p[0]), Math.abs(p[1]));
+      ctx.globalAlpha = 0.55 + 0.45 * Math.min(1, amp);
+      const half = amp * mid * 0.9;
+      ctx.fillRect(x, mid - half, bw, Math.max(1, half * 2));
+    });
+    ctx.globalAlpha = 1;
+  };
+  paint();
+  // волна перерисовывается при изменении ширины панели, а не только при первом рендере
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => paint());
+    ro.observe(canvas);
+  }
+}
+
+
 export function installSeries(Editor, { C, h, ICON }) {
   const ensureStyle = () => {
     if (document.getElementById(CSS_ID)) return;
@@ -41,6 +74,14 @@ export function installSeries(Editor, { C, h, ICON }) {
 .h3l-sr-words .word{position:absolute;top:13px;height:16px;min-width:1px;background:#578aca;border-radius:2px}
 .h3l-sr-words .edge{position:absolute;top:3px;bottom:3px;width:2px;background:#f5bd59;z-index:2}
 .h3l-sr-seams{padding:8px 0;border-bottom:1px solid #34373f}
+.h3l-sr-wave{position:relative;height:96px;background:#0f141b;border:1px solid #363b45;border-radius:6px;margin:8px 0;overflow:hidden}
+.h3l-sr-wave canvas{position:absolute;inset:0;width:100%;height:100%}
+.h3l-sr-wave .pause{position:absolute;top:0;bottom:0;background:rgba(86,200,120,.16);border-left:1px solid rgba(86,200,120,.35);border-right:1px solid rgba(86,200,120,.35)}
+.h3l-sr-wave .word{position:absolute;bottom:4px;height:10px;min-width:1px;background:#578aca;border-radius:2px;opacity:.85}
+.h3l-sr-wave .seamline{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#f5bd59;cursor:ew-resize;z-index:3}
+.h3l-sr-wave .seamline.unsafe{background:#e2694f}
+.h3l-sr-wave .seamline.drag{background:#fff}
+.h3l-sr .seam .listen{flex:0 0 auto}
 .h3l-sr .seam{border:1px solid #363b45;border-radius:6px;padding:6px;margin-top:5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .h3l-sr .seam input{max-width:90px}
 `;
@@ -166,18 +207,58 @@ export function installSeries(Editor, { C, h, ICON }) {
       ];
       const plan = st.plan;
       const seamBeats = (plan?.song?.split_mode === "vocal" ? plan.beats.slice(1) : []);
+      const wave = this.srWave(song);
+      const pct = (t) => 100 * Math.max(0, Math.min(1, t / Math.max(0.001, plan.seconds))) + "%";
+      // Паузы: настоящие зазоры между словами, а не любой тёмный участок волны
+      const pauses = [];
+      if (wave && (st.words || []).length) {
+        const ws = st.words, minPause = Number(plan.song.min_pause) || 0.35;
+        for (let k = 1; k < ws.length; k += 1) {
+          const gap = ws[k].start - ws[k - 1].end;
+          if (gap >= minPause) pauses.push({ a: ws[k - 1].end, b: ws[k].start, gap });
+        }
+      }
       const seamReview = seamBeats.length ? h("div", { class: "h3l-sr-seams" },
         h("b", null, T("Стыки песни · проверка и ручная коррекция")),
         h("div", { class: "rep" }, T("Границы привязаны к сетке 17 кадров (≈0,708 с); ")
           + T("жёлтые линии — стыки, синие полоски — распознанные слова.")),
         ...((plan.song?.alignment_weak || []).length ? [h("div", { class: "rep err", title: (plan.song.alignment_weak || []).join(" / ") },
           T("Строки с ненадёжным выравниванием ({0}): проверьте их стыки вручную.", plan.song.alignment_weak.length))] : []),
-        h("div", { class: "h3l-sr-words", title: T("Распознанные слова и границы") },
-          ...(st.words || []).slice(0, 600).map(w => h("div", { class: "word", title: w.word,
-            style: "left:" + (100 * w.start / plan.seconds) + "%;width:"
-              + Math.max(0.14, 100 * (w.end - w.start) / plan.seconds) + "%" })),
-          ...seamBeats.map(b => h("div", { class: "edge", title: T("Стык ") + (b.index + 1),
-            style: "left:" + (100 * b.start_frame / (plan.frames || 1)) + "%" }))),
+        h("div", { class: "h3l-sr-wave", title: T("Распознанные слова и границы") },
+          drawWave(h("canvas", null), wave, pauses),
+          ...pauses.map(p => h("div", { class: "pause", title: T("Пауза {0} с", p.gap.toFixed(2)),
+            style: "left:" + pct(p.a) + ";width:" + (100 * (p.b - p.a) / Math.max(0.001, plan.seconds)) + "%" })),
+          ...(st.words || []).slice(0, 900).map(w => h("div", { class: "word", title: w.word,
+            style: "left:" + pct(w.start) + ";width:" + Math.max(0.1, 100 * (w.end - w.start) / Math.max(0.001, plan.seconds)) + "%" })),
+          ...seamBeats.map((b, i) => {
+            const line = h("div", { class: "seamline" + (b.seam?.safe ? "" : " unsafe"),
+              title: T("Стык {0}: {1} с · потяните, чтобы перенести (шаг 17 кадров)", i + 1,
+                       (b.start_frame / 24).toFixed(2)),
+              style: "left:" + pct(b.start_frame / 24) });
+            // Волна тянет стык: во время движения — свободно, на отпускании — по сетке 17 кадров
+            line.onpointerdown = (ev) => {
+              ev.preventDefault();
+              const box = line.parentElement.getBoundingClientRect();
+              line.setPointerCapture(ev.pointerId);
+              line.classList.add("drag");
+              const move = (e) => {
+                const t = Math.max(0, Math.min(plan.seconds, (e.clientX - box.left) / Math.max(1, box.width) * plan.seconds));
+                line.style.left = pct(t);
+                line.dataset.at = String(t);
+              };
+              const up = () => {
+                line.classList.remove("drag");
+                line.removeEventListener("pointermove", move);
+                line.removeEventListener("pointerup", up);
+                const t = Number(line.dataset.at || b.start_frame / 24);
+                const snapped = Math.round(t * 24 / 17) * 17 / 24;      // сетка H3
+                this.srSetSeam(i, Math.max(0.1, snapped));
+              };
+              line.addEventListener("pointermove", move);
+              line.addEventListener("pointerup", up);
+            };
+            return line;
+          })),
         ...(plan.song.warnings || []).map(w => h("div", { class: "rep err" }, w)),
         ...seamBeats.map((b, i) => h("div", { class: "seam" },
           h("span", null, T("Стык ") + (i + 1) + " · "),
@@ -187,6 +268,8 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("span", { class: b.seam?.safe ? "ok" : "err" },
             b.seam?.safe ? T(" ✓ вокальная пауза ") : T(" ⚠ проверьте слова ")),
           h("span", null, b.seam?.before ? (" " + b.seam.before + " | " + b.seam.after) : ""),
+          h("span", null, b.seam?.safe ? "" : T("(пауза {0} с)", Number(b.seam?.gap || 0).toFixed(2))),
+          h("button", { onclick: () => this.srListen(b.start_frame / 24) }, T("▶ 3 с")),
           h("button", { onclick: () => this.srSetSeam(i, (b.start_frame - 17) / 24) }, T("−17 кадров")),
           h("button", { onclick: () => this.srSetSeam(i, (b.start_frame + 17) / 24) }, T("+17 кадров")))))
         : null;
@@ -300,6 +383,35 @@ export function installSeries(Editor, { C, h, ICON }) {
                ...(song ? { song, split_mode: st.splitMode, min_pause: st.minPause,
                               link_mode: st.linkMode, word_timestamps: st.words,
                               manual_breaks: st.manualBreaks } : {}) };
+    },
+
+    /** Пики волны трека: один запрос на трек, дальше из кэша состояния. */
+    srWave(song) {
+      const st = this.srState;
+      if (!song || !song.asset || !song.file) return null;
+      const key = [song.file, song.subfolder || "", song.type || ""].join("|");
+      if (st.waveKey === key) return st.wave || null;
+      if (st.waveBusy === key) return null;
+      st.waveBusy = key;
+      this.host.call("/h3lab/series/wave", { song, buckets: 900 }).then((d) => {
+        st.wave = d; st.waveKey = key; st.waveBusy = ""; this.srRender();
+      }).catch(() => { st.waveBusy = ""; });
+      return null;
+    },
+
+    /** Прослушать три секунды вокруг стыка: трек играется из ассета, генерация не участвует. */
+    srListen(at) {
+      const song = this.srSong();
+      if (!song || !song.file) return;
+      try {
+        if (this._srAudio) { this._srAudio.pause(); this._srAudio = null; }
+        const el = new Audio(this.assetUrl({ file: song.file, subfolder: song.subfolder || "",
+                                            type: song.type || "input" }));
+        el.currentTime = Math.max(0, Number(at) - 1.5);
+        el.addEventListener("timeupdate", () => { if (el.currentTime >= Number(at) + 1.5) el.pause(); });
+        el.play();
+        this._srAudio = el;
+      } catch (e) { /* звук не влияет на план: ошибка воспроизведения не должна ломать экран */ }
     },
 
     async srAnalyzeWords() {
