@@ -3250,6 +3250,7 @@ export default {
   "Введите время числом, например 8.5": "Enter the time as a number, e.g. 8.5",
   "Стык {0}: {1} с": "Seam {0}: {1} s",
   "Сначала распознаю слова, потом проставлю время…": "Recognising the words first, then I will put the times in…",
+  "Распознавание уже идёт": "Recognition is already running",
   "Ошибка отрисовки «Серии»: {0}": "Could not draw the «Series» panel: {0}",
   "Whisper: {0}% · прошло {1} с{2}": "Whisper: {0}% · {1} s elapsed{2}",
   " · осталось ~{0} с": " · ~{0} s left",

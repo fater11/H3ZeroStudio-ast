@@ -119,7 +119,9 @@ export function installSeries(Editor, { C, h, ICON }) {
       this.$.series = page;
       this.root.append(page);
       const [w, hh] = C.resolution(this.p.settings);
-      this.srState = { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, cutEvery: 3, refIds: [],
+      // При переключении вкладок состояние «Серии» не теряется: возвращаемся к тем же словам и плану.
+      const kept = this.srSaved && this.srSavedFor === (this.p?.id || "");
+      this.srState = kept ? this.srSaved : { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, cutEvery: 3, refIds: [],
                        cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "ru",
                        splitMode: "vocal", minPause: 0.35, linkMode: "mixed", words: [], manualBreaks: null,
                        reviewSeam: 1, wordBusy: false,
@@ -129,7 +131,14 @@ export function installSeries(Editor, { C, h, ICON }) {
       return page;
     },
 
-    srClose() { this.$.series?.remove(); this.$.series = null; },
+    /** Закрыть панель, но не выбрасывать состояние: слова, текст и план доживают до возврата на вкладку.
+     *  Фоновое распознавание продолжает писать в тот же объект состояния. */
+    srClose() {
+      this.srSaved = this.srState || null;
+      this.srSavedFor = this.p?.id || "";
+      this.$.series?.remove();
+      this.$.series = null;
+    },
 
     /** Панель «Серия»: строим новое содержимое целиком и подменяем его только при успехе.
 
@@ -139,6 +148,7 @@ export function installSeries(Editor, { C, h, ICON }) {
     srRender() {
       const page = this.$.series;
       if (!page) return;
+      if (!page.isConnected && this.root) this.root.append(page);   // панель вернули после перестройки окна
       try { this.srBuild(page); }
       catch (e) {
         console.error("[H3ZeroStudio] series render", e);
@@ -451,7 +461,10 @@ export function installSeries(Editor, { C, h, ICON }) {
 
     async srAnalyzeWords() {
       const st = this.srState, song = this.srSong();
-      if (st.wordBusy) return;
+      if (st.wordBusy) {                              // второй запуск поверх идущего запрещён
+        this.toast?.(T("Распознавание уже идёт"), true);
+        return;
+      }
       if (!song) {                                   // кнопка больше не «молчит» без трека
         st.report = T("Сначала выберите аудиотрек проекта: без него распознавать нечего.");
         this.srRender();
@@ -459,6 +472,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       }
       st.wordBusy = true;
       st.wordProgress = 0;
+      st.stampMsg = "";                               // старые сообщения не переезжают в новый прогон
       const t0 = Date.now();
       st.report = T("Whisper анализирует вокал (CPU int8); видеокарта не используется.");
       this.srRender();
@@ -504,7 +518,8 @@ export function installSeries(Editor, { C, h, ICON }) {
         this.toast?.(st.report, true);                // ошибка видна, а не спрятана в строке статуса
       } finally {
         st.wordBusy = false;
-        if (st.words.length) st.wordProgress = 1;     // полоска заполняется, когда слова реально есть
+        st._prog = null;                              // полоска убирается, панель возвращается в рабочее состояние
+        if (st.words.length) st.wordProgress = 1;
         this.srRender();
       }
     },
