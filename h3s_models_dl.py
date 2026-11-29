@@ -641,36 +641,65 @@ def by_id(mid: str) -> dict[str, Any] | None:
 
 
 def _folder_roots(kind: str) -> list[str]:
-    """ComfyUI folder_paths roots for a model kind; empty if unavailable.
-
-    On Windows / fresh installs some kinds (veda, latent_upscale_models) may be
-    unregistered — we add models/<kind> under models_dir when possible.
-    """
+    """Registered model directories plus the standard local folder, in priority order."""
     try:
         import folder_paths
-        try:
-            roots = list(folder_paths.get_folder_paths(kind) or [])
-        except KeyError:
-            roots = []
-        except Exception:
-            roots = []
+        aliases = {"diffusion_models": ("diffusion_models", "unet"),
+                   "text_encoders": ("text_encoders", "clip"),
+                   "veda": ("veda",), "ultralytics": ("ultralytics", "ultralytics_segm")}
+        base = os.path.abspath(folder_paths.models_dir)
+        roots = []
+        for key in aliases.get(kind, (kind,)):
+            try:
+                roots.extend(folder_paths.get_folder_paths(key) or [])
+            except Exception:
+                pass
+        candidate = os.path.join(base, kind)
         if not roots:
             try:
-                base = os.path.abspath(folder_paths.models_dir)
-                candidate = os.path.join(base, kind)
-                # register so later list/get calls see it (ComfyUI API)
-                add = getattr(folder_paths, "add_model_folder_path", None)
-                if callable(add):
-                    try:
-                        add(kind, candidate)
-                    except Exception:
-                        pass
-                roots = [candidate]
+                folder_paths.add_model_folder_path(kind, candidate)
             except Exception:
-                roots = []
-        return [os.path.abspath(r) for r in roots if r]
+                pass
+        roots.append(candidate)
+        for key in aliases.get(kind, (kind,)):
+            alternate = os.path.join(base, key)
+            if os.path.isdir(alternate):
+                roots.append(alternate)
+        result, seen = [], set()
+        for root in roots:
+            if not root:
+                continue
+            root = os.path.abspath(root)
+            identity = os.path.normcase(os.path.realpath(root))
+            if identity not in seen:
+                seen.add(identity)
+                result.append(root)
+        return result
     except Exception:
         return []
+
+
+def _search_roots(kind):
+    """Find misplaced files in other configured model roots too; never change download destination."""
+    roots = list(_folder_roots(kind))
+    try:
+        import folder_paths
+        base = os.path.abspath(folder_paths.models_dir)
+        roots.append(base)
+        for key, value in getattr(folder_paths, "folder_names_and_paths", {}).items():
+            if key in ("custom_nodes", "configs"):
+                continue
+            for root in value[0]:
+                if root:
+                    roots.append(os.path.abspath(root))
+    except Exception:
+        pass
+    seen = set()
+    for root in roots:
+        key = os.path.normcase(os.path.realpath(root))
+        if key not in seen and os.path.isdir(root):
+            seen.add(key)
+            yield root
 
 
 def safe_target_path(folder: str, filename: str) -> str:
@@ -721,7 +750,7 @@ def _names_for(m: dict[str, Any]) -> list[str]:
     return out
 
 
-def find_installed(folder: str, names, expected: int | None = None) -> str | None:
+def find_installed(folder: str, names, expected: int | None = None, *, broad=False) -> str | None:
     """Presence-only: case-insensitive basename match among `names` in any root (recursive).
 
     `expected` is ignored (kept for call-site compat). Size never decides installed.
@@ -733,7 +762,7 @@ def find_installed(folder: str, names, expected: int | None = None) -> str | Non
     want = {os.path.basename(str(n).replace("\\", "/")).lower() for n in (names or []) if n}
     if not want:
         return None
-    for root in _folder_roots(folder):
+    for root in (_search_roots(folder) if broad else _folder_roots(folder)):
         if not root or not os.path.isdir(root):
             continue
         try:
@@ -761,12 +790,19 @@ def _bundle_root(m: dict[str, Any]) -> str:
 
 
 def _bundle_installed(m: dict[str, Any]) -> str | None:
-    """All components must exist; a partial CTranslate2 directory is not a model."""
-    root = _bundle_root(m)
-    if all(os.path.isfile(os.path.join(root, f["filename"]))
-           and os.path.getsize(os.path.join(root, f["filename"])) > 0
-           and (not f.get("size_bytes") or os.path.getsize(os.path.join(root, f["filename"])) == f["size_bytes"]) for f in m["files"]):
-        return root
+    """Complete packages in any configured Whisper root, including nested directories."""
+    for root in _folder_roots(m["folder"]):
+        direct = os.path.join(root, m["filename"])
+        if _bundle_at(direct, m):
+            return direct
+        if not os.path.isdir(root):
+            continue
+        for directory, dirs, _ in os.walk(root):
+            for name in dirs:
+                if name.lower() == m["filename"].lower():
+                    candidate = os.path.join(directory, name)
+                    if _bundle_at(candidate, m):
+                        return candidate
     return None
 
 
@@ -779,34 +815,37 @@ def _bundle_partial(m: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _bundle_discard(m: dict[str, Any]) -> dict[str, Any]:
-    """Явная отмена пакета: .part убираем всегда, а готовые файлы — только если пакет НЕ полный.
-
-    Раньше здесь удалялись лишь `.part`, поэтому уже скачанный `model.bin` оставался лежать рядом с
-    недокачанным `config.json`, а каталог навсегда показывал «partial»: «Отменить и удалить» сообщала
-    об успехе, но мусор оставался. Полностью установленный пакет не трогаем никогда — для него есть
-    отдельное «Удалить», и случайная отмена не должна сносить рабочую модель.
-    """
+    """Cancel removes partial files, never pre-existing completed components."""
     root = _bundle_root(m)
-    complete = _bundle_installed(m) is not None
+    complete = _bundle_at(root, m)
+    job = _jobs.get(m["id"]) or {}
+    owned = set(job.get("created_files", []))
     deleted, kept = [], []
     for f in m["files"]:
-        path = os.path.join(root, f["filename"])
+        name = f["filename"]
+        path = os.path.join(root, name)
         part = path + ".part"
         if os.path.isfile(part) and _rm_part(part):
             deleted.append(os.path.basename(part))
-        if complete:
-            kept.append(os.path.basename(path))
-        elif os.path.isfile(path):
-            for _ in range(20):                        # Windows can hold the handle for a moment
-                try:
-                    os.remove(path)
-                    deleted.append(os.path.basename(path))
-                    break
-                except OSError:
-                    time.sleep(0.1)
+        if os.path.isfile(path):
+            if not complete and name in owned and not os.path.islink(path):
+                removed = False
+                for _ in range(20):
+                    try:
+                        os.remove(path)
+                        removed = True
+                        break
+                    except FileNotFoundError:
+                        removed = True
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                (deleted if removed else kept).append(name)
+            else:
+                kept.append(name)
     if not complete:
         try:
-            os.rmdir(root)                             # only succeeds when nothing is left
+            os.rmdir(root)
         except OSError:
             pass
     return {"deleted": deleted, "kept": kept, "complete": complete}
@@ -866,14 +905,48 @@ def dependency_status():
     return rows
 
 
+def _model_index():
+    index = {}
+    for root in _search_roots("diffusion_models"):
+        for directory, _, files in os.walk(root):
+            for name in files:
+                if not name.endswith((".part", ".tmp")):
+                    index.setdefault(name.lower(), []).append(os.path.join(directory, name))
+    return index
+
+
+def _bundle_at(root, m):
+    try:
+        return all(os.path.isfile(os.path.join(root, f["filename"]))
+                   and os.path.getsize(os.path.join(root, f["filename"])) > 0
+                   and (not f.get("size_bytes") or os.path.getsize(os.path.join(root, f["filename"])) == f["size_bytes"])
+                   for f in m["files"])
+    except OSError:
+        return False
+
+
 def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Installed/missing (+ partial .part) for each manifest entry."""
     out = []
     installed = 0
     required_missing = 0
+    index = None
     for m in (items or MANIFEST):
         names = _names_for(m)
         path = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], names)
+        external = False
+        if not path:
+            if index is None:
+                index = _model_index()
+            if m.get("files"):
+                for candidate in index.get("model.bin", []):
+                    folder = os.path.dirname(candidate)
+                    if os.path.basename(folder).lower() == m["filename"].lower() and _bundle_at(folder, m):
+                        path = folder
+                        break
+            else:
+                path = next((p for n in names for p in index.get(n.lower(), [])), None)
+            external = bool(path)
         part = None
         try:
             if m.get("files"):
@@ -885,8 +958,8 @@ def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
                     part = {"bytes": os.path.getsize(part_path), "path": part_path}
         except OSError:
             part = None
-        st = "installed" if path else ("partial" if part else "missing")
-        if path:
+        st = "external" if external else ("installed" if path else ("partial" if part else "missing"))
+        if path and not external:
             installed += 1
         elif not m.get("optional"):
             required_missing += 1
@@ -909,6 +982,7 @@ def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             "sha256": m.get("sha256"),
             "status": st,
             "path": path,
+            "external": external,
             "found_name": found_name,
             "found_alt": alt,
             "partial": part,
@@ -1015,6 +1089,7 @@ def start(mid: str) -> dict[str, Any]:
             "id": mid, "state": "queued", "downloaded": 0, "total": m.get("size_bytes") or 0,
             "error": None, "speed": 0.0, "started": time.time(), "finished": None,
             "dest": dest, "cancel": False, "url": m["url"],
+            "created_files": list((cur or {}).get("created_files", [])),
         }
         _jobs[mid] = job
     t = threading.Thread(target=_run_download, args=(mid,), name=f"h3s-dl-{mid}", daemon=True)
@@ -1109,6 +1184,8 @@ def _run_bundle(mid: str, m: dict[str, Any]) -> None:
                 raise RuntimeError(f"Пустой файл {entry['filename']}")
             _verify_download(part, entry)
             os.replace(part, target)
+            with _lock:
+                job.setdefault("created_files", []).append(entry["filename"])
             complete += have
         with _lock:
             stopped = bool(job.get("cancel"))
@@ -1308,7 +1385,7 @@ def remove(mid: str) -> dict[str, Any]:
     removed = []
     found = _bundle_installed(m) if m.get("files") else find_installed(m["folder"], _names_for(m))
     if m.get("files"):
-        root = _bundle_root(m)
+        root = found or _bundle_root(m)
         for f in m["files"]:
             for path in (os.path.join(root, f["filename"]),
                          os.path.join(root, f["filename"] + ".part")):

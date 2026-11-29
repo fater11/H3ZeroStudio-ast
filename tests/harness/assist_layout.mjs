@@ -14,7 +14,7 @@ const ROOT = path.resolve(__dirname, "../..");
 const SHOTS = process.env.SHOTS || "/workspace/shots";
 fs.mkdirSync(SHOTS, { recursive: true });
 
-const require = createRequire("/tmp/pwdeps/package.json");
+const require = createRequire(import.meta.url);
 let chromium;
 try {
   ({ chromium } = require("playwright"));

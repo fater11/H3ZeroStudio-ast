@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
 const SHOTS = process.env.SHOTS || "/workspace/shots";
 fs.mkdirSync(SHOTS, { recursive: true });
-const require = createRequire("/tmp/pwdeps/package.json");
+const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 
 const MIME = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".mjs":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".woff2":"font/woff2" };

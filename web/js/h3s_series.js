@@ -74,6 +74,9 @@ export function installSeries(Editor, { C, h, ICON }) {
 .h3l-sr-words .word{position:absolute;top:13px;height:16px;min-width:1px;background:#578aca;border-radius:2px}
 .h3l-sr-words .edge{position:absolute;top:3px;bottom:3px;width:2px;background:#f5bd59;z-index:2}
 .h3l-sr-seams{padding:8px 0;border-bottom:1px solid #34373f}
+.h3l-prog{position:relative;height:14px;background:#0f141b;border:1px solid #363b45;border-radius:7px;margin:6px 0;overflow:hidden}
+.h3l-prog i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#3f7d5a,#5ac08a);transition:width .4s linear}
+.h3l-prog span{position:absolute;inset:0;font-size:10px;line-height:12px;text-align:center;color:#dfe6ee}
 .h3l-sr-wave{position:relative;height:96px;background:#0f141b;border:1px solid #363b45;border-radius:6px;margin:8px 0;overflow:hidden}
 .h3l-sr-wave canvas{position:absolute;inset:0;width:100%;height:100%}
 .h3l-sr-wave .pause{position:absolute;top:0;bottom:0;background:rgba(86,200,120,.16);border-left:1px solid rgba(86,200,120,.35);border-right:1px solid rgba(86,200,120,.35)}
@@ -200,6 +203,9 @@ export function installSeries(Editor, { C, h, ICON }) {
             st.wordBusy ? T("Анализирую слова…") : (st.lyrics.trim()
               ? T("Найти паузы между словами (CPU)") : T("Получить текст песни и паузы (CPU)"))),
           h("button", { onclick: () => this.openModelDownloads?.() }, T("Загрузить Whisper")),
+          st.wordBusy ? h("div", { class: "h3l-prog" },
+            h("i", { style: "width:" + Math.max(2, Math.round((st.wordProgress || 0) * 100)) + "%" }),
+            h("span", null, Math.round((st.wordProgress || 0) * 100) + "%")) : null,
           h("div", { class: "rep" }, st.words.length
             ? T("Слов с метками: {0}. Проверьте текст и перестройте план.", st.words.length)
             : T("Для точного определения слов нужна установленная CTranslate2-модель Whisper. Текст останется черновиком для проверки.")),
@@ -423,8 +429,9 @@ export function installSeries(Editor, { C, h, ICON }) {
         return;
       }
       st.wordBusy = true;
+      st.wordProgress = 0;
       const t0 = Date.now();
-      st.report = T("Whisper анализирует вокал на CPU; видеокарта не используется.");
+      st.report = T("Whisper анализирует вокал (CPU int8); видеокарта не используется.");
       this.srRender();
       const apply = (result) => {
         st.words = result.words || [];
@@ -440,6 +447,11 @@ export function installSeries(Editor, { C, h, ICON }) {
       };
       try {
         const started = await this.host.call("/h3lab/series/words", { song, language: st.vocalLang });
+        if (started && started.model) {                 // какая именно модель и на чём считается
+          st.wordModel = started.model + " · " + (started.device === "cuda" ? T("GPU") : T("CPU"));
+          st.report = T("Модель: {0}", st.wordModel);
+          this.srRender();
+        }
         if (!started || !started.job_id) { apply(started || {}); return; }   // старый сервер отвечает сразу
         for (let i = 0; i < 400; i += 1) {                                   // ~13 минут ожидания
           await new Promise((r) => setTimeout(r, 2000));
@@ -447,8 +459,15 @@ export function installSeries(Editor, { C, h, ICON }) {
           if (s.status === "done") { apply(s); return; }
           if (s.status === "error") throw new Error(s.error || T("Whisper: ошибка распознавания"));
           if (s.status === "unknown") throw new Error(T("Задание не найдено — нажмите кнопку ещё раз"));
-          st.report = T("Whisper слушает вокал: {0} с. Это CPU и не быстро — панель обновляется сама.",
-                        Math.round((Date.now() - t0) / 1000));
+          st.wordProgress = Number(s.progress || 0);
+          const el = Math.round((Date.now() - t0) / 1000);
+          const eta = st.wordProgress > 0.02 ? Math.max(1, Math.round(el * (1 - st.wordProgress) / st.wordProgress)) : null;
+          st.wordModel = [s.model, s.device && s.device !== "cuda" ? s.device : s.device ? T("GPU") : ""]
+            .filter(Boolean).join(" · ");
+          st.report = T("Whisper: {0}% · прошло {1} с{2}",
+                        Math.round(st.wordProgress * 100), el,
+                        eta !== null ? T(" · осталось ~{0} с", eta) : "")
+            + (st.wordModel ? " · " + st.wordModel : "");
           this.srRender();
         }
         throw new Error(T("Распознавание идёт слишком долго — остановите и проверьте модель Whisper"));
@@ -457,6 +476,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         this.toast?.(st.report, true);                // ошибка видна, а не спрятана в строке статуса
       } finally {
         st.wordBusy = false;
+        if (st.words.length) st.wordProgress = 1;     // полоска заполняется, когда слова реально есть
         this.srRender();
       }
     },

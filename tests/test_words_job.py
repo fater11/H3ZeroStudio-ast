@@ -18,7 +18,7 @@ def test_whisper_entries_carry_the_vocabulary_file():
 
 
 def test_words_job_returns_words_when_the_worker_finishes(monkeypatch):
-    monkeypatch.setattr(ss, "transcribe_words", lambda path, language="ru": [
+    monkeypatch.setattr(ss, "transcribe_words", lambda path, language="ru", on_progress=None, device=None: [
         {"word": "привет", "start": 0.2, "end": 0.6},
         {"word": "мир", "start": 0.9, "end": 1.2},
     ])
@@ -38,7 +38,7 @@ def test_words_job_returns_words_when_the_worker_finishes(monkeypatch):
 
 
 def test_words_job_keeps_the_reason_of_a_failure(monkeypatch):
-    def boom(path, language="ru"):
+    def boom(path, language="ru", on_progress=None, device=None):
         raise FileNotFoundError("нет модели Whisper")
     monkeypatch.setattr(ss, "transcribe_words", boom)
     import h3s.h3s_gen as gen
@@ -55,3 +55,24 @@ def test_words_job_keeps_the_reason_of_a_failure(monkeypatch):
 def test_unknown_job_is_reported_not_silent():
     got = ss.words_job_state("nope")
     assert got["status"] == "unknown" and got["error"]
+
+
+def test_words_job_reports_progress_and_the_model(monkeypatch):
+    def fake(path, language="ru", on_progress=None, device=None):
+        for p in (0.25, 0.5, 1.0):
+            if on_progress:
+                on_progress(p)
+        return [{"word": "раз", "start": 0.1, "end": 0.4}]
+    monkeypatch.setattr(ss, "transcribe_words", fake)
+    monkeypatch.setattr(ss, "clean_words", lambda words, seconds: list(words))
+    import h3s.h3s_gen as gen
+    monkeypatch.setattr(gen, "asset_path", lambda song: "dummy.mp3", raising=False)
+    job = ss.start_words_job({"file": "song.mp3", "asset": "a1", "seconds": 60}, "ru")
+    assert job["model"] and job["device"]
+    for _ in range(100):
+        got = ss.words_job_state(job["job_id"])
+        if got["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert got["status"] == "done" and got["progress"] == 1.0
+    assert got["model"] and got["device"] and got["words"]

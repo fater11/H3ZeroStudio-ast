@@ -36,6 +36,13 @@ const { document } = window;
 
 // Globals the editor expects
 globalThis.window = window;
+for (const name of ["devicePixelRatio", "innerWidth", "innerHeight", "screen"]) {
+  Object.defineProperty(globalThis, name, { configurable: true, get: () => window[name] });
+}
+for (const name of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+  globalThis[name] = window[name].bind(window);
+}
+
 globalThis.document = document;
 globalThis.HTMLElement = window.HTMLElement;
 globalThis.Node = window.Node;
@@ -209,7 +216,7 @@ async function runPass(label, { fail } = {}) {
   ed.tool = "settings"; ed.renderTools(); ed.renderLeft();
 
   // Settings + every tab
-  const tabs = ["dl", "gen", "hires", "hires_advanced", "up", "ext", "prev"];
+  const tabs = ["dl", "gen", "up", "ext", "prev"];
   for (const tab of tabs) {
     try {
       ed._setTab = tab;
@@ -228,59 +235,47 @@ async function runPass(label, { fail } = {}) {
         assert(ed.p.settings.steps === 8 && ed.p.settings.lowhigh_low_steps === 4, "Low/High steps incorrect");
         assert(Math.abs(ed.p.settings.lowhigh_scale - 0.65) < 1e-6, "Low/High scale incorrect");
         assert(ed.p.settings.denoise === 1, "Low/High full denoise required");
-        const hiresPill = [...(ed.$.setWin?.querySelectorAll(".h3l-pill") || [])].find((e) => /(2 этапа · сток|2 stages · stock)/.test(e.textContent || ""));
-        assert(hiresPill, "HiRes mode switch missing from Generation tab");
-        hiresPill.click();
-        assert(ed.p.settings.final_mode === "refine", "HiRes mode switch did not activate two passes");
-        assert(ed.$.setWin?.dataset.tab === "hires", "HiRes mode switch did not open HiRes settings tab");
-      }
-      if (tab === "hires") {
-        const win = ed.$.setWin;
-        assert(win?.dataset.tab === "hires", "stock HiRes tab did not open");
-        const sections = [...win.querySelectorAll("details > summary")].map((e) => e.textContent || "");
-        assert(sections.some((x) => /Этап 1.*Черновик|Stage 1.*Draft/.test(x)), "stock draft pass section missing; actual: " + JSON.stringify(sections));
-        assert(sections.some((x) => /Этап 2.*Чистовик|Stage 2.*Final/.test(x)), "stock refine pass section missing");
-        assert([...win.querySelectorAll("select")].some((s) => [...s.options].some((o) => o.value === "0.4" && (o.textContent || "").includes("σ"))), "stock absolute sigma selector missing");
-        assert([...win.querySelectorAll("select")].some((s) => [...s.options].some((o) => o.value === "learned")), "stock scaler selector missing");
-        assert(!win.textContent.includes("15+5"), "removed experimental 15+5 recipe still visible");
-        assert(!win.textContent.includes("фото персонажей во 2-м проходе"), "advanced identity switch leaked into stock tab");
-        assert(ed.p.settings.refine_schedule_mode === "sigma", "stock HiRes mode must use absolute sigma");
-      }
-      if (tab === "hires_advanced") {
-        const win = ed.$.setWin;
-        assert(win?.dataset.tab === "hires_advanced", "Advanced HiRes tab did not open");
-        const sections = [...win.querySelectorAll("details > summary")].map((e) => e.textContent || "");
-        assert(sections.some((x) => /HiRes.*1/.test(x)), "Advanced draft controls missing");
-        assert(sections.some((x) => /HiRes.*2/.test(x)), "Advanced refine controls missing");
-        assert(win.textContent.includes("Модель латентного апскейлера"), "Advanced scaler selector missing");
-        assert(win.textContent.includes("фото персонажей во 2-м проходе") || win.textContent.includes("character photos in Stage 2"), "Advanced identity picture switch missing");
-        const r1 = [...win.querySelectorAll("button")].find((b) => /(Результат №1|Result #1)/.test(b.textContent || ""));
-        assert(r1, "recommendation #1 button missing");
-        r1.click();
-        assert(ed.p.settings.final_mode === "refine", "recommendation #1 did not activate HiRes");
-        assert(ed.p.settings.draft_steps === 8 && ed.p.settings.refine_steps === 3, "recommendation #1 steps wrong");
-        assert(ed.p.settings.refine_schedule_mode === "basic" && ed.p.settings.refine_denoise === 0.3, "recommendation #1 BasicScheduler wrong");
-        assert(ed.p.settings.draft_sampler === "euler" && ed.p.settings.draft_scheduler === "beta57", "recommendation #1 draft sampler wrong");
-        assert(ed.p.settings.refine_sampler === "euler" && ed.p.settings.refine_scheduler === "beta57", "recommendation #1 refine sampler wrong");
-        assert(ed.p.settings.settings_scope === "project", "recommendation #1 unexpectedly changed global settings");
         ed.p.settings.refine_identity_images = true;
-        ed._setTab = "hires_advanced";
+        ed.p.settings.refine_seed = 12345;
+        ed.p.settings.upscale_model = "test_3d_conv.safetensors";
         ed.renderLeft();
-        const r2 = [...(ed.$.setWin?.querySelectorAll("button") || [])].find((b) => /(Результат №2|Result #2)/.test(b.textContent || ""));
-        assert(r2, "recommendation #2 button missing");
+        let win2 = ed.$.setWin;
+        const two = win2.querySelector('[data-gen-mode="two"]');
+        assert(two, "two-pass mode control missing");
+        two.click();
+        assert(ed.p.settings.final_mode === "luna", "selection committed before Apply");
+        let apply = ed.$.setWin.querySelector('[data-gen-action="apply"]');
+        assert(apply, "Apply missing");
+        apply.click();
+        assert(ed.p.settings.final_mode === "refine", "two-pass activation failed");
+        assert(ed.p.settings.refine_identity_images && ed.p.settings.refine_seed === 12345, "second-pass identity/seed reset");
+        assert(ed.p.settings.upscale_model === "test_3d_conv.safetensors", "selected upscaler reset");
+        win2 = ed.$.setWin;
+        assert(win2.dataset.tab === "gen", "two-pass controls not in Generation");
+        assert(win2.querySelector('[data-hires-field="upscaler"]'), "upscaler selector missing");
+        let schedule = win2.querySelector('[data-hires-field="schedule"]');
+        assert(schedule, "second-pass schedule missing");
+        schedule.value = "sigma";
+        schedule.dispatchEvent(new window.Event("change", {bubbles:true}));
+        assert(ed.p.settings.refine_schedule_mode === "sigma", "absolute sigma selection failed");
+        const r1 = ed.$.setWin.querySelector('[data-hires-preset="1"]');
+        assert(r1, "recommended preset missing");
+        r1.click();
+        assert(ed.p.settings.draft_steps === 8 && ed.p.settings.refine_steps === 3, "preset 8+3 incorrect");
+        assert(ed.p.settings.refine_schedule_mode === "basic" && ed.p.settings.refine_denoise === 0.3, "BasicScheduler incorrect");
+        assert(ed.p.settings.draft_sampler === "euler" && ed.p.settings.draft_scheduler === "beta57", "draft sampler wrong");
+        assert(ed.p.settings.refine_sampler === "euler" && ed.p.settings.refine_scheduler === "beta57", "refine sampler wrong");
+        assert(ed.p.settings.settings_scope === "project", "preset changed global scope");
+        const r2 = ed.$.setWin.querySelector('[data-hires-preset="2"]');
+        assert(r2, "alternative preset missing");
         r2.click();
-        assert(ed.p.settings.refine_sampler === "er_sde" && ed.p.settings.refine_scheduler === "simple", "recommendation #2 refine sampler wrong");
-        assert(ed.p.settings.refine_identity_images === true, "recommendation #2 erased stage-2 picture choice");
-        ed._setTab = "hires";
-        ed.renderLeft();
-        assert(ed.p.settings.refine_schedule_mode === "basic" && ed.p.settings.refine_identity_images,
-          "changing tabs must not silently overwrite Advanced settings");
-        const stockPill = [...(ed.$.setWin?.querySelectorAll(".h3l-pill") || [])].find((x) =>
-          /(2 этапа|2 stages)/.test(x.textContent || ""));
-        assert(stockPill, "stock two-stage activation missing");
-        stockPill.click();
-        assert(ed.p.settings.refine_schedule_mode === "sigma" && ed.p.settings.refine_identity_images === false,
-          "stock activation must restore absolute sigma and disable experimental identity pictures");
+        assert(ed.p.settings.refine_sampler === "er_sde" && ed.p.settings.refine_scheduler === "simple", "alternative sampler wrong");
+        assert(ed.p.settings.refine_identity_images && ed.p.settings.refine_seed === 12345, "preset erased identity/seed");
+        ed.$.setWin.querySelector('[data-gen-mode="full"]').click();
+        const cancel = ed.$.setWin.querySelector('[data-gen-action="cancel"]');
+        assert(cancel, "Cancel missing");
+        cancel.click();
+        assert(ed.p.settings.final_mode === "refine", "Cancel committed a mode change");
       }
       // dl tab may show inline section error only if downloads 500 and _safeSection catches — still non-empty
     } catch (e) {

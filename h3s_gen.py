@@ -4044,6 +4044,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             prev_up = None
             seg_up.append(None)
         if studio_mode:
+            # A fresh take master is written after the lookup above. Save under
+            # its final source stamp, not the missing/old master stamp.
+            if studio_cache_key is not None and studio_cached is None:
+                studio_cache_key = studio_cache.identity(
+                    k, keys[0], studio_cache_prev, it, run_w, run_h, fps,
+                    source_stamp=pipe_export._file_stamp(store.readable_master_path(d, k, run_w, run_h)))
             studio_cache_ready = studio_cached is not None
             if studio_cached is not None:
                 if studio_ref_lab is None:

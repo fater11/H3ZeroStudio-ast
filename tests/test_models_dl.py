@@ -96,6 +96,7 @@ def _dl_env(tmp_path, monkeypatch, data, **kw):
     root = tmp_path / "mp"
     root.mkdir()
     monkeypatch.setattr(mdl, "_folder_roots", lambda kind: [str(root)])
+    monkeypatch.setattr(mdl, "_model_index", lambda: {})
     m = dict(mdl.by_id("control_patch_int8"), size_bytes=len(data))
     monkeypatch.setattr(mdl, "by_id", lambda mid: m if mid == m["id"] else None)
     calls = []

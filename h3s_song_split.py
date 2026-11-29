@@ -128,6 +128,10 @@ def local_model_dir():
     preferences = ("large-v3-turbo", "large-v3", "medium", "small", "base", "tiny")
     choices = [os.path.join(home, "faster-whisper-" + key) for key in preferences
                for home in roots] + list(roots)
+    for home in roots:
+        if os.path.isdir(home):
+            for directory, dirs, _ in os.walk(home):
+                choices.extend(os.path.join(directory, key) for key in dirs if key.lower() in {"faster-whisper-" + p for p in preferences})
     for path in choices:
         if all(os.path.isfile(os.path.join(path, name)) for name in ("model.bin", "config.json", "tokenizer.json")):
             return path
@@ -224,6 +228,7 @@ def lyrics_from_words(words):
 # Песня на 3 минуты на CPU считается десятками секунд: HTTP-ответ не должен столько висеть,
 # иначе браузер/сервер обрывают соединение и кнопка «выглядит мёртвой».
 _WORDS_JOBS: dict[str, dict] = {}
+_LAST_RUN: dict[str, object] = {}          # чем закончился последний прогон: устройство, тип, длительность
 
 
 def start_words_job(song, language="ru"):
@@ -232,7 +237,9 @@ def start_words_job(song, language="ru"):
     import uuid
 
     jid = uuid.uuid4().hex
-    _WORDS_JOBS[jid] = {"status": "running", "words": [], "lyrics": "", "error": "", "at": __import__("time").time()}
+    _WORDS_JOBS[jid] = {"status": "running", "words": [], "lyrics": "", "error": "", "progress": 0.0,
+                        "at": __import__("time").time(), "model": os.path.basename(local_model_dir() or ""),
+                        "device": os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu", "compute": ""}
     from . import h3s_gen
 
     def run():
@@ -240,13 +247,19 @@ def start_words_job(song, language="ru"):
         try:
             path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
                                        "type": song.get("type") or "input"})
-            words = clean_words(transcribe_words(path, language=str(language or "ru")),
+            def step(p):
+                job["progress"] = max(0.0, min(1.0, float(p)))
+            words = clean_words(transcribe_words(path, language=str(language or "ru"), on_progress=step),
                                 float(song.get("seconds") or 36000))
-            job.update({"status": "done", "words": words, "lyrics": lyrics_from_words(words)})
+            job.update({"status": "done", "progress": 1.0, "words": words,
+                        "lyrics": lyrics_from_words(words),
+                        "device": _LAST_RUN.get("device") or job.get("device") or "cpu",
+                        "compute": _LAST_RUN.get("compute") or ""})
         except Exception as e:                                   # причина остаётся видимой пользователю
             job.update({"status": "error", "error": str(e) or type(e).__name__})
     threading.Thread(target=run, name="h3s-words-" + jid, daemon=True).start()
-    return {"job_id": jid, "status": "running"}
+    return {"job_id": jid, "status": "running", "model": _WORDS_JOBS[jid].get("model") or "",
+            "device": os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu"}
 
 
 def words_job_state(job_id):
@@ -254,11 +267,17 @@ def words_job_state(job_id):
     if not job:
         return {"status": "unknown", "words": [], "lyrics": "", "error": "задание не найдено"}
     return {"status": job["status"], "words": job["words"], "lyrics": job["lyrics"],
-            "error": job["error"], "backend": "faster-whisper CPU"}
+            "error": job["error"], "progress": job.get("progress") or 0.0,
+            "model": job.get("model") or "", "device": job.get("device") or job.get("device_hint") or "",
+            "compute": job.get("compute") or "",
+            "backend": "faster-whisper " + (job.get("device") or "")}
 
 
-def transcribe_words(audio_path, language="ru"):
-    """Explicit CPU-only invocation. No GPU, model downloads, or network requests."""
+def transcribe_words(audio_path, language="ru", on_progress=None, device=None):
+    """Распознавание слов; `on_progress(0..1)` — доля обработанного аудио, чтобы UI не висел молча.
+
+    Ничего не скачивает и не ходит в сеть: только локальная модель CTranslate2.
+    """
     path = local_model_dir()
     if not path:
         raise FileNotFoundError(
@@ -266,10 +285,28 @@ def transcribe_words(audio_path, language="ru"):
             "Установите её в ComfyUI/models/whisper/faster-whisper-tiny/model.bin "
             "и нажмите «Анализировать слова». Ничего не скачивается автоматически.")
     from faster_whisper import WhisperModel
-    model = WhisperModel(path, device="cpu", compute_type="int8", local_files_only=True,
-                         cpu_threads=2, num_workers=1)
-    segments, _ = model.transcribe(audio_path, language=language or None,
-                                    word_timestamps=True, beam_size=3, vad_filter=False)
-    words = [{"start": float(w.start), "end": float(w.end), "word": w.word}
-             for seg in segments for w in (seg.words or []) if w.start is not None and w.end is not None]
+    dev = device or os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu"
+    compute = "float16" if dev == "cuda" else "int8"
+    if dev == "cuda":
+        try:
+            import ctranslate2
+            if not ctranslate2.get_cuda_device_count():
+                dev, compute = "cpu", "int8"
+        except Exception:                       # CUDA-сборки нет — молча остаёмся на CPU
+            dev, compute = "cpu", "int8"
+    model = WhisperModel(path, device=dev, compute_type=compute, local_files_only=True,
+                         cpu_threads=None if dev == "cuda" else 2, num_workers=1)
+    segments, info = model.transcribe(audio_path, language=language or None,
+                                      word_timestamps=True, beam_size=3, vad_filter=False)
+    total = float(getattr(info, "duration", 0) or 0)
+    words, done = [], 0.0
+    for seg in segments:
+        words.extend({"start": float(w.start), "end": float(w.end), "word": w.word}
+                     for w in (seg.words or []) if w.start is not None and w.end is not None)
+        done = float(getattr(seg, "end", 0) or 0)
+        if on_progress and total > 0:
+            on_progress(min(0.99, done / total))
+    if on_progress:
+        on_progress(1.0)
+    _LAST_RUN.update({"device": dev, "compute": compute, "audio_seconds": round(total, 1)})
     return words

@@ -169,8 +169,8 @@ export function installSettings(Editor, { C, h, ICON }) {
           final_mode: "refine", quality: "final", piflow_steps: 0,
           // the second pass keeps the user's own schedule choice (absolute σ or BasicScheduler)
           refine_schedule_mode: p.settings.refine_schedule_mode === "basic" ? "basic" : "sigma",
-          refine_identity_images: false, refine_seed: -1,
-          upscale_method: "learned", upscale_model: "",
+          // Preserve independent second-pass identity, seed and selected upscaler.
+          upscale_method: "learned",
         }); });
       } else {
         // Normal one-stage / LowHigh stays compatible with shared global settings.
@@ -657,7 +657,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const st = m.status, job = m.job;
       const busy = job && (job.state === "running" || job.state === "queued" || job.state === "cancelling");
       const pct = job && job.total ? Math.min(100, Math.round(100 * (job.downloaded || 0) / job.total)) : (st === "installed" ? 100 : 0);
-      const badge = st === "installed" ? T("установлено") : job?.state === "cancelling" ? T("остановка…") : busy ? T("загрузка…") : st === "partial" ? (job?.state === "paused" ? T("пауза") : T("недокачано")) : m.verified === false ? T("URL не проверен") : T("нет");
+      const badge = st === "external" ? T("\u043d\u0430\u0439\u0434\u0435\u043d\u043e\u0020\u0432\u043d\u0435\u0020\u043f\u0430\u043f\u043a\u0438") : st === "installed" ? T("установлено") : job?.state === "cancelling" ? T("остановка…") : busy ? T("загрузка…") : st === "partial" ? (job?.state === "paused" ? T("пауза") : T("недокачано")) : m.verified === false ? T("URL не проверен") : T("нет");
       const found = m.found_name || (m.path ? String(m.path).split(/[\\/]/).pop() : "");
       const pathHint = m.status === "installed" && found
         ? (m.found_alt ? T("найдено: {0}", found) : (m.folder + "/" + found))
@@ -692,7 +692,7 @@ export function installSettings(Editor, { C, h, ICON }) {
               onclick: () => this.dlStart(m.id) }, st === "partial" ? T("Продолжить") : T("Скачать"));
       return h("div", { class: "h3l-mdl-row" + (st === "installed" ? " ok" : "") + (m.optional ? " opt" : ""), "data-id": m.id },
         h("div", { class: "h3l-mdl-ico", "aria-hidden": "true" }, st === "installed" ? "✓" : "⬇"),
-        h("div", { class: "h3l-mdl-body" }, meta, m.note ? h("small", {class: "h3l-note"}, m.note) : null, m.url ? h("a", {href: m.url, target: "_blank", rel: "noopener noreferrer"}, T("????????")) : null, bar, err),
+        h("div", { class: "h3l-mdl-body" }, meta, m.note ? h("small", {class:"h3l-note", style:"display:block"}, m.note) : null, m.path ? h("small", {style:"display:block;overflow-wrap:anywhere", title:m.path}, m.path) : null, m.url ? h("a", {href:m.url,target:"_blank",rel:"noopener noreferrer"}, T("\u0418\u0441\u0442\u043e\u0447\u043d\u0438\u043a")) : null, bar, err),
         h("div", { class: "h3l-mdl-act" }, h("span", { class: "h3l-mdl-badge" }, badge), revealB, removeB, btn, cancelB));
     },
     mdlDownloadsPanel() {
@@ -725,13 +725,17 @@ export function installSettings(Editor, { C, h, ICON }) {
       });
       // start polling if any job active
       if ((data.models || []).some((m) => m.job && (m.job.state === "running" || m.job.state === "queued"))) this.pollModelDownloads();
+      const depStatus = {"installed": T("\u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u043e"), "missing": T("\u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u043e"), "registered": T("\u0437\u0430\u0440\u0435\u0433\u0438\u0441\u0442\u0440\u0438\u0440\u043e\u0432\u0430\u043d\u043e"), "directory found": T("\u043f\u0430\u043f\u043a\u0430 \u043d\u0430\u0439\u0434\u0435\u043d\u0430"), "not detected": T("\u043d\u0435 \u043e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d\u043e"), "module found": T("\u043c\u043e\u0434\u0443\u043b\u044c \u043d\u0430\u0439\u0434\u0435\u043d")};
       const dependencies = h("div", {class: "h3l-mdl-group"},
-        h("div", {class: "h3l-mdl-gtitle"}, T("??????????? ???????????")),
-        h("div", {class: "h3l-note"}, T("??????????? ??? ?????????????? ?????????. ??????? ?????? ?? ??????????? ?????????????.")),
+        h("div", {class: "h3l-mdl-gtitle"}, T("\u041f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u043d\u044b\u0435 \u0437\u0430\u0432\u0438\u0441\u0438\u043c\u043e\u0441\u0442\u0438")),
+        h("div", {class: "h3l-note", style:"padding:12px"}, T("\u0414\u0438\u0430\u0433\u043d\u043e\u0441\u0442\u0438\u043a\u0430 \u0431\u0435\u0437 \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u043e\u0439 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438. \u041d\u0430\u043b\u0438\u0447\u0438\u0435 \u043f\u0430\u043a\u0435\u0442\u0430 \u043d\u0435 \u0433\u0430\u0440\u0430\u043d\u0442\u0438\u0440\u0443\u0435\u0442 \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u043e\u0441\u0442\u044c.")),
         ...(data.dependencies || []).map(d => h("div", {class: "h3l-mdl-row"},
-          h("div", {class: "h3l-mdl-body"}, h("b", null, d.name),
-            h("small", null, d.purpose, " ? ", d.version || d.status, " ? ", d.required ? T("???????????") : T("???????????"))),
-          d.url ? h("a", {href: d.url, target: "_blank", rel: "noopener noreferrer"}, T("????????")) : null)));
+          h("div", {class: "h3l-mdl-ico"}, d.version || d.status === "registered" ? "OK" : "?"),
+          h("div", {class: "h3l-mdl-body", style:"min-width:0;flex:1"},
+            h("div", {class:"h3l-mdl-meta"}, h("b", null, d.name),
+              h("small", null, d.purpose, " \u00b7 ", d.version || depStatus[d.status] || d.status,
+                " \u00b7 ", d.required ? T("\u043e\u0431\u044f\u0437\u0430\u0442\u0435\u043b\u044c\u043d\u043e") : T("\u043e\u043f\u0446\u0438\u043e\u043d\u0430\u043b\u044c\u043d\u043e")))),
+          h("div", {class:"h3l-mdl-act"}, d.url ? h("a", {href:d.url,target:"_blank",rel:"noopener noreferrer"}, T("\u0418\u0441\u0442\u043e\u0447\u043d\u0438\u043a")) : null))));
       return h("div", { class: "h3l-mdl" }, head, note, ...blocks, dependencies);
     },
 
@@ -833,7 +837,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const sel = (k, label, list, empty) => { const opts = empty ? ["", ...list] : list;
         const e = h("select", { class: "h3l-sel" }, (opts.includes(g[k]) ? opts : [g[k], ...opts]).map((x) => h("option", { value: x, selected: x === g[k] }, x === "" ? T("как основной · {0}", empty) : x)));
         e.onchange = () => set(k, e.value); return this.field(label, e); };
-      const pill = (on, label, title, fn) => h("div", { class: "h3l-pill" + (on ? " on" : ""), title, onclick: fn }, label);
+      const pill = (on, label, title, fn, mode) => h("div", { class: "h3l-pill" + (on ? " on" : ""), title, onclick: fn, ...(mode ? {"data-gen-mode":mode} : {}) }, label);
       const [w, hh] = C.resolution(g), [dw, dh] = C.workResolution(g, "draft"), two = g.final_mode === "refine", luna = g.final_mode === "luna";
       const head = h("div", { class: "h3l-ph" }, h("h3", null, T("Настройки")));
       const scope = h("div", { class: "h3l-setscope" },
@@ -862,8 +866,8 @@ export function installSettings(Editor, { C, h, ICON }) {
         h("span", { class: "h3l-note warn" },
           T("Выбран режим «{0}». Нажмите «Применить», чтобы изменить метод генерации.",
             pendingGenMode === "full" ? T("1 этап") : pendingGenMode === "two" ? T("2 этапа") : pendingGenMode === "pi2" ? T("pi-H3 · 2 шага") : pendingGenMode === "pi4" ? T("pi-H3 · 4 шага") : "Low Res → High Res")),
-        h("button", { type: "button", class: "h3l-btn sm", onclick: () => this.cancelGenerationMode() }, T("Отмена")),
-        h("button", { type: "button", class: "h3l-btn primary sm", onclick: () => this.applyGenerationMode() }, T("Применить"))) : null;
+        h("button", { type: "button", class: "h3l-btn sm", onclick: () => this.cancelGenerationMode(), "data-gen-action":"cancel" }, T("Отмена")),
+        h("button", { type: "button", class: "h3l-btn primary sm", onclick: () => this.applyGenerationMode(), "data-gen-action":"apply" }, T("Применить"))) : null;
       const lowhighSplit = h("select", { class: "h3l-sel" },
         h("option", { value: 0, selected: lowhighRequested === 0 }, T("Авто · {0} Low + {1} High", lowhighAuto, lowhighTotal - lowhighAuto)),
         ...Array.from({ length: lowhighTotal - 1 }, (_, i) => {
@@ -873,9 +877,9 @@ export function installSettings(Editor, { C, h, ICON }) {
       lowhighSplit.onchange = () => set("lowhigh_low_steps", Number(lowhighSplit.value));
       const stages = det(T("Генерация"),
         h("div", { class: "h3l-pills" },
-          pill(displayedGenMode === "full", T("1 этап"), T("«Сгенерировать» сразу делает {0}×{1}", w, hh), () => this.chooseGenerationMode("full")),
-          pill(displayedGenMode === "two", T("2 этапа"), T("Черновик {0}×{1} → латентный апскейл и доработка до {2}×{3}; второй проход настраивается ниже", dw, dh, w, hh), () => this.chooseGenerationMode("two")),
-          pill(displayedGenMode === "luna", "Low Res → High Res", T("Один запуск с настраиваемым разделением шагов и обученным латентным апскейлером"), () => this.chooseGenerationMode("luna")),
+          pill(displayedGenMode === "full", T("1 этап"), T("«Сгенерировать» сразу делает {0}×{1}", w, hh), () => this.chooseGenerationMode("full"), "full"),
+          pill(displayedGenMode === "two", T("2 этапа"), T("Черновик {0}×{1} → латентный апскейл и доработка до {2}×{3}; второй проход настраивается ниже", dw, dh, w, hh), () => this.chooseGenerationMode("two"), "two"),
+          pill(displayedGenMode === "luna", "Low Res → High Res", T("Один запуск с настраиваемым разделением шагов и обученным латентным апскейлером"), () => this.chooseGenerationMode("luna"), "luna"),
           pill(uiPi, T("π pi-H3 · DWD"), T("Эксперимент · только pruned-модель · адаптер DWD, шаги и файл ниже"), () => { if (!uiPi) this.chooseGenerationMode("pi2"); })),
         confirmGenMode(),
         h("div", { class: "h3l-note" }, uiPi ? T("pi-H3: одноэтапная генерация, {0} шага(ов), Euler, CFG 1 и расписание pi-Flow задаются автоматически.", displayedGenMode === "pi2" ? 2 : 4)
@@ -945,7 +949,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const sig = h("select", { class: "h3l-sel", title: T("σ старта доработки: 0.25–0.45 сохраняет черновик и добавляет детали") },
         [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7].map((v) => h("option", { value: v, selected: Math.abs(Number(g.refine_sigma) - v) < 1e-6 }, `σ ${v.toFixed(2)}` + (v === 0.4 ? T(" · рекоменд.") : v > 0.45 ? T(" · сильно") : ""))));
       sig.onchange = () => set("refine_sigma", Number(sig.value));
-      const modeSel = h("select", { class: "h3l-sel" },
+      const modeSel = h("select", { class: "h3l-sel", "data-hires-field":"schedule" },
         h("option", { value: "sigma", selected: g.refine_schedule_mode !== "basic" }, T("Абсолютная σ · предыдущий HiRes")),
         h("option", { value: "basic", selected: g.refine_schedule_mode === "basic" }, T("BasicScheduler · как в исходном графе")));
       modeSel.onchange = () => set("refine_schedule_mode", modeSel.value);
@@ -954,7 +958,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const currentUpscale = g.upscale_model || "";
       const upscaleOptions = currentUpscale && !upscaleNames.includes(currentUpscale)
         ? [currentUpscale, ...upscaleNames] : upscaleNames;
-      const upscaleSel = h("select", { class: "h3l-sel", title: T("Обученная H3-модель для увеличения латента перед вторым проходом. 2D экономичнее, 3D лучше учитывает движение; доступность зависит от установленных нод.") },
+      const upscaleSel = h("select", { class: "h3l-sel", "data-hires-field":"upscaler", title: T("Обученная H3-модель для увеличения латента перед вторым проходом. 2D экономичнее, 3D лучше учитывает движение; доступность зависит от установленных нод.") },
         h("option", { value: "", selected: !currentUpscale }, T("Авто · первая совместимая модель")),
         ...upscaleOptions.map((n) => h("option", { value: n, selected: n === currentUpscale },
           (n.includes("2d_conv") ? "2D · " : n.includes("3d_conv") ? "3D · " : "") + n)));
@@ -1001,7 +1005,7 @@ export function installSettings(Editor, { C, h, ICON }) {
         h("div", { class: "h3l-row wrap" },
           h("button", { type: "button", class: "h3l-btn primary sm",
             title: T("Применить проверенный профиль №1: 8+3 шага, Euler/beta57 на обоих проходах, BasicScheduler denoise 0,30. Меняет только настройки текущего проекта; генерацию не запускает."),
-            onclick: () => this.applyHiResWinner(1) }, T("★ Рекомендуемые параметры"))),
+            onclick: () => this.applyHiResWinner(1), "data-hires-preset":"1" }, T("★ Рекомендуемые параметры"))),
         h("details", { class: "h3l-gen-manage" },
           h("summary", null, T("🧪 Тестовый режим · Eros 2 прохода (турбо)")),
           h("div", { class: "h3l-note" }, T("Рецепт из графа ErosMax: черновик 8 шагов LCM/simple на низком разрешении → обученный латентный апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде. Звук берётся из первого прохода, разрежение начинается с 20 % расписания. Резкость второго прохода зависит от разрежения: для сравнения с плотным вниманием выключите VSA в «Ускорении».")),
@@ -1017,7 +1021,7 @@ export function installSettings(Editor, { C, h, ICON }) {
           h("summary", null, T("Альтернативный профиль")),
           h("button", { type: "button", class: "h3l-btn sm",
             title: T("8 шагов Euler/beta57 → 3 шага ER-SDE/simple; BasicScheduler denoise 0,30; масштаб основы 55%."),
-            onclick: () => this.applyHiResWinner(2) }, T("Результат №2 · Другая комбинация"))),
+            onclick: () => this.applyHiResWinner(2), "data-hires-preset":"2" }, T("Результат №2 · Другая комбинация"))),
         h("div", { class: "h3l-row wrap" },
           h("button", { type: "button", class: "h3l-btn sm", disabled: g.refine_schedule_mode === "basic" || undefined,
             onclick: () => set("refine_schedule_mode", "basic") }, g.refine_schedule_mode === "basic" ? T("✓ BasicScheduler") : T("BasicScheduler + свой сэмплер")),
