@@ -1251,3 +1251,14 @@ def test_eros_two_pass_test_mode_keeps_its_numbers():
                    'sparse_start: 0.2', 'sparse_method: sla ? "sla" : "vsa"', 'sparse_keep: sla ? 13 : 10'):
         assert needle in block, needle
     assert "applyErosProfile(true)" in js and "applyErosProfile(false)" in js
+
+
+def test_series_save_route_does_not_look_up_a_missing_project():
+    """«Сохранить» из «Серии» не должно падать на несуществующем id: project_get там бросает
+    FileNotFoundError → 404 «проект не найден». Цель сохранения ищется через save_target."""
+    src = open(os.path.join(ROOT, "routes.py"), encoding="utf-8").read()
+    i = src.find('"/h3lab/series/project"')
+    assert i > 0
+    block = src[i:src.find("@routes.post", i + 10)]
+    assert "project_get(" not in block, "project_get бросает FileNotFoundError на первом сохранении"
+    assert "save_target(" in block

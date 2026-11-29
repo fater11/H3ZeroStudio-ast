@@ -44,17 +44,23 @@ def _split_even(total_blocks, parts):
 
 
 def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beats=None,
-               min_blocks=BEAT_MIN_BLOCKS, ref_images=0, ref_video_frames=0, cards=(), fps=core.FPS):
+               min_blocks=BEAT_MIN_BLOCKS, ref_images=0, ref_video_frames=0, cards=(), fps=core.FPS,
+               cut_every=3):
     """План серии: отрезки, их кадры, связь между ними и оценка токенов.
 
     `seconds` — сколько всего нового материала (перекрытия в него не считаются), `beats` — желаемое число
     отрезков (None: столько, сколько нужно по бюджету). Сумма нового материала точно равна запрошенному времени.
+
+    `cut_every` — каждый N-й отрезок начинает новую сцену (`link: cut`, без перекрытия). Цепочка продолжений
+    копит материал предыдущих отрезков, и картинка постепенно пережаривается: насыщенность и контраст уезжают
+    вверх. Новая сцена сбрасывает это накопление. 0 — тянуть одну сцену на всю серию.
     """
     content = int(round(float(seconds) * fps))
     if content <= 0:
         raise ValueError("Серия: длительность ролика должна быть больше нуля")
     budget = int(budget if budget is not None else budget_mod.budget_tokens())
     overlap_blocks = max(0, min(core.MAX_OVERLAP_BLOCKS, int(overlap_blocks)))
+    cut_every = max(0, min(50, int(cut_every or 0)))
     total_blocks = max(1, int(round(content / 17.0)))
     limit = beat_limit_blocks(w, h, budget, overlap_blocks, ref_images, ref_video_frames, cards)
     if limit < max(1, int(min_blocks)):
@@ -69,21 +75,23 @@ def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beat
         blocks[-1] += take
     beats_out, cursor = [], 0
     for i, b in enumerate(blocks):
-        ov = core.overlap_frames(overlap_blocks) if (i and overlap_blocks) else 0
+        fresh = bool(i and cut_every and i % cut_every == 0)   # новая сцена: сбрасывает пережарку
+        ov = core.overlap_frames(overlap_blocks) if (i and not fresh and overlap_blocks) else 0
         frames = 17 * b + (ov if ov else 5)
         new_frames = 17 * b
         beats_out.append({"index": i, "blocks": b, "frames": frames, "overlap": ov,
-                          "overlap_blocks": overlap_blocks if i else 0,
+                          "overlap_blocks": overlap_blocks if (i and not fresh) else 0,
+                          "new_scene": fresh,
                           "new_frames": new_frames, "start_frame": cursor,
                           "seconds": round(new_frames / fps, 3),
-                          "link": "extend" if i else "cut",
+                          "link": "extend" if (i and not fresh) else "cut",
                           "role": ROLES[min(len(ROLES) - 1, int(round(i * (len(ROLES) - 1) / max(1, len(blocks) - 1))))]
                           if len(blocks) > 1 else "начало+финал",
                           "tokens": _tokens_for(frames, w, h, ref_images, ref_video_frames, cards)})
         cursor += new_frames
     return {"idea": str(idea or "").strip(), "seconds": round(cursor / fps, 3), "requested_seconds": float(seconds),
             "frames": cursor, "width": int(w), "height": int(h), "budget": budget,
-            "limit_blocks": limit, "overlap_blocks": overlap_blocks, "beats": beats_out,
+            "limit_blocks": limit, "overlap_blocks": overlap_blocks, "cut_every": cut_every, "beats": beats_out,
             "over_budget": [b["index"] for b in beats_out if b["tokens"] > budget]}
 
 
@@ -290,13 +298,24 @@ def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only
         lines.append(f"Язык речи в кадре: {language}")
     lines.append("Отрезки:")
     for b in beats:
-        link = "продолжение предыдущего (перекрытие {0} кадр.)".format(b["overlap"]) if b["overlap"] else "начало ролика, жёсткий старт"
+        if b.get("new_scene"):
+            link = "НОВАЯ СЦЕНА: смена плана, продолжения нет (перекрытие 0)"
+        else:
+            link = ("продолжение предыдущего (перекрытие {0} кадр.)".format(b["overlap"]) if b["overlap"]
+                    else "начало ролика, жёсткий старт")
         lines.append(f"  {b['index'] + 1}. {b['seconds']:.1f} с ({b['new_frames']} новых кадров, {b['frames']} всего), "
                      f"роль: {b['role']}, связь: {link}")
         if song:
             lines.append(f"    кадр: {b.get('shot', 'medium')} — {SHOT_TEXT.get(b.get('shot'), SHOT_TEXT['medium'])}")
             for ln in b.get("lyrics") or []:
                 lines.append(f"    поёт на {ln['t']:.2f} с: {ln['text']}")
+    fresh = [b["index"] + 1 for b in beats if b.get("new_scene")]
+    if fresh and only is None:
+        lines.append("Новые сцены начинаются с отрезков: {0}. На них не действуют правила продолжения — "
+                     "камера и место могут быть другими, перекрытия нет.".format(", ".join(map(str, fresh))))
+    elif fresh and only is not None and beats[only].get("new_scene"):
+        lines.append("Этот отрезок начинает новую сцену: место и ракурс могут отличаться от предыдущего отрезка, "
+                     "блока продолжения в начале нет, но стиль, персонажи и свет те же.")
     if extra:
         lines.append(f"Дополнительно: {extra}")
     # no str.format here: the contract itself shows a JSON object, so its braces are not placeholders
@@ -306,7 +325,9 @@ def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only
                      else " / ".join(f"{b['seconds']:.1f}" for b in beats))
             .replace("{new_frames}", str(beats[only]["new_frames"]) if only is not None
                      else " / ".join(str(b["new_frames"]) for b in beats))
-            .replace("{link_hint}", "продолжение" if len(beats) > 1 else "начало"))
+            .replace("{link_hint}", ("НОВАЯ СЦЕНА - смена плана, не продолжение"
+                                     if only is not None and beats[only].get("new_scene")
+                                     else "продолжение") if len(beats) > 1 else "начало"))
     if song:
         mine = beats[only]["lyrics"] if only is not None else [ln for b in beats for ln in (b.get("lyrics") or [])]
         sung = "\n".join(f"  {ln['t']:.2f} s - {ln['text']}" for ln in mine) or "  (no words in this segment: the " \
@@ -749,7 +770,6 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     # из промтов разрешались в каждом отрезке, а не только в первом.
     ref_ids = [str(r) for r in (refs or []) if str(r).strip()]
     # Персонажи-карточки: на отрезки идут ссылки (id/вес/вкл), а в проект — снимки из библиотеки.
-    # Снимок и есть то, чем пользуется генерация, поэтому файлы копировать не нужно.
     card_refs = core.normalize_card_refs([{"id": c} if isinstance(c, str) else c for c in (cards or [])])
     snaps = core.normalize_card_snaps(card_snaps or {})
     card_refs = [c for c in card_refs if not snaps or c["id"] in snaps]
@@ -757,7 +777,7 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     for b in plan["beats"]:
         segments.append({"id": f"s{b['index'] + 1}", "name": f"{b['index'] + 1}. {b['role']}",
                          "frames": int(b["frames"]), "prompt": prompts.get(b["index"], ""),
-                         "link": "cut" if b["index"] == 0 else "extend",
+                         "link": str(b.get("link") or ("cut" if b["index"] == 0 else "extend")),
                          "overlap_blocks": int(b["overlap_blocks"]), "refs": list(ref_ids),
                          "cards": [dict(c) for c in card_refs]})
     wide = plan["width"] >= plan["height"]
@@ -799,6 +819,19 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     project["settings"]["continuity_ref"] = bool(plan["overlap_blocks"])
     project["settings"]["fps"] = core.FPS
     return project
+
+
+def save_target(name, lib):
+    """Куда ложится серия: (id, существующий проект или None).
+
+    Пересохранение одной и той же серии дописывает её проект, но только если это проект серии.
+    Ручной проект с тем же именем не затирается — серия получает свободный id рядом.
+    """
+    pid = lib.clean_id(name) or "series"
+    rec = lib.project_find(pid)
+    if rec and not (rec.get("meta") or {}).get("series"):
+        return lib.free_id(pid), None
+    return pid, (rec or {}).get("project")
 
 
 def total_new_frames(project):

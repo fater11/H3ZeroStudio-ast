@@ -357,8 +357,26 @@ def project_list():
     return out
 
 
+def project_find(pid):
+    """Сохранённый проект или None: «нет такого» — обычное состояние, а не ошибка."""
+    pid = clean_id(pid)
+    if not pid:
+        return None
+    return _read_json(os.path.join(projects_dir(), pid + ".json"), None)
+
+
+def free_id(base):
+    """Свободный id рядом с base: name, name-2, name-3 … — чтобы не затирать чужой проект."""
+    base = clean_id(base) or "series"
+    pid, n = base, 1
+    while project_find(pid) is not None:
+        n += 1
+        pid = f"{base}-{n}"[:64]
+    return pid
+
+
 def project_get(pid):
-    j = _read_json(os.path.join(projects_dir(), clean_id(pid) + ".json"), None)
+    j = project_find(pid)
     if not j:
         raise FileNotFoundError("проект не найден")
     return j["project"]

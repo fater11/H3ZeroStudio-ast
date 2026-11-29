@@ -544,3 +544,63 @@ def test_song_project_locks_the_track_and_the_writer_sings():
     assert "пою" in body and "кадр:" in body
     tmpl = S.fallback_prompts(plan, song={"lang": "ru"})["segments"][0]["prompt"]
     assert "recorded track carries the sound" in tmpl
+
+
+def test_first_save_from_series_does_not_need_an_existing_project(tmp_path, monkeypatch):
+    """«Сохранить» на первом заходе падало FileNotFoundError («проект не найден»): сохранение серии
+    шло через project_get, который для несохранённого проекта бросает исключение."""
+    from h3s import h3s_library as lib
+    monkeypatch.setattr(lib, "projects_dir", lambda: str(tmp_path))
+    plan = S.plan_beats("Реставрация заброшенного отеля", 20, w=1184, h=896, budget=120_000)
+    written = {"segments": [{"index": b["index"], "prompt": good_prompt()} for b in plan["beats"]]}
+
+    pid, existing = S.save_target("Реставрация заброшенного отеля", lib)
+    assert existing is None and pid, "первый заход: проекта ещё нет, но id уже есть"
+    p = S.build_project(plan, written, name="Реставрация заброшенного отеля", existing=existing)
+    p["id"] = pid
+    lib.project_save(p, {"name": p["name"], "series": True})
+    assert lib.project_get(pid)["id"] == pid
+
+    # повторное сохранение той же серии дописывает тот же проект и приносит прошлые промты
+    pid2, existing2 = S.save_target("Реставрация заброшенного отеля", lib)
+    assert pid2 == pid and existing2 and len(existing2["segments"]) == len(plan["beats"])
+    assert existing2["segments"][0]["prompt"] == written["segments"][0]["prompt"]
+
+
+def test_series_does_not_overwrite_a_hand_made_project(tmp_path, monkeypatch):
+    """Имя серии совпало с ручным проектом — серия получает свободный id, работа не затирается."""
+    from h3s import h3s_library as lib
+    monkeypatch.setattr(lib, "projects_dir", lambda: str(tmp_path))
+    lib.project_save({"id": "myfilm", "name": "myfilm", "settings": {}, "segments": []}, {"name": "myfilm"})
+    pid, existing = S.save_target("myfilm", lib)
+    assert existing is None and pid == "myfilm-2"
+    assert lib.project_get("myfilm")["segments"] == []
+    assert S.save_target("myfilm", lib)[0] == "myfilm-2"      # свободный id стабилен, пока не занят
+
+
+def test_every_nth_segment_starts_a_new_scene():
+    """Пережарку снимает не модель, а новая сцена: каждый N-й отрезок режет цепочку продолжений."""
+    plan = S.plan_beats("идея", 60, w=960, h=544, budget=200_000, beats=7, overlap_blocks=2, cut_every=3)
+    assert [b["link"] for b in plan["beats"]] == ["cut", "extend", "extend", "cut", "extend", "extend", "cut"]
+    cut = [b for b in plan["beats"] if b["new_scene"]]
+    assert [b["index"] for b in cut] == [3, 6]
+    assert all(b["overlap"] == 0 and b["overlap_blocks"] == 0 for b in cut)
+    assert all(b["frames"] == b["new_frames"] + 5 for b in cut)        # как первый отрезок: 17k+5
+    assert sum(b["new_frames"] for b in plan["beats"]) == plan["frames"]
+
+
+def test_cut_cadence_can_be_switched_off():
+    plan = S.plan_beats("идея", 60, w=960, h=544, budget=200_000, beats=5, cut_every=0)
+    assert [b["link"] for b in plan["beats"]] == ["cut"] + ["extend"] * 4
+    assert not any(b["new_scene"] for b in plan["beats"])
+
+
+def test_new_scene_reaches_the_project_and_the_writer():
+    """Связь отрезка в проекте и подсказка писателю идут с одним и тем же признаком новой сцены."""
+    plan = S.plan_beats("идея", 60, w=960, h=544, budget=200_000, beats=4, cut_every=3)
+    project = S.build_project(plan, {}, settings={}, name="резаная серия")
+    assert [s["link"] for s in project["segments"]] == ["cut", "extend", "extend", "cut"]
+    assert [s["overlap_blocks"] for s in project["segments"]] == [0, 1, 1, 0]
+    msg = S.writer_messages("идея", plan, only=3)
+    text = " ".join(m["content"] for m in msg if isinstance(m.get("content"), str))
+    assert "НОВАЯ СЦЕНА" in text

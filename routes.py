@@ -478,6 +478,7 @@ def register():
             kw = dict(budget=int(b["budget"]) if b.get("budget") else None,
                       beats=int(b["beats"]) if b.get("beats") else None,
                       overlap_blocks=int(b.get("overlap_blocks")) if b.get("overlap_blocks") is not None else 1,
+                      cut_every=int(b.get("cut_every")) if b.get("cut_every") is not None else 3,
                       ref_images=int(b.get("ref_images") or 0) or len(b.get("refs") or []))
             if song.get("asset"):        # клип под песню: время берём у трека, а не из формы
                 return series.plan_song(b.get("idea") or "", float(song.get("seconds") or 0) or 30,
@@ -507,7 +508,9 @@ def register():
                                              budget=int(b["budget"]) if b.get("budget") else None,
                                              beats=int(b["beats"]) if b.get("beats") else None,
                                              overlap_blocks=int(b.get("overlap_blocks"))
-                                             if b.get("overlap_blocks") is not None else 1)
+                                             if b.get("overlap_blocks") is not None else 1,
+                                             cut_every=int(b.get("cut_every"))
+                                             if b.get("cut_every") is not None else 3)
             fetch = None
             if b.get("api_model") and b.get("use_llm", True):
                 def fetch(messages):
@@ -546,7 +549,10 @@ def register():
                 raise ValueError("Серия: нет плана отрезков")
             from . import h3s_library as lib
             name = b.get("name") or None
-            existing = lib.project_get(lib.clean_id(name)) if name else None
+            # первый заход на «Сохранить» — это не ошибка «проект не найден»: проекта ещё нет.
+            # Цель ищем только при сохранении: предпросмотр не должен подмешивать чужой проект.
+            pid, existing = (series.save_target(name or str(plan.get("idea") or ""), lib)
+                             if b.get("save") else (None, None))
             project = series.build_project(plan, b.get("written") or {}, settings=b.get("settings") or {},
                                            name=name, existing=existing,
                                            refs=list(b.get("refs") or []),
@@ -556,6 +562,9 @@ def register():
                                            song=dict(b.get("song") or {}) or None)
             saved = None
             if b.get("save"):
+                if pid:
+                    project["id"] = pid
+                    project["name"] = str(project.get("name") or name or pid)
                 saved = lib.project_save(project, {"name": project["name"], "series": True})
             return {"project": project, "saved": saved, "new_frames": series.total_new_frames(project)}
         return await _json_call(work)

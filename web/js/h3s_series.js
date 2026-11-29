@@ -57,7 +57,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       this.$.series = page;
       this.root.append(page);
       const [w, hh] = C.resolution(this.p.settings);
-      this.srState = { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, refIds: [],
+      this.srState = { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, cutEvery: 3, refIds: [],
                        cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "ru",
                        style: "", sound: "", extra: "", useLlm: true, plan: null, written: null, shot: 0,
                        report: "", project: null };
@@ -139,6 +139,8 @@ export function installSeries(Editor, { C, h, ICON }) {
         field(T("Высота"), num(st.height, (v) => { st.height = Number(v) || 768; })),
         field(T("Отрезков (0 — авто)"), num(st.beats, (v) => { st.beats = Number(v) || 0; })),
         field(T("Перекрытие, блоков"), num(st.overlap, (v) => { st.overlap = Number(v) || 0; })),
+        field(T("Новая сцена каждые N отрезков"), num(st.cutEvery, (v) => { st.cutEvery = Number(v) || 0; })),
+        h("div", { class: "rep" }, T("Цепочка продолжений копит материал и постепенно пережаривает картинку. Каждый N-й отрезок начинается с новой сцены: без перекрытия, со сменой плана — накопление сбрасывается. 0 — тянуть одну сцену.")),
         h("b", null, T("Референсы")),
         refChips,
         h("div", { class: "rep" }, st.refIds.length ? T("Выбрано: {0}", st.refIds.length) : T("Без референсов")),
@@ -162,11 +164,11 @@ export function installSeries(Editor, { C, h, ICON }) {
         rows.push(h("tr", { class: i === st.shot ? "on" : "", onclick: () => { st.shot = i; this.srRender(); } },
           h("td", null, String(i + 1)), h("td", null, b.role || ""),
           h("td", null, b.seconds.toFixed(1)), h("td", null, `${b.frames}`),
-          h("td", null, `${b.overlap_blocks || 0}`),
+          h("td", null, b.new_scene ? T("новая сцена") : `${b.overlap_blocks || 0}`),
           h("td", null, `${Math.round(b.tokens / 1000)}k`),
           h("td", null, b.shot ? shotLabel(b.shot) : ""),
           h("td", null, (b.lyrics || []).length ? String((b.lyrics || []).length) : ""),
-          h("td", { class: b.tokens > plan.budget ? "err" : "ok" }, b.link === "extend" ? T("продолжение") : T("стык"))));
+          h("td", { class: b.tokens > plan.budget ? "err" : "ok" }, b.link === "extend" ? T("продолжение") : b.new_scene ? T("новая сцена") : T("стык"))));
       });
       const seg = st.written ? st.written.segments[st.shot] : null;
       const promptCol = h("div", { class: "h3l-sr-col wide" },
@@ -229,7 +231,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const st = this.srState;
       const song = this.srSong();
       return { idea: st.idea, seconds: song ? song.seconds : st.seconds, width: st.width, height: st.height,
-               beats: st.beats || undefined, overlap_blocks: st.overlap,
+               beats: st.beats || undefined, overlap_blocks: st.overlap, cut_every: st.cutEvery,
                refs: st.refIds, cards: st.cardIds,
                ref_images: (this.p.assets || []).filter((a) => st.refIds.includes(a.id) && isImg(a)).length
                            + st.cardIds.length,
