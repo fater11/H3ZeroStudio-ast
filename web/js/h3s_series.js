@@ -120,11 +120,23 @@ export function installSeries(Editor, { C, h, ICON }) {
 
     srClose() { this.$.series?.remove(); this.$.series = null; },
 
+    /** Панель «Серия»: строим новое содержимое целиком и подменяем его только при успехе.
+
+    Раньше страница очищалась в начале отрисовки, и любой сбой посреди сборки оставлял серый пустой
+    экран вместо панели — теперь при ошибке остаётся прежний вид и пользователь видит причину.
+    */
     srRender() {
       const page = this.$.series;
       if (!page) return;
+      try { this.srBuild(page); }
+      catch (e) {
+        console.error("[H3ZeroStudio] series render", e);
+        this.toast?.(T("Ошибка отрисовки «Серии»: {0}", (e && e.message) || String(e)), true);
+      }
+    },
+
+    srBuild(page) {
       const st = this.srState;
-      page.innerHTML = "";
       const head = h("div", { class: "h3l-sr-hd" }, h("b", null, T("Серия из одной идеи")), h("span", { class: "sp" }),
         h("button", { onclick: () => this.srClose() }, T("Закрыть")));
       const body = h("div", { class: "h3l-sr-body" });
@@ -342,7 +354,7 @@ export function installSeries(Editor, { C, h, ICON }) {
           : h("span", null, ""));
 
       body.append(ideaCol, promptCol);
-      page.append(head, body);
+      page.replaceChildren(head, body);        // старая панель живёт до последней строки новой
     },
 
     srCopy(text) {

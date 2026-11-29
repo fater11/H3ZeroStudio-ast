@@ -3237,6 +3237,7 @@ export default {
   "Whisper слушает вокал: {0} с. Это CPU и не быстро — панель обновляется сама.": "Whisper is listening to the vocals: {0} s. This runs on CPU and takes time — the panel updates itself.",
   "Whisper анализирует вокал (CPU int8); видеокарта не используется.": "Whisper is transcribing the vocals (CPU int8); the GPU is not used.",
   "Модель: {0}": "Model: {0}",
+  "Ошибка отрисовки «Серии»: {0}": "Could not draw the «Series» panel: {0}",
   "Whisper: {0}% · прошло {1} с{2}": "Whisper: {0}% · {1} s elapsed{2}",
   " · осталось ~{0} с": " · ~{0} s left",
   "GPU": "GPU",
