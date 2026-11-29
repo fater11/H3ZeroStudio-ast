@@ -128,7 +128,12 @@ function makeHost(node) {
       return j.data;
     },
     call: async (path, body) => {
-      const r = await api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      let r;
+      try {
+        r = await api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      } catch (_) {                              // сервер перезапускается или упал: понятный текст вместо «Failed to fetch»
+        throw new Error(T("ComfyUI не отвечает — дождитесь запуска сервера и повторите"));
+      }
       const j = await r.json().catch(() => ({ ok: false, error: r.status + " " + r.statusText }));
       if (!j.ok) throw new Error(tServer(j.error) || r.status);
       return j.data;

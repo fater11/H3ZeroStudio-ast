@@ -3259,6 +3259,7 @@ export default {
   "Стык убран → отрезков {0}": "Seam removed → {0} segments",
   "Убрать этот стык — два отрезка станут одним": "Remove this seam — two segments become one",
   "План не даёт меньше {0} отрезков — увеличьте длительность": "The plan cannot go below {0} segments — increase the duration",
+  "ComfyUI не отвечает — дождитесь запуска сервера и повторите": "ComfyUI is not responding — wait for the server to start and retry",
   "Ошибка отрисовки «Серии»: {0}": "Could not draw the «Series» panel: {0}",
   "Whisper: {0}% · прошло {1} с{2}": "Whisper: {0}% · {1} s elapsed{2}",
   " · осталось ~{0} с": " · ~{0} s left",
