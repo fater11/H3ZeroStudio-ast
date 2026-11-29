@@ -4,6 +4,10 @@
 import { T } from "./h3s_i18n.js";
 
 const CSS_ID = "h3l-series-css";
+// Ассеты-картинки в проекте не имеют категории "image": они делятся на character / location / other
+// (h3s_core.ASSET_CATEGORIES). Всё, что не звук и не видео, — картинка.
+const isImg = (a) => Boolean(a) && a.category !== "audio" && a.category !== "video";
+
 // типы планов кадра в клипе под песню (зеркало h3s_series.SHOTS)
 const shotLabel = (shot) => shot === "close" ? T("крупный план") : shot === "medium" ? T("средний план")
   : shot === "wide" ? T("общий план") : shot === "detail" ? T("деталь") : "";
@@ -74,7 +78,7 @@ export function installSeries(Editor, { C, h, ICON }) {
 
       // Референсы серии: ассеты текущего проекта. Токены нумеруются в порядке выбора —
       // картинки отдельно от видео, как их ждёт H3 (<Picture N>, <Video N>).
-      const refAssets = (this.p.assets || []).filter((a) => ["image", "video"].includes(a.category));
+      const refAssets = (this.p.assets || []).filter((a) => a.category !== "audio");
       const picked = st.refIds.map((id) => refAssets.find((a) => a.id === id)).filter(Boolean);
       const tokens = new Map();
       let pics = 0, vids = 0;
@@ -206,10 +210,12 @@ export function installSeries(Editor, { C, h, ICON }) {
     // дальше карточки персонажей — их изображения продолжают нумерацию картинок.
     srNotes() {
       const st = this.srState, assets = (this.p.assets || []).filter((a) => st.refIds.includes(a.id));
-      const imgs = assets.filter((a) => a.category !== "video"), vidsA = assets.filter((a) => a.category === "video");
+      const imgs = assets.filter(isImg), vidsA = assets.filter((a) => a.category === "video");
+      const audsA = assets.filter((a) => a.category === "audio");
       let pics = imgs.length, vids = vidsA.length;
       const out = [...imgs.map((a, i) => `<Picture ${i + 1}> — ${a.name || a.file}`),
-                   ...vidsA.map((a, i) => `<Video ${i + 1}> — ${a.name || a.file}`)];
+                   ...vidsA.map((a, i) => `<Video ${i + 1}> — ${a.name || a.file}`),
+                   ...audsA.map((a, i) => `<Audio ${i + 1}> — ${a.name || a.file}`)];
       for (const id of st.cardIds) {
         const sn = st.cardSnaps[id] || {}, name = sn.name || id;
         const token = sn.vkind === "video" ? `<Video ${++vids}>` : `<Picture ${++pics}>`;
@@ -224,7 +230,9 @@ export function installSeries(Editor, { C, h, ICON }) {
       const song = this.srSong();
       return { idea: st.idea, seconds: song ? song.seconds : st.seconds, width: st.width, height: st.height,
                beats: st.beats || undefined, overlap_blocks: st.overlap,
-               refs: st.refIds, cards: st.cardIds, ref_images: st.refIds.length + st.cardIds.length,
+               refs: st.refIds, cards: st.cardIds,
+               ref_images: (this.p.assets || []).filter((a) => st.refIds.includes(a.id) && isImg(a)).length
+                           + st.cardIds.length,
                ...(song ? { song } : {}) };
     },
 

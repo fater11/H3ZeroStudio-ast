@@ -1226,3 +1226,14 @@ def test_saving_has_one_entry_point_with_streaming_inside():
     for name in ("h3s_menus.js", "h3s_editor.js", "h3s_final.js"):
         src = open(os.path.join(JS, name), encoding="utf-8").read()
         assert "exportPipe =" not in src.replace("const exportPipe = true;", ""), name
+
+
+def test_series_sees_images_of_the_project():
+    """Картинки проекта не имеют категории "image" (character/location/other) — серия обязана их видеть."""
+    from h3s import h3s_core as core
+    assert "image" not in core.ASSET_CATEGORIES
+    assert "character" in core.ASSET_CATEGORIES and "location" in core.ASSET_CATEGORIES
+    js = open(os.path.join(JS, "h3s_series.js"), encoding="utf-8").read()
+    assert 'a.category !== "audio" && a.category !== "video"' in js          # правило «всё, кроме звука и видео»
+    assert '["image", "video"].includes(a.category)' not in js               # старая ошибка: фильтр по несуществующей категории
+    assert "filter(isImg)" in js and "const isImg = (a) =>" in js
