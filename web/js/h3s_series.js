@@ -229,7 +229,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const pct = (t) => 100 * Math.max(0, Math.min(1, t / Math.max(0.001, plan.seconds))) + "%";
       // Паузы: настоящие зазоры между словами, а не любой тёмный участок волны
       const pauses = [];
-      if (wave && (st.words || []).length) {
+      if (wave && (st.words || []).length && plan.song) {
         const ws = st.words, minPause = Number(plan.song.min_pause) || 0.35;
         for (let k = 1; k < ws.length; k += 1) {
           const gap = ws[k].start - ws[k - 1].end;
@@ -240,8 +240,8 @@ export function installSeries(Editor, { C, h, ICON }) {
         h("b", null, T("Стыки песни · проверка и ручная коррекция")),
         h("div", { class: "rep" }, T("Границы привязаны к сетке 17 кадров (≈0,708 с); ")
           + T("жёлтые линии — стыки, синие полоски — распознанные слова.")),
-        ...((plan.song?.alignment_weak || []).length ? [h("div", { class: "rep err", title: (plan.song.alignment_weak || []).join(" / ") },
-          T("Строки с ненадёжным выравниванием ({0}): проверьте их стыки вручную.", plan.song.alignment_weak.length))] : []),
+        ...((plan.song?.alignment_weak || []).length ? [h("div", { class: "rep err", title: (plan.song?.alignment_weak || []).join(" / ") },
+          T("Строки с ненадёжным выравниванием ({0}): проверьте их стыки вручную.", plan.song?.alignment_weak?.length || 0))] : []),
         h("div", { class: "h3l-sr-wave", title: T("Распознанные слова и границы") },
           drawWave(h("canvas", null), wave, pauses),
           ...pauses.map(p => h("div", { class: "pause", title: T("Пауза {0} с", p.gap.toFixed(2)),
@@ -277,7 +277,7 @@ export function installSeries(Editor, { C, h, ICON }) {
             };
             return line;
           })),
-        ...(plan.song.warnings || []).map(w => h("div", { class: "rep err" }, w)),
+        ...((plan.song?.warnings || []).map(w => h("div", { class: "rep err" }, w))),
         ...seamBeats.map((b, i) => h("div", { class: "seam" },
           h("span", null, T("Стык ") + (i + 1) + " · "),
           h("input", { type: "number", step: "0.708333", min: "0.1", max: String(plan.seconds),
