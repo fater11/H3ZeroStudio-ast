@@ -34,12 +34,12 @@ def _algorithm_hash():
     return sha.hexdigest()[:24]
 
 
-def identity(take_key, first_key, previous_key, item, width, height, fps):
+def identity(take_key, first_key, previous_key, item, width, height, fps, source_stamp=None):
     """A correction depends on its raw take, clip-1 colour, and the previous corrected clip."""
     obj = {
         "v": VERSION, "algorithm": _algorithm_hash(),
         "take": str(take_key), "first": str(first_key),
-        "previous": str(previous_key or ""), "fps": int(fps),
+        "previous": str(previous_key or ""), "source_stamp": source_stamp, "fps": int(fps),
         "frames": int(item["frames"]), "link": str(item["link"]),
         "overlap": int(item["overlap"]), "width": int(width), "height": int(height),
     }

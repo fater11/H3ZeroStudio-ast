@@ -77,7 +77,7 @@ def prune_export_cache(project_dir, max_bytes=8*1024**3, reserve_bytes=4*1024**3
     """LRU of regenerable export files only. Never follow symlinks or touch originals."""
     root = os.path.realpath(os.path.join(project_dir, "cache"))
     entries = []
-    for folder, suffix in (("export_segments", ".mp4"), ("export_audio", ".pt")):
+    for folder, suffix in (("export_segments", ".mp4"), ("export_audio", ".pt"), ("studio_rgb8", ".zip")):
         directory = os.path.join(root, folder)
         if os.path.islink(directory) or not os.path.isdir(directory):
             continue
@@ -120,6 +120,16 @@ def _file_stamp(path):
         return (st.st_size, st.st_mtime_ns)
     except OSError:
         return None
+
+
+def valid_final(path, plan):
+    try:
+        m = media.video_info(path, plan["fps"])
+        return (m["frames"] == plan["frames"] and m["width"] == plan["width"]
+                and m["height"] == plan["height"] and m["has_audio"]
+                and abs(m["src_fps"] - plan["fps"]) <= .01)
+    except Exception:
+        return False
 
 
 def _frozen_path(ref):
@@ -196,7 +206,7 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
         audio_stamps.append(_file_stamp(store.readable_wave_path(project_dir, key)))
         colour_key = None
         if studio_mode:
-            colour_key = studio_cache.identity(key, keys[0], prev_studio, it, width, height, fps)
+            colour_key = studio_cache.identity(key, keys[0], prev_studio, it, width, height, fps, source_stamp=_file_stamp(filename))
             if not os.path.isfile(studio_cache.path_for(project_dir, colour_key)):
                 no_colour.append(i)
             prev_studio = colour_key
@@ -215,7 +225,7 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
                       s["frozen_preview"], os.stat(s["path"]).st_size,
                       os.stat(s["path"]).st_mtime_ns) for s in sources],
          "audio_stamps": audio_stamps,
-         "version": "ffmpeg-pipe-v6"}, sort_keys=True).encode()).hexdigest()[:16]
+         "version": "ffmpeg-pipe-v7"}, sort_keys=True).encode()).hexdigest()[:16]
     return {"sources": sources, "waves": waves, "rate": rate, "frames": total, "fps": fps,
             "width": width, "height": height, "studio": bool(studio_mode), "tag": tag,
             "project_dir": project_dir, "no_colour": no_colour,

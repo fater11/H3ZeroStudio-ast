@@ -3208,6 +3208,8 @@ export default {
   "Готово": "Done",
   "Готово:": "Saved:",
   "Апскейл RelayVSR x2": "RelayVSR x2 upscale",
+  "Тест: KandinskySR x2": "Test: KandinskySR x2",
+  "KandinskySR запущен: {0}": "KandinskySR queued: {0}",
   "Апскейл RelayVSR запущен: {0}": "RelayVSR upscale queued: {0}",
   "Апскейл готов: {0}": "Upscale finished: {0}",
   "Ошибка апскейла: ": "Upscale failed: ",

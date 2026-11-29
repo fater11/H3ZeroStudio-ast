@@ -40,6 +40,7 @@ def save(record):
     RECORD.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
 def main():
+    global RECORD
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--job", action="append", required=True, metavar="ID:STEPS:SEGMENTS",
                     help="какое задание переставить, с его шагами и ожидаемым числом отрезков")
@@ -47,7 +48,6 @@ def main():
     ap.add_argument("--record", default=str(RECORD), help="файл записи о поставленных заданиях")
     args = ap.parse_args()
     jobs, MODEL = parse_jobs(args.job, str(args.model))
-    global RECORD
     RECORD = Path(args.record)
     record = json.loads(RECORD.read_text("utf-8")) if RECORD.exists() else {}
     active = pending_ids()

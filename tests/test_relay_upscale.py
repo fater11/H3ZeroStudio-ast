@@ -45,12 +45,14 @@ def test_unknown_resolution_and_encoder_fall_back(monkeypatch):
 
 def test_available_explains_what_is_missing(monkeypatch):
     _stub(monkeypatch, [], [])
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: True)
     ok = relay.available()
     assert ok["ok"] is False and "RelayVSR x2" in ok["reason"]
 
 
 def test_queue_refuses_to_start_without_the_model(monkeypatch, tmp_path):
     _stub(monkeypatch, [], [])
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: True)
     src = tmp_path / "in.mp4"
     src.write_bytes(b"x")
     with pytest.raises(RuntimeError) as err:
@@ -105,3 +107,85 @@ def test_relay_upscale_end_to_end(tmp_path):
     assert st["status"] == "done", st
     files = [f for f in st["files"] if f.get("type") == "output"]
     assert files and files[-1]["metadata"]["width"] > 320
+
+
+def test_downloader_manifest_offers_relay_x2(monkeypatch):
+    """Модель и VAE RelayVSR x2 есть в загрузчике с проверенными размерами."""
+    from h3s import h3s_models_dl as dl
+
+    rows = {m["id"]: m for m in dl.MANIFEST}
+    model, vae = rows["relay_x2"], rows["relay_vae_x2"]
+    assert model["folder"] == "diffusion_models" and vae["folder"] == "vae"
+    assert model["filename"] == "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+    assert vae["filename"] == VAE
+    assert model["size_bytes"] == 5163295248 and vae["size_bytes"] == 127759464
+    for row in (model, vae):
+        assert row["verified"] is True and row["optional"] is False
+        assert row["url"].startswith("https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/")
+
+
+def test_names_resolve_both_from_the_root_and_from_a_subfolder(monkeypatch):
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: True)
+    bare = "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+    _stub(monkeypatch, [bare], [VAE])                     # загрузчик кладёт в корень
+    assert relay.available()["ok"] is True
+    _stub(monkeypatch, ["RelayVSR\\" + bare], [VAE])     # ручная раскладка в подпапку
+    assert relay.available()["ok"] is True
+    assert relay.graph("clip.mp4")["2"]["inputs"]["unet_name"].endswith(bare)
+
+
+# ---------------------------------------------------------------- KandinskySR (тестовый движок)
+
+def _stub_all(monkeypatch, dit=True, kvae=True, x2=True, x4=True):
+    have = {"diffusion_models": [], "vae": [], "latent_upscale_models": []}
+    if dit:
+        have["diffusion_models"].append(relay.K_DIT)
+    if kvae:
+        have["vae"].append(relay.K_KVAE)
+    if x2:
+        have["latent_upscale_models"].append(relay.K_X2)
+    if x4:
+        have["latent_upscale_models"].append(relay.K_X4)
+    monkeypatch.setattr(relay, "_folder", lambda kind: list(have.get(kind, [])))
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: True)
+
+
+def test_kandinsky_graph_uses_its_own_nodes(monkeypatch):
+    _stub_all(monkeypatch)
+    g = relay.graph("clip.mp4", engine="kandinsky", scale="2x", window_frames=100, stitch="latent")
+    assert g["3"]["inputs"]["window_frames"] == 97
+    assert g["2"]["class_type"] == relay.K_LOADER
+    assert g["3"]["class_type"] == relay.K_NODE and g["3"]["inputs"]["models"] == ["2", 0]
+    assert g["3"]["inputs"]["scale"] == "2x" and g["3"]["inputs"]["stitch"] == "latent"
+    assert g["3"]["inputs"]["window_frames"] % 8 == 1 and 17 <= g["3"]["inputs"]["window_frames"] <= 505
+    assert g["4"]["class_type"] == "SaveVideo" and g["4"]["inputs"]["video"] == ["3", 0]
+    assert g["1"]["class_type"] == "LoadVideo"
+
+
+def test_kandinsky_rejects_an_unknown_scale(monkeypatch):
+    _stub_all(monkeypatch)
+    with pytest.raises(ValueError):
+        relay.graph("clip.mp4", engine="kandinsky", scale="x8")
+
+
+def test_relay_params_do_not_leak_into_kandinsky(monkeypatch):
+    _stub_all(monkeypatch)
+    g = relay.graph("clip.mp4", engine="kandinsky", chunk_frames=45, output_resolution="4k", scale="2x")
+    assert "chunk_frames" not in g["3"]["inputs"] and "output_resolution" not in g["3"]["inputs"]
+
+
+def test_kandinsky_available_lists_what_is_missing(monkeypatch):
+    _stub_all(monkeypatch, x4=False)
+    got = relay.available("kandinsky")
+    assert got["ok"] is False and "upscaler x4" in got["reason"]
+    _stub_all(monkeypatch)
+    assert relay.available("kandinsky")["ok"] is True
+
+
+def test_queue_names_the_engine_it_uses(monkeypatch, tmp_path):
+    _stub_all(monkeypatch, dit=False)
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"x")
+    with pytest.raises(RuntimeError) as err:
+        relay.queue(str(src), engine="kandinsky")
+    assert "KandinskySR" in str(err.value)

@@ -3292,10 +3292,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # decoding the whole film into one float32 timeline), but it returns a one-frame IMAGE and
     # skips the classic per-segment media pass — so it stays opt-in here and the editor asks for
     # it explicitly (Save Video and the automatic assembly both set export_pipe).
-    if operation == "assemble":
+    if operation == "assemble" and (not return_latent or (export_stream is not False and (stream_output or (proj.get("run") or {}).get("export_pipe")))):
         reason = ""
         if first or len(items) != len(all_items) or any(ukeys) or reg_plans:
             reason = "частичная сборка, апскейл или сложный монтаж"
+        elif not studio_mode and export_colour is not False and core.level_lock_frames(proj):
+            reason = "Level Lock requires compatible assembly"
         elif audio_vae is None:
             reason = "не подключён audio_vae для звука отрезков"
         else:
@@ -3318,7 +3320,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     store.protect_frozen_media(d, key)
                 log(f"Streaming export: restored media for segment {i+1} from AV checkpoint")
             repair = restore_export_media if not return_latent else None
-            plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode, repair=repair)
+            try:
+                plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode, repair=repair)
+            except Exception as exc:
+                comfy.model_management.throw_exception_if_processing_interrupted()
+                plan, reason = None, f"media repair failed: {exc}"
             if plan and plan.get("no_colour"):
                 log("Streaming Studio: preparing missing colour caches during encoding")
             if plan and plan.get("frozen_preview"):
@@ -3347,7 +3353,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                         notify("phase", seg=max(0, len(items) - 1), phase="export_encode",
                                fd=done, fn=total, eta=round(spent * (total - done) / max(1, done), 1))
                     def render_export(enc):
-                        if studio_mode or not core.level_lock_frames(proj):
+                        if studio_mode or export_colour is False or not core.level_lock_frames(proj):
                             try:
                                 smart = pipe_export.smart_render(plan, pipe_path, out_audio, enc, pipe_progress)
                                 if smart is not None:
@@ -3357,7 +3363,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 log(f"Smart export unavailable ({exc}); using RGB pipe")
                         return pipe_export.render(plan, pipe_path, out_audio, encoder=enc, progress=pipe_progress)
 
-                    if os.path.isfile(pipe_path):
+                    if pipe_export.valid_final(pipe_path, plan):
                         import numpy as np
                         frame = media.sample_video_frames(pipe_path, [0], plan["width"], plan["height"])
                         images = torch.from_numpy(np.array(frame, copy=True)).float().div_(255.0)
@@ -3375,7 +3381,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 json.dumps(seam_pipe, sort_keys=True)).encode()).hexdigest()[:16]
                             pipe_name = f"full_{pipe_key}.mp4"
                             pipe_path = os.path.join(d, pipe_name)
-                            if os.path.isfile(pipe_path):
+                            if pipe_export.valid_final(pipe_path, plan):
                                 import numpy as np
                                 frame = media.sample_video_frames(pipe_path, [0], plan["width"], plan["height"])
                                 images = torch.from_numpy(np.array(frame, copy=True)).float().div_(255.0)
@@ -3895,8 +3901,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         if (studio_mode and use_cache and first == 0 and not ukeys[i]
                 and not fr_for(i) and (i == 0 or studio_cache_prev is not None)):
             from . import h3s_studio_cache as studio_cache
+            from . import h3s_stream_export as pipe_export
             studio_cache_key = studio_cache.identity(
-                k, keys[0], studio_cache_prev, it, run_w, run_h, fps)
+                k, keys[0], studio_cache_prev, it, run_w, run_h, fps,
+                source_stamp=pipe_export._file_stamp(store.readable_master_path(d,k,run_w,run_h)))
             if hit:
                 studio_cached = studio_cache.load(d, studio_cache_key, it["frames"])
                 if i == 0 and studio_cached is not None and studio_cached[1] is None:

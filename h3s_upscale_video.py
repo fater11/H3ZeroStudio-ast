@@ -12,6 +12,16 @@ import time
 MODEL_NAME = "RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors"
 VAE_NAME = "relayvsr_flash_vae_x2_fp32.safetensors"
 NODE = "RelayVSRAutoChunked"
+
+# KandinskySR (пак ComfyUI-KandinskySR) — тестовый движок: свои ноды, x2/x2.25/x4, окна по кадрам
+K_DIT = "kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors"
+K_KVAE = "kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors"
+K_X2 = "kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors"
+K_X4 = "kandinsky-sr/kandinsky6_sr_latent_upscaler_x4_bf16.safetensors"
+K_LOADER = "KandinskyVideoSRLoader"
+K_NODE = "KandinskyVideoSRUpscale"
+K_SCALES = ("2x", "2.25x", "4x")
+ENGINES = ("relay", "kandinsky")
 CHUNK_STEP = 15                    # узел требует кадры чанка/перекрытия кратными 15
 CHUNK_RANGE = (15, 4095)
 OVERLAP_RANGE = (0, 240)
@@ -28,34 +38,57 @@ def _folder(name):
 
 
 def _resolve(names, wanted):
-    """ComfyUI отдаёт имена подпапок через «\\», а граф принимает ровно то, что в списке."""
+    """Имя модели в графе должно совпасть с тем, что отдаёт ComfyUI: папка может быть подпапкой.
+
+    Загрузчик кладёт файл в корень models/diffusion_models, а вручную люди — в подпапку RelayVSR:
+    поэтому сверяем и полный путь, и один базовый файл.
+    """
     want = str(wanted).replace("\\", "/")
-    for name in names or []:
-        if str(name).replace("\\", "/") == want:
-            return str(name)
-    return None
+    base = want.split("/")[-1].lower()
+    exact = [str(n) for n in (names or []) if str(n).replace("\\", "/") == want]
+    if exact:
+        return exact[0]
+    loose = [str(n) for n in (names or []) if os.path.basename(str(n).replace("\\", "/")).lower() == base]
+    return loose[0] if len(loose) == 1 else None
 
 
-def available():
+def k_available():
+    """KandinskySR тестом: ноды пака и все четыре файла модели (иначе ComfyUI отвергнет граф)."""
+    def _have(folder, wanted):
+        return bool(_resolve(_folder(folder), wanted))
+    parts = {"node": _nodes_present(K_NODE, K_LOADER),
+             "dit": _have("diffusion_models", K_DIT), "kvae": _have("vae", K_KVAE),
+             "x2": _have("latent_upscale_models", K_X2), "x4": _have("latent_upscale_models", K_X4)}
+    missing = [name for name, ok in (("узел KandinskySR (пак ComfyUI-KandinskySR)", parts["node"]),
+                                     ("DiT kandinsky6_vsr_2.0", parts["dit"]),
+                                     ("KVAE kandinsky_kvae_3d_2.0", parts["kvae"]),
+                                     ("latent upscaler x2", parts["x2"]),
+                                     ("latent upscaler x4", parts["x4"])) if not ok]
+    reason = ("нет: " + ", ".join(missing)) if missing else ""
+    return {"ok": not reason, "engine": "kandinsky", "reason": reason, **parts}
+
+
+def _nodes_present(*ids):
+    """Зарегистрированы ли ноды в ComfyUI: без них граф не пройдёт проверку очереди."""
+    try:
+        import nodes as _nodes
+        have = getattr(_nodes, "NODE_CLASS_MAPPINGS", {})
+        return all(i in have for i in ids)
+    except Exception:
+        return False
+
+
+def available(engine="relay"):
     """Что есть на диске и в узлах: без этого апскейл не ставится в очередь вообще."""
+    if engine == "kandinsky":
+        return k_available()
     models = _folder("diffusion_models")
     vaes = _folder("vae")
     model_name = _resolve(models, MODEL_NAME)
     vae_name = _resolve(vaes, VAE_NAME)
     have_model = bool(model_name)
     have_vae = bool(vae_name)
-    have_node = False
-    try:
-        from comfy_extras.nodes_wan import RelayVSRConditioning  # noqa: F401  (нужен самому узлу OreX)
-        have_node = True
-    except Exception:
-        pass
-    if not have_node:
-        try:                                   # узел OreX регистрируется своим паком
-            import nodes as _nodes
-            have_node = NODE in getattr(_nodes, "NODE_CLASS_MAPPINGS", {})
-        except Exception:
-            have_node = False
+    have_node = _nodes_present(NODE)
     reason = ""
     if not have_node:
         reason = "нет узла RelayVSR Auto Chunked (OreX) — обновите ComfyUI и пак OreX"
@@ -73,7 +106,54 @@ def _snap(value, low, high, step=CHUNK_STEP):
     return max(low, min(high, v))
 
 
-def graph(file, prefix="video/H3_relay", output_resolution="Default", input_resolution="Default",
+def _kandinsky_graph(file, prefix="video/kandinsky_sr", scale="2x", kernels="fast", window_frames=361,
+                     stitch="pixels", seed=42, overlap=0.2, encoder="auto"):
+    """Граф тестового апскейла KandinskySR: LoadVideo → Kandinsky-загрузчик → апскейл → SaveVideo.
+
+    Окно по умолчанию 361 кадр (15 с): длиннее ролик режется на перекрывающиеся окна, память не растёт.
+    """
+    names = k_available()
+    if not names["ok"]:
+        raise RuntimeError("Апскейл KandinskySR недоступен: " + names["reason"])
+    if scale not in K_SCALES:
+        raise ValueError("KandinskySR: масштаб из " + ", ".join(K_SCALES))
+    # узел принимает окна 17 + 8k (17..505)
+    window = int(window_frames)
+    window = 17 + 8 * int(round((window - 17) / 8.0))
+    window = max(17, min(505, window))
+    return {
+        "1": {"class_type": "LoadVideo", "inputs": {"file": str(file)}},
+        "2": {"class_type": K_LOADER, "inputs": {
+            "dit": _resolve(_folder("diffusion_models"), K_DIT),
+            "kvae": _resolve(_folder("vae"), K_KVAE),
+            "upscaler_x2": _resolve(_folder("latent_upscale_models"), K_X2),
+            "upscaler_x4": _resolve(_folder("latent_upscale_models"), K_X4),
+            "second_gpu": "none",
+        }},
+        "3": {"class_type": K_NODE, "inputs": {
+            "models": ["2", 0], "video": ["1", 0], "scale": scale, "seed": int(seed),
+            "overlap": max(0.0, min(0.9, float(overlap))),
+            "encoder": encoder if encoder != "magic" else "auto",
+            "kernels": "exact" if kernels == "exact" else "fast",
+            "window_frames": window, "stitch": "latent" if stitch == "latent" else "pixels",
+        }},
+        "4": {"class_type": "SaveVideo", "inputs": {
+            "video": ["3", 0], "filename_prefix": str(prefix or "video/kandinsky_sr"), "format": "mp4"}},
+    }
+
+
+def graph(file=None, prefix=None, engine="relay", **params):
+    """Один вход для обоих движков: лишние параметры другого движка молча отбрасываются."""
+    if engine == "kandinsky":
+        keep = ("scale", "kernels", "window_frames", "stitch", "seed", "overlap", "encoder")
+        return _kandinsky_graph(file, prefix=prefix or "video/kandinsky_sr",
+                                **{k: params[k] for k in keep if k in params})
+    keep = ("output_resolution", "input_resolution", "chunk_frames", "overlap_frames", "steps", "cfg",
+            "sampler", "scheduler", "detail", "encoder", "stream_decode", "continue_if_stopped", "seed")
+    return _relay_graph(file, prefix=prefix or "video/H3_relay", **{k: params[k] for k in keep if k in params})
+
+
+def _relay_graph(file, prefix="video/H3_relay", output_resolution="Default", input_resolution="Default",
           chunk_frames=180, overlap_frames=15, steps=1, cfg=1.0, sampler="euler", scheduler="simple",
           detail=1.0, encoder="x264_medium", stream_decode=True, continue_if_stopped=True, seed=777):
     """Граф ComfyUI: LoadVideo → RelayVSRAutoChunked (он же пишет MP4 со звуком исходника)."""
@@ -137,15 +217,18 @@ def stage(video):
     return name
 
 
-def queue(video, prefix=None, **params):
+def queue(video, prefix=None, engine="relay", **params):
     """Ставим апскейл в очередь ComfyUI и возвращаем id: ждать в HTTP-обработчике нельзя."""
     import urllib.request
-    ok = available()
+    ok = available(engine)
     if not ok["ok"]:
-        raise RuntimeError("Апскейл RelayVSR недоступен: " + ok["reason"])
+        name = "RelayVSR" if engine == "relay" else "KandinskySR"
+        raise RuntimeError(f"Апскейл {name} недоступен: " + ok["reason"])
     file = stage(video)
-    base = (prefix or ("video/" + os.path.splitext(os.path.basename(str(video)))[0] + "_relay")).replace("\\", "/")
-    body = json.dumps({"prompt": graph(file, prefix=base, **params), "client_id": "h3lab_relay"}).encode()
+    tail = "_relay2x" if engine == "relay" else "_kandinsky2x"
+    base = (prefix or ("video/" + os.path.splitext(os.path.basename(str(video)))[0] + tail)).replace("\\", "/")
+    body = json.dumps({"prompt": graph(file, prefix=base, engine=engine, **params),
+                       "client_id": "h3lab_" + engine}).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{_port()}/prompt", data=body,
                                  headers={"Content-Type": "application/json"})
     import urllib.error

@@ -151,7 +151,8 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           h("button", { onclick: () => this.tvOverlay() }, T("Наложить логотип и текст")),
           h("button", { onclick: () => this.tvLoop() }, T("Сделать цикл")),
           h("button", { onclick: () => this.tvPlaylist() }, T("Собрать плейлист")),
-          h("button", { onclick: () => this.tvRelay() }, T("Апскейл RelayVSR x2"))),
+          h("button", { onclick: () => this.tvRelay() }, T("Апскейл RelayVSR x2")),
+          h("button", { onclick: () => this.tvRelay("kandinsky") }, T("Тест: KandinskySR x2"))),
         h("div", { class: "rep" }, st.dupes || ""));
 
       body.append(brandCol, orderCol, scenesCol);
@@ -277,14 +278,17 @@ export function installTvStudio(Editor, { C, h, ICON }) {
     },
 
     // Финальный апскейл готовой программы через RelayVSR x2: программа → входы ComfyUI → очередь.
-    async tvRelay() {
+    async tvRelay(engine) {
       const st = this.tvState, o = st.order;
       if (!o) { st.dupes = T("Нет выбранного заказа"); this.tvRender(); return; }
+      const test = engine === "kandinsky";
       try {
         const prog = await this.tvProgram();
-        const q = await this.host.call("/h3lab/upscale/relay", {
-          path: prog.file, prefix: "video/" + o.id + "_relay2x", output_resolution: "2k" });
-        st.dupes = T("Апскейл RelayVSR запущен: {0}", q.prompt_id);
+        const q = await this.host.call("/h3lab/upscale/relay", test
+          ? { path: prog.file, engine: "kandinsky", prefix: "video/" + o.id + "_kandinsky2x", scale: "2x" }
+          : { path: prog.file, prefix: "video/" + o.id + "_relay2x", output_resolution: "2k" });
+        st.dupes = test ? T("KandinskySR запущен: {0}", q.prompt_id)
+                        : T("Апскейл RelayVSR запущен: {0}", q.prompt_id);
         const poll = async (n) => {
           if (n > 240) return;                       // ~20 минут: дальше просто перестаём опрашивать
           try {

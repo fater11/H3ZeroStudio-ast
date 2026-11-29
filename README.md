@@ -12,7 +12,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-6c47ff.svg)](https://github.com/comfyanonymous/ComfyUI)
 [![MiniMax H3](https://img.shields.io/badge/model-MiniMax%20H3-ff6a3d.svg)](#-модели)
 [![Plain JS](https://img.shields.io/badge/UI-plain%20JS%20·%20offline-f7df1e.svg)](#)
-15:[![Tests](https://img.shields.io/badge/tests-746%20functions-2ea44f.svg)](#-тесты)
+15:[![Tests](https://img.shields.io/badge/tests-753%20functions-2ea44f.svg)](#-тесты)
 
 [Возможности](#-возможности) · [Установка](#-установка) · [Модели](#-модели) · [Как пользоваться](#-как-пользоваться) · [Горячие клавиши](#-горячие-клавиши) · [FAQ](#-faq) · [English](#-english) · [Благодарности](#-благодарности-и-лицензии)
 
@@ -311,14 +311,25 @@ ComfyUI и уходит в очередь на узел **RelayVSR Auto Chunked 
 на чанки (кратные 15 кадрам), переживает остановку ComfyUI (`continue_if_stopped`) и **склеивает результат
 с исходным звуком** без перекодирования дорожки.
 
-- Модель: `models/diffusion_models/RelayVSR/relayvsr_x2_lightx2v_int8_convrot.safetensors`, VAE:
-  `models/vae/relayvsr_flash_vae_x2_fp32.safetensors` (обе уже в установке).
+- Модель: `models/diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors` (~4.81 ГБ) и Flash VAE
+  `models/vae/relayvsr_flash_vae_x2_fp32.safetensors` (~122 МБ) — обе в загрузчике моделей пакета, группа
+  **«Апскейл»**; подпапка `RelayVSR/` при ручной раскладке тоже поддерживается.
 - Коэффициент **только x2**: 768×1344 → 1536×2688; целевое разрешение выбирается пресетом
   (`Default / 720p / 1080p / 2k / 4k`), масштабирование после модели делает FFmpeg.
 - Шаги 1 и `cfg 1` — рекомендация авторов модели; `detail` регулирует долю деталей поверх базового апскейла.
 - Кнопка честно отказывает, если узла OreX или модели нет на диске (`/h3lab/upscale/relay/check`).
 - Ограничение: как любой восстановитель, модель может «додумать» мелкий текст — рекламные карточки с
   логотипом лучше собирать сразу в целевом разрешении, а не апскейлить.
+
+### Тестовый апскейл KandinskySR x2
+
+Вторая кнопка **«Тест: KandinskySR x2»** ставит ту же программу на апскейл паком
+[ComfyUI-KandinskySR](https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR) — Kandinsky 6.0 Video SR 2.0
+(2 шага на тайл, x2/x2.25/x4, окна по 361 кадр с перекрытием, звук исходника сохраняется). Нужны
+`diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors`,
+`vae/kandinsky-sr/kandinsky_kvae_3d_2.0_t4s16_bf16.safetensors` и **оба** latent-апскейлера
+`latent_upscale_models/kandinsky-sr/kandinsky6_sr_latent_upscaler_x2_bf16.safetensors` и `..._x4_bf16`
+(загрузчик требует обе как обязательные входы). Движок помечен тестовым: по умолчанию остаётся RelayVSR.
 
 ### Проверка стыков песни по волне
 
@@ -589,7 +600,7 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 ## 🧪 Тесты
 
-В наборе **746** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
+В наборе **753** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
 
 ```bash
 python -m pip install pytest

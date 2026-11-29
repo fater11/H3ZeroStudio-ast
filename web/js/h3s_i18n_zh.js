@@ -3159,6 +3159,8 @@ export default {
   "Готово": "完成",
   "Готово:": "已保存：",
   "Апскейл RelayVSR x2": "RelayVSR x2 放大",
+  "Тест: KandinskySR x2": "测试：KandinskySR x2",
+  "KandinskySR запущен: {0}": "KandinskySR 已排队：{0}",
   "Апскейл RelayVSR запущен: {0}": "RelayVSR 放大已排队：{0}",
   "Апскейл готов: {0}": "放大完成：{0}",
   "Ошибка апскейла: ": "放大失败：",

@@ -376,15 +376,23 @@ def register():
     async def relay_check(request):
         """Есть ли RelayVSR на диске и узел OreX: без них кнопка апскейла честно не предлагается."""
         from . import h3s_upscale_video as relay
-        return web.json_response(relay.available())
+        engine = (request.query.get("engine") or "relay").strip()
+        return web.json_response(relay.available("kandinsky" if engine == "kandinsky" else "relay"))
 
     @routes.post("/h3lab/upscale/relay")
     async def relay_queue(request):
         """Финальный апскейл готового видео через RelayVSR x2: постановка в очередь ComfyUI."""
         from . import h3s_upscale_video as relay
         b = await request.json()
+        engine = "kandinsky" if str(b.get("engine") or "") == "kandinsky" else "relay"
+        extra = {}
+        if engine == "kandinsky":
+            extra = {"scale": str(b.get("scale") or "2x"), "kernels": str(b.get("kernels") or "fast"),
+                     "stitch": str(b.get("stitch") or "pixels"),
+                     "window_frames": int(b.get("window_frames") or 361)}
         return await _json_call(relay.queue, b.get("path") or b.get("video") or "",
-                                b.get("prefix"), output_resolution=str(b.get("output_resolution") or "Default"),
+                                b.get("prefix"), engine=engine,
+                                output_resolution=str(b.get("output_resolution") or "Default"),
                                 input_resolution=str(b.get("input_resolution") or "Default"),
                                 chunk_frames=int(b.get("chunk_frames") or 180),
                                 overlap_frames=int(b.get("overlap_frames") or 15),
@@ -393,7 +401,7 @@ def register():
                                 encoder=str(b.get("encoder") or "x264_medium"),
                                 stream_decode=bool(b.get("stream_decode", True)),
                                 continue_if_stopped=bool(b.get("continue_if_stopped", True)),
-                                seed=int(b.get("seed") or 777))
+                                seed=int(b.get("seed") or 777), **extra)
 
     @routes.get("/h3lab/upscale/relay/state")
     async def relay_state(request):
