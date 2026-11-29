@@ -3261,6 +3261,7 @@ export default {
   "План не даёт меньше {0} отрезков — увеличьте длительность": "The plan cannot go below {0} segments — increase the duration",
   "ComfyUI не отвечает — дождитесь запуска сервера и повторите": "ComfyUI is not responding — wait for the server to start and retry",
   "Повтор отрезка {0}…": "Retrying segment {0}…",
+  "Пишу промты… {0} из {1} готово, {2} в работе": "Writing prompts… {0} of {1} done, {2} running",
   "Ошибка отрисовки «Серии»: {0}": "Could not draw the «Series» panel: {0}",
   "Whisper: {0}% · прошло {1} с{2}": "Whisper: {0}% · {1} s elapsed{2}",
   " · осталось ~{0} с": " · ~{0} s left",

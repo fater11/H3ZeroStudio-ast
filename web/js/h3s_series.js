@@ -680,32 +680,60 @@ export function installSeries(Editor, { C, h, ICON }) {
       return d.used;
     },
 
+    /** Один отрезок: модель, один повтор, затем шаблон. Возвращает true, если промт написан моделью. */
+    async srWriteOneSafe(k) {
+      const st = this.srState;
+      try {
+        if (await this.srWriteOne(k, st.useLlm) === "llm") { st.doneCount = (st.doneCount || 0) + 1; return true; }
+      } catch (e) {
+        if (!st.firstError) st.firstError = String(e.message || e);
+        if (st.useLlm) {
+          st.report = T("Повтор отрезка {0}…", k + 1); this.srStatus();
+          await new Promise((r) => setTimeout(r, 4000));
+          try {
+            if (await this.srWriteOne(k, true) === "llm") { st.doneCount = (st.doneCount || 0) + 1; return true; }
+          } catch (_e2) { /* шаблон ниже */ }
+        }
+      }
+      try { await this.srWriteOne(k, false); } catch (_e) { /* план остаётся, промт пустой */ }
+      return false;
+    },
+
     async srWrite() {
       const st = this.srState;
       if (!st.plan) await this.srPlan();
       if (!st.plan) return;
       const n = st.plan.beats.length;
       st.written = { segments: [], title: "", logline: "" };
-      st.firstError = ""; st.used = "";
-      let fromModel = 0, errors = 0;
+      st.firstError = ""; st.used = ""; st.doneCount = 0;
+      let fromModel = 0;
       st.allAtOnce = false;
-      for (let k = 0; k < n; k++) {
-        st.report = T("Пишу промты… {0}/{1}", k + 1, n); this.srStatus();
-        try {
-          if (await this.srWriteOne(k, st.useLlm) === "llm") fromModel++;
-          if (st.allAtOnce) { fromModel = n; break; }            // the whole series arrived in one answer
-        } catch (e) {
-          errors++;
-          if (!st.firstError) st.firstError = String(e.message || e);
-          let ok = false;
-          if (st.useLlm) {                                       // один повтор: сеть и модель иногда отваливаются
-            st.report = T("Повтор отрезка {0}…", k + 1); this.srStatus();
-            await new Promise((r) => setTimeout(r, 4000));
-            try { ok = (await this.srWriteOne(k, true)) === "llm"; if (ok) fromModel++; } catch (_e2) { /* шаблон ниже */ }
+      // Отрезки пишутся параллельно (3 сразу): каждый — отдельный запрос к модели, ожидание сети
+      // и размышлений идёт одновременно. Продолжения (extend) ждут свой предыдущий отрезок.
+      const done = new Array(n).fill(false);
+      const ready = (k) => k === 0 || st.plan.beats[k]?.link !== "extend" || done[k - 1];
+      const workers = Math.min(3, n);
+      let next = 0, running = 0, finished = 0;
+      await new Promise((resolve) => {
+        const pump = () => {
+          while (running < workers && next < n && ready(next)) {
+            const k = next++;
+            running += 1;
+            st.report = T("Пишу промты… {0} из {1} готово, {2} в работе", finished, n, running);
+            this.srStatus();
+            this.srWriteOneSafe(k).then((byModel) => {
+              if (byModel) fromModel += 1;
+            }).catch(() => {}).finally(() => {
+              done[k] = true; running -= 1; finished += 1;
+              st.report = T("Пишу промты… {0} из {1} готово, {2} в работе", finished, n, running);
+              this.srStatus();
+              pump();
+            });
           }
-          if (!ok) { try { await this.srWriteOne(k, false); } catch (_e) { /* план остаётся, промт пустой */ } }
-        }
-      }
+          if (finished >= n) resolve();
+        };
+        pump();
+      });
       st.used = fromModel ? "llm" : "template";
       st.report = fromModel === n ? T("Промты написаны моделью")
         : T("Промты: модель {0} из {1}, остальные — шаблон", fromModel, n)
