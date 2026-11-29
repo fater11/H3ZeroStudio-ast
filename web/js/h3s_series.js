@@ -416,14 +416,17 @@ export function installSeries(Editor, { C, h, ICON }) {
 
     async srAnalyzeWords() {
       const st = this.srState, song = this.srSong();
-      if (!song || st.wordBusy) return;
+      if (st.wordBusy) return;
+      if (!song) {                                   // кнопка больше не «молчит» без трека
+        st.report = T("Сначала выберите аудиотрек проекта: без него распознавать нечего.");
+        this.srRender();
+        return;
+      }
       st.wordBusy = true;
+      const t0 = Date.now();
       st.report = T("Whisper анализирует вокал на CPU; видеокарта не используется.");
       this.srRender();
-      try {
-        const result = await this.host.call("/h3lab/series/words", {
-          song, language: st.vocalLang
-        });
+      const apply = (result) => {
         st.words = result.words || [];
         if (!st.lyrics.trim() && result.lyrics) {
           st.lyrics = result.lyrics;
@@ -434,8 +437,24 @@ export function installSeries(Editor, { C, h, ICON }) {
         }
         st.manualBreaks = null;
         st.plan = null;
+      };
+      try {
+        const started = await this.host.call("/h3lab/series/words", { song, language: st.vocalLang });
+        if (!started || !started.job_id) { apply(started || {}); return; }   // старый сервер отвечает сразу
+        for (let i = 0; i < 400; i += 1) {                                   // ~13 минут ожидания
+          await new Promise((r) => setTimeout(r, 2000));
+          const s = await this.host.get("/h3lab/series/words/state", { id: started.job_id });
+          if (s.status === "done") { apply(s); return; }
+          if (s.status === "error") throw new Error(s.error || T("Whisper: ошибка распознавания"));
+          if (s.status === "unknown") throw new Error(T("Задание не найдено — нажмите кнопку ещё раз"));
+          st.report = T("Whisper слушает вокал: {0} с. Это CPU и не быстро — панель обновляется сама.",
+                        Math.round((Date.now() - t0) / 1000));
+          this.srRender();
+        }
+        throw new Error(T("Распознавание идёт слишком долго — остановите и проверьте модель Whisper"));
       } catch (e) {
         st.report = String(e.message || e);
+        this.toast?.(st.report, true);                // ошибка видна, а не спрятана в строке статуса
       } finally {
         st.wordBusy = false;
         this.srRender();

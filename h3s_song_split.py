@@ -220,6 +220,43 @@ def lyrics_from_words(words):
         rows.append(f"[{int(minutes)}:{seconds:05.2f}] " + " ".join(pending))
     return "\n".join(rows)
 
+# ---------------------------------------------------------------- фоновая работа для UI
+# Песня на 3 минуты на CPU считается десятками секунд: HTTP-ответ не должен столько висеть,
+# иначе браузер/сервер обрывают соединение и кнопка «выглядит мёртвой».
+_WORDS_JOBS: dict[str, dict] = {}
+
+
+def start_words_job(song, language="ru"):
+    """Запустить распознавание и сразу вернуть id задания (слова забираются опросом)."""
+    import threading
+    import uuid
+
+    jid = uuid.uuid4().hex
+    _WORDS_JOBS[jid] = {"status": "running", "words": [], "lyrics": "", "error": "", "at": __import__("time").time()}
+    from . import h3s_gen
+
+    def run():
+        job = _WORDS_JOBS[jid]
+        try:
+            path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
+                                       "type": song.get("type") or "input"})
+            words = clean_words(transcribe_words(path, language=str(language or "ru")),
+                                float(song.get("seconds") or 36000))
+            job.update({"status": "done", "words": words, "lyrics": lyrics_from_words(words)})
+        except Exception as e:                                   # причина остаётся видимой пользователю
+            job.update({"status": "error", "error": str(e) or type(e).__name__})
+    threading.Thread(target=run, name="h3s-words-" + jid, daemon=True).start()
+    return {"job_id": jid, "status": "running"}
+
+
+def words_job_state(job_id):
+    job = _WORDS_JOBS.get(job_id)
+    if not job:
+        return {"status": "unknown", "words": [], "lyrics": "", "error": "задание не найдено"}
+    return {"status": job["status"], "words": job["words"], "lyrics": job["lyrics"],
+            "error": job["error"], "backend": "faster-whisper CPU"}
+
+
 def transcribe_words(audio_path, language="ru"):
     """Explicit CPU-only invocation. No GPU, model downloads, or network requests."""
     path = local_model_dir()

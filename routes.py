@@ -623,23 +623,24 @@ def register():
 
     @routes.post("/h3lab/series/words")
     async def series_words(request):
-        """Only on user action: CPU transcription of a local audio asset, never download a model."""
-        from . import h3s_gen, h3s_song_split
+        """Транскрипция на CPU запускается в фоне: 3-минутная песня не влезает в один HTTP-ответ."""
+        from . import h3s_song_split
         b = await request.json()
         song = b.get("song") or {}
+        if not song.get("file") or not song.get("asset"):
+            return web.json_response({"ok": False, "error": "Серия: сначала выберите аудиотрек проекта"},
+                                     status=400)
 
         def work():
-            if not song.get("file") or not song.get("asset"):
-                raise ValueError("Серия: сначала выберите аудиотрек проекта")
-            path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
-                                       "type": song.get("type") or "input"})
-            words = h3s_song_split.clean_words(
-                h3s_song_split.transcribe_words(path, language=str(b.get("language") or "ru")),
-                float(song.get("seconds") or 36000))
-            return {"words": words, "lyrics": h3s_song_split.lyrics_from_words(words),
-                    "backend": "faster-whisper CPU"}
-
+            return h3s_song_split.start_words_job(song, str(b.get("language") or "ru"))
         return await _json_call(work)
+
+    @routes.get("/h3lab/series/words/state")
+    async def series_words_state(request):
+        """Состояние фоновой транскрипции: слова и текст приходят, когда работа реально закончена."""
+        from . import h3s_song_split
+        jid = (request.query.get("id") or "").strip()
+        return await _json_call(lambda: h3s_song_split.words_job_state(jid))
 
     @routes.post("/h3lab/series/wave")
     async def series_wave(request):
