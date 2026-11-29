@@ -12,7 +12,10 @@ import json, math, re
 from . import h3s_core as core
 from . import h3s_budget as budget_mod
 
-MAX_BLOCKS = (core.TRAINED_MAX_FRAMES - core.TRAINED_MIN_FRAMES) // 17 + 7   # 21 блок = 357+ ... capped ниже
+# Дольше ~13 с отрезок не делаем: время генерации почти не зависит от длины (фиксированный оверхед на
+# запуск модели и на ВАЕ), поэтому две десятисекундные части выходят быстрее и ровнее одной двадцатисекундной.
+# 17·18+5 = 311 кадров = 12,96 с нового материала.
+MAX_BLOCKS = 18
 BEAT_MIN_BLOCKS = 3                     # ≈2.1 с нового материала на отрезок — короче уже не отрезок
 ROLES = ("начало", "развитие", "поворот", "финал")
 
@@ -26,7 +29,7 @@ def beat_limit_blocks(w, h, budget, overlap_blocks=1, ref_images=0, ref_video_fr
     """Сколько блоков нового материала (по 17 кадров) влезает в один отрезок по бюджету токенов."""
     overlap = core.overlap_frames(overlap_blocks) if overlap_blocks else 0
     best = 0
-    for blocks in range(BEAT_MIN_BLOCKS, 40):
+    for blocks in range(BEAT_MIN_BLOCKS, MAX_BLOCKS + 1):
         frames = 17 * blocks + (overlap if overlap else 5)
         if frames > core.TRAINED_MAX_FRAMES:
             break
@@ -66,7 +69,10 @@ def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beat
     if limit < max(1, int(min_blocks)):
         raise ValueError(f"Серия: даже {17 * max(1, int(min_blocks))} кадров не влезают в бюджет "
                          f"{budget} токенов — уменьшите разрешение или референсы")
-    count = int(beats) if beats else max(1, math.ceil(total_blocks / limit))
+    limit = max(1, min(int(limit), MAX_BLOCKS))            # потолок по времени, не только по бюджету
+    count = max(1, math.ceil(total_blocks / limit))
+    if beats:                                             # просили меньше отрезков — но не длиннее 13 с
+        count = max(count, int(beats))
     count = max(1, min(count, math.ceil(total_blocks / max(1, int(min_blocks)))))
     blocks = _split_even(total_blocks, count)
     if len(blocks) > 1 and blocks[-1] < max(1, int(min_blocks)) and blocks[-2] > max(1, int(min_blocks)):

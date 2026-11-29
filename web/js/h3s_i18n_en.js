@@ -191,6 +191,7 @@ export default {
   "✓ Готово. Проверьте результат и вставьте его в редактор.": "✓ Ready. Review the suggestion and insert it into the editor.",
   "Ошибка LLM: ": "LLM error: ",
   "Громкость фильма": "Film loudness",
+  "Отрезок длиннее 13 с не планируется: время генерации почти не зависит от длины отрезка, поэтому 2×10 с выходят быстрее и ровнее, чем 1×20 с.": "No segment is planned longer than 13 s: generation time barely depends on segment length, so two 10 s parts come out faster and steadier than one 20 s part",
   "Новая сцена каждые N отрезков": "New scene every N segments",
   "Цепочка продолжений копит материал и постепенно пережаривает картинку. Каждый N-й отрезок начинается с новой сцены: без перекрытия, со сменой плана — накопление сбрасывается. 0 — тянуть одну сцену.": "A chain of continuations piles up earlier footage and slowly over-burns the picture. Every N-th segment starts a new scene: no overlap, a different framing — the build-up resets. 0 keeps one scene for the whole film",
   "новая сцена": "new scene",

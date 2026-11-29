@@ -28,7 +28,9 @@ def test_plan_tiles_the_whole_time_and_stays_legal():
         assert (b["frames"] - 5) % 17 == 0 and b["frames"] <= core.TRAINED_MAX_FRAMES
         assert b["new_frames"] == 17 * b["blocks"] and b["new_frames"] > 0
     assert [b["index"] for b in beats] == list(range(len(beats)))
-    assert [b["link"] for b in beats] == ["cut"] + ["extend"] * (len(beats) - 1)
+    # каждый N-й отрезок — новая сцена (по умолчанию 3), остальные тянут продолжение
+    assert [b["link"] for b in beats] == ["cut" if not b["index"] or b["new_scene"] else "extend" for b in beats]
+    assert beats[0]["link"] == "cut" and all(b["seconds"] <= 13.0 for b in beats)
     assert [b["start_frame"] for b in beats] == sorted(b["start_frame"] for b in beats)
 
 
@@ -166,6 +168,8 @@ def test_write_series_uses_the_writer_and_falls_back_on_a_bad_answer():
 def test_writing_one_segment_at_a_time():
     """Клиент пишет по отрезку за запрос: длинная серия не зависит от одного длинного ответа."""
     plan = S.plan_beats("A restorer rebuilds an old globe", 40, w=960, h=544, budget=200_000, beats=3)
+    n = len(plan["beats"])                      # длиннее 13 с отрезок не делаем, поэтому просим по факту
+    assert n >= 3
     asked = []
 
     def fetch(messages):
@@ -173,13 +177,13 @@ def test_writing_one_segment_at_a_time():
         return json.dumps({"segments": [{"prompt": good_prompt("He lifts a layer of paint.")}]},
                           ensure_ascii=False)
 
-    for k in range(3):
+    for k in range(n):
         got = S.write_series(plan, fetch=fetch, only=k)
         assert got["used"] == "llm" and len(got["written"]["segments"]) == 1
         assert got["written"]["segments"][0]["index"] == k
-        assert f"This is segment {k + 1} of 3." in asked[-1]               # the writer is told which one
-        assert f"Write SEGMENT {k + 1} of 3 ONLY" in got["messages"][0]["content"]
-    assert len(asked) == 3 and len(set(asked)) == 3
+        assert f"This is segment {k + 1} of {n}." in asked[-1]              # the writer is told which one
+        assert f"Write SEGMENT {k + 1} of {n} ONLY" in got["messages"][0]["content"]
+    assert len(asked) == n and len(set(asked)) == n
 
     def broken(_messages):
         raise RuntimeError("Fetch timeout")
@@ -195,7 +199,8 @@ def test_writing_one_segment_at_a_time():
 
 def test_the_last_json_object_wins_when_the_model_reasoned_first():
     """Thinking-модель пишет черновики по пути: готовый ответ берём последним, а не первым."""
-    plan = S.plan_beats("Двое настраивают лодку", 20, w=960, h=544, budget=200_000, beats=1)
+    plan = S.plan_beats("Двое настраивают лодку", 12, w=960, h=544, budget=200_000, beats=1)
+    assert len(plan["beats"]) == 1          # 12 с влезают в один отрезок короче 13-секундного потолка
     text = ('Сначала прикину: {"segments": [{"prompt": "черновик"}]} — нет, нужен формат H3.\n'
             'Теперь по правилам: ' + json.dumps({"title": "Лодка", "segments": [{"prompt": good_prompt("They push the boat off the pier.")}]}, ensure_ascii=False))
     got = S.parse_answer(text, plan)
@@ -292,7 +297,8 @@ def test_a_replan_does_not_overwrite_a_written_prompt_with_the_draft():
     # а когда раскладка другая, новый шаблон берётся целиком
     other = S.plan_beats("женщина и часы", 40, w=960, h=544, budget=200_000, beats=3)
     three = S.build_project(other, S.fallback_prompts(other), name="Часы", existing=first)
-    assert len(three["segments"]) == 3 and "picks up the tweezers" not in three["segments"][0]["prompt"]
+    assert len(three["segments"]) == len(other["beats"]) > 2
+    assert "picks up the tweezers" not in three["segments"][0]["prompt"]
 
 
 def test_a_one_sentence_idea_is_split_between_the_beats():
@@ -380,7 +386,7 @@ def test_the_writer_brief_carries_the_chain_rules():
     assert "2-3 beats per 10 seconds" in contract and "[Shot 1]" in contract
     assert "English" in contract
     msgs = S.writer_messages("Anything", plan, only=1)
-    assert "Write SEGMENT 2 of 2 ONLY" in msgs[0]["content"]
+    assert f"Write SEGMENT 2 of {len(plan['beats'])} ONLY" in msgs[0]["content"]
 
 
 def test_a_continuation_prompt_needs_the_continuation_block():
@@ -597,7 +603,8 @@ def test_cut_cadence_can_be_switched_off():
 
 def test_new_scene_reaches_the_project_and_the_writer():
     """Связь отрезка в проекте и подсказка писателю идут с одним и тем же признаком новой сцены."""
-    plan = S.plan_beats("идея", 60, w=960, h=544, budget=200_000, beats=4, cut_every=3)
+    plan = S.plan_beats("идея", 45, w=960, h=544, budget=200_000, beats=4, cut_every=3)
+    assert len(plan["beats"]) == 4
     project = S.build_project(plan, {}, settings={}, name="резаная серия")
     assert [s["link"] for s in project["segments"]] == ["cut", "extend", "extend", "cut"]
     assert [s["overlap_blocks"] for s in project["segments"]] == [0, 1, 1, 0]
