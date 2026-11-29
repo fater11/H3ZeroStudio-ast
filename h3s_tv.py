@@ -314,6 +314,107 @@ def dupes(paths, threshold=6):
 
 
 # ------------------------------------------------------------------ overlays, loops, playlists
+_FFMPEG = None
+
+
+def ffmpeg():
+    """FFmpeg без системного PATH: imageio_ffmpeg из ComfyUI, потом ffmpeg-bin рядом с python, потом PATH.
+
+    На этой машине ffmpeg лежит внутри python_embeded, и в PATH процесса ComfyUI его нет: вызов `ffmpeg`
+    по имени работал только в терминале разработчика, а из ноды — нет.
+    """
+    global _FFMPEG
+    if _FFMPEG and os.path.isfile(_FFMPEG):
+        return _FFMPEG
+    import sys
+    cands = [os.environ.get("H3LAB_FFMPEG") or ""]
+    try:
+        import imageio_ffmpeg
+        cands.append(imageio_ffmpeg.get_ffmpeg_exe())
+    except Exception:
+        pass
+    for base in (os.path.join(os.path.dirname(os.path.dirname(sys.executable)), "ffmpeg-bin"),
+                 os.path.join(os.path.dirname(sys.executable), "ffmpeg-bin"),
+                 os.environ.get("COMFYUI_PATH") or "", os.path.dirname(sys.executable)):
+        if not base:
+            continue
+        for name in ("ffmpeg.exe", "ffmpeg"):
+            cands.append(os.path.join(base, name))
+            cands.append(os.path.join(base, "bin", name))
+    cands.append(shutil.which("ffmpeg") or "")
+    for c in cands:
+        if c and os.path.isfile(c):
+            _FFMPEG = c
+            return c
+    raise RuntimeError("AI TV: FFmpeg не найден — задайте H3LAB_FFMPEG или установите imageio-ffmpeg")
+
+
+def probe(path):
+    """Метаданные файла без системного ffprobe: длительность, размер, fps и наличие звука (PyAV)."""
+    path = str(path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError("AI TV: файл не найден: " + path)
+    try:
+        import av
+    except ImportError:                                     # очень старый образ без PyAV
+        return _probe_ffmpeg(path)
+    with av.open(path) as c:
+        v = next((s for s in c.streams if s.type == "video"), None)
+        if v is None:
+            raise ValueError("AI TV: в файле нет видеодорожки: " + path)
+        fps = float(v.average_rate) if v.average_rate else float(FPS)
+        secs = 0.0
+        if v.duration and v.time_base:
+            secs = float(v.duration * v.time_base)
+        elif c.duration:
+            secs = float(c.duration) / 1_000_000.0
+        elif getattr(v, "frames", 0):
+            secs = float(v.frames) / fps
+        return {"seconds": round(secs, 3), "width": int(v.codec_context.width),
+                "height": int(v.codec_context.height), "fps": round(fps, 3),
+                "has_audio": any(s.type == "audio" for s in c.streams),
+                "vcodec": str(v.codec_context.name)}
+
+
+def _probe_ffmpeg(path):
+    """Фallback без PyAV: разбираем `ffmpeg -i` (ffprobe не нужен)."""
+    import re as _re
+    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                         errors="replace").stderr
+    d = _re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", out)
+    v = _re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", out)
+    f = _re.search(r"(\d+(?:\.\d+)?)\s*fps", out)
+    if not d or not v:
+        raise ValueError("AI TV: не удалось прочитать файл: " + str(path))
+    secs = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3))
+    return {"seconds": round(secs, 3), "width": int(v.group(1)), "height": int(v.group(2)),
+            "fps": round(float(f.group(1)) if f else FPS, 3),
+            "has_audio": bool(_re.search(r"Audio:", out)), "vcodec": ""}
+
+
+def _export(out, build, minimum=0.1):
+    """Сборка во временный файл и атомарная замена: под готовым именем не бывает недописанного видео."""
+    out = str(out)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    tmp = out + ".part.mp4"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    try:
+        build(tmp)
+        info = probe(tmp)                                   # проверка перед отметкой «Готово»
+        if info["seconds"] < minimum:
+            raise ValueError(f"AI TV: экспорт короче {minimum:.1f} с: {info['seconds']:.2f}")
+        os.replace(tmp, out)
+        return info
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
+
+
 def overlay_cmd(video, out, brand, logo=None, seconds=None):
     """ffmpeg command: logo (PNG) + CTA text over the finished MP4. No re-generation involved."""
     b = normalize_brand(brand)
@@ -338,44 +439,103 @@ def overlay_cmd(video, out, brand, logo=None, seconds=None):
     if not vf:
         vf.append("[0:v]null[v]")
         base = "[v]"
-    return ["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(vf),
+    return [ffmpeg(), "-v", "error", "-y", *inputs, "-filter_complex", ";".join(vf),
             "-map", base, "-map", "0:a?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
             "-c:a", "copy", "-movflags", "+faststart", str(out)]
 
 
 def overlay_export(video, out, brand, logo=None, seconds=None):
-    cmd = overlay_cmd(video, out, brand, logo, seconds)
-    subprocess.run(cmd, check=True)
-    return {"ok": True, "file": str(out)}
+    """Логотип и текст на готовый клип: сборка атомарная, длительность сверяется с исходником."""
+    want = probe(video)["seconds"]
+    def build(tmp):
+        cmd = overlay_cmd(video, tmp, brand, logo, seconds)
+        subprocess.run(cmd, check=True, capture_output=True)
+    info = _export(out, build, minimum=max(0.1, want * 0.9))
+    return {"ok": True, "file": str(out), "seconds": info["seconds"], "source_seconds": want}
 
 
 def loop_export(video, out, crossfade=0.4):
-    """Make a seamless loop: crossfade the tail into the head, keeping the duration."""
-    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json",
-                                                str(video)]))
-    v = next(s for s in probe["streams"] if s["codec_type"] == "video")
-    dur = float(v.get("duration") or 0) or 0
-    if dur <= 2 * crossfade:
-        raise ValueError("AI TV: клип слишком короткий для зацикливания")
-    off = dur - crossfade
-    fc = (f"[0:v]split[a][b];[b]trim=start={off:.3f},setpts=PTS-STARTPTS[t];"
-          f"[a][t]xfade=transition=fade:duration={crossfade:.3f}:offset={off:.3f}[v]")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex", fc, "-map", "[v]",
-                    "-map", "0:a?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-movflags",
-                    "+faststart", str(out)], check=True)
-    return {"ok": True, "file": str(out), "seconds": round(dur, 3)}
+    """Бесшовная петля: последние кадры переходят в первые, а не в самих себя.
+
+    Сцена разрезается на три части: голова [0, c), тело [c, D-c) и хвост [D-c, D). Хвост и голова
+    сливаются кроссфейдом, и результат играется как «стык + тело». Конец тела — тот же кадр, с которого
+    начинается стык, поэтому переход петли не виден. Длительность становится D − c: кроссфейд съедает
+    долю секунды, зато стык настоящий. Звук зацикливается так же (acrossfade), иначе на петле слышен щелчок.
+    """
+    info = probe(video)
+    dur, c = float(info["seconds"]), float(crossfade)
+    if dur <= 2 * c + 0.2:
+        raise ValueError(f"AI TV: клип {dur:.2f} с слишком короткий для петли с переходом {c:.2f} с")
+    a, b = dur - c, c
+    rate = f"{float(info['fps'] or FPS):g}"                 # xfade требует постоянный fps у обоих входов
+    vf = (f"[0:v]trim=start={b:.3f}:end={a:.3f},setpts=PTS-STARTPTS,fps={rate}[body];"
+          f"[0:v]trim=start={a:.3f},setpts=PTS-STARTPTS,fps={rate}[tail];"
+          f"[0:v]trim=end={b:.3f},setpts=PTS-STARTPTS,fps={rate}[head];"
+          f"[tail][head]xfade=transition=fade:duration={b:.3f}:offset=0[seam];"
+          f"[seam][body]concat=n=2:v=1:a=0,format=yuv420p[v]")
+    fc = vf
+    maps = ["-map", "[v]"]
+    if info["has_audio"]:
+        fc += (f";[0:a]atrim=start={b:.3f}:end={a:.3f},asetpts=PTS-STARTPTS[ab];"
+               f"[0:a]atrim=start={a:.3f},asetpts=PTS-STARTPTS[at];"
+               f"[0:a]atrim=end={b:.3f},asetpts=PTS-STARTPTS[ah];"
+               f"[at][ah]acrossfade=d={b:.3f}[as];"
+               f"[as][ab]concat=n=2:v=0:a=1[a]")
+        maps += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+
+    def build(tmp):
+        subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", str(video), "-filter_complex", fc, *maps,
+                        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-movflags", "+faststart",
+                        tmp], check=True, capture_output=True)
+
+    got = _export(out, build, minimum=max(0.1, a * 0.5))
+    return {"ok": True, "file": str(out), "seconds": got["seconds"], "source_seconds": dur,
+            "crossfade": b}
 
 
-def playlist_export(videos, out):
-    """One concatenated file from finished scene MP4s (same codec/canvas enforced by the pack)."""
-    listing = str(out) + ".txt"
-    with open(listing, "w", encoding="utf-8") as f:
-        for v in videos:
-            f.write("file '" + str(v).replace("'", "'\\''") + "'\n")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
-                    "-movflags", "+faststart", str(out)], check=True)
-    os.remove(listing)
-    return {"ok": True, "file": str(out), "clips": len(videos)}
+def playlist_export(videos, out, width=None, height=None, fps=FPS):
+    """Сборка программы из готовых клипов с приведением к одному холсту.
+
+    concat с `-c copy` требует одинаковых кодеков, размеров, fps и наличия звука у всех входов — на реальных
+    заказах это не так (часть сцен сгенерирована без звука, у старых роликов другой размер). Поэтому каждый
+    вход масштабируется с полями до общего кадра, приводится к одному fps и 48 кГц стерео, а клипу без
+    звука подставляется тишина: concat получает однородные потоки и перекодируется один раз.
+    """
+    files = [str(v) for v in (videos or []) if v and os.path.isfile(str(v))]
+    if not files:
+        raise ValueError("AI TV: нечего собирать — нет готовых клипов")
+    infos = [probe(f) for f in files]
+    W = int(width or infos[0]["width"]) // 2 * 2
+    H = int(height or infos[0]["height"]) // 2 * 2
+    rate = float(fps or infos[0]["fps"] or FPS)
+    inputs, chains, pairs, idx, changed = [], [], [], 0, []
+    for k, (f, inf) in enumerate(zip(files, infos)):
+        inputs += ["-i", f]
+        vi = idx
+        idx += 1
+        chains.append(f"[{vi}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                      f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={rate:g},format=yuv420p[v{k}]")
+        if inf["has_audio"]:
+            chains.append(f"[{vi}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{k}]")
+        else:
+            inputs += ["-f", "lavfi", "-t", f"{max(0.1, inf['seconds']):.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            chains.append(f"[{idx}:a]aformat=sample_fmts=fltp:channel_layouts=stereo[a{k}]")
+            idx += 1
+        pairs.append(f"[v{k}][a{k}]")
+        if (inf["width"], inf["height"]) != (W, H) or abs(float(inf["fps"] or 0) - rate) > 0.01 \
+                or not inf["has_audio"]:
+            changed.append(os.path.basename(f))
+    chains.append("".join(pairs) + f"concat=n={len(files)}:v=1:a=1[vo][ao]")
+
+    def build(tmp):
+        subprocess.run([ffmpeg(), "-v", "error", "-y", *inputs, "-filter_complex", ";".join(chains),
+                        "-map", "[vo]", "-map", "[ao]", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp],
+                       check=True, capture_output=True)
+
+    got = _export(out, build, minimum=0.1)
+    return {"ok": True, "file": str(out), "clips": len(files), "seconds": got["seconds"],
+            "canvas": [W, H], "fps": rate, "normalized": changed}
 
 
 def scene_media(order):

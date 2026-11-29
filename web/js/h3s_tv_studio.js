@@ -201,24 +201,37 @@ export function installTvStudio(Editor, { C, h, ICON }) {
       this.tvRender();
     },
 
+    // Программа целиком: логотип и петля применяются к собранному ролику, а не к первой попавшейся сцене.
+    async tvProgram() {
+      const st = this.tvState;
+      if (!st.order) throw new Error(T("Нет выбранного заказа"));
+      const files = ((st.status || {}).scenes || []).map((x) => x.file).filter(Boolean);
+      if (!files.length) throw new Error(T("Нет готовых сцен"));
+      return this.host.call("/h3lab/tv/playlist", { id: st.order.id, out: st.order.id + "-program" });
+    },
+
     async tvOverlay() {
       const st = this.tvState, o = st.order;
-      const files = ((st.status || {}).scenes || []).map((x) => x.file).filter(Boolean);
-      if (!o || !files.length) { st.dupes = T("Нет готовых сцен"); this.tvRender(); return; }
+      if (!o) { st.dupes = T("Нет выбранного заказа"); this.tvRender(); return; }
       const brand = st.brands.find((b) => b.id === o.brand) || {};
       try {
-        const r = await this.host.call("/h3lab/tv/overlay", { video: files[0], brand, logo: brand.logo || "", out: o.id + "-overlay" });
-        st.dupes = T("Готово:") + " " + r.file;
+        const prog = await this.tvProgram();          // сначала программа, потом логотип на неё
+        const tail = Math.max(0, Number(prog.seconds || 0) - Number(brand.cta_seconds || 0));
+        const r = await this.host.call("/h3lab/tv/overlay", { video: prog.file, brand, logo: brand.logo || "",
+          out: o.id + "-overlay", seconds: brand.cta_seconds ? [tail, prog.seconds] : undefined });
+        st.dupes = T("Готово:") + " " + r.file + ` — ${prog.clips} / ${r.seconds} s`;
       } catch (e) { st.dupes = String(e.message || e); }
       this.tvRender();
     },
 
     async tvLoop() {
       const st = this.tvState;
-      const files = ((st.status || {}).scenes || []).map((x) => x.file).filter(Boolean);
-      if (!files.length) { st.dupes = T("Нет готовых сцен"); this.tvRender(); return; }
-      try { const r = await this.host.call("/h3lab/tv/loop", { video: files[0], out: (st.order || {}).id + "-loop" }); st.dupes = T("Готово:") + " " + r.file; }
-      catch (e) { st.dupes = String(e.message || e); }
+      if (!st.order) { st.dupes = T("Нет выбранного заказа"); this.tvRender(); return; }
+      try {
+        const prog = await this.tvProgram();          // петля из всей программы: конец программы переходит в начало
+        const r = await this.host.call("/h3lab/tv/loop", { video: prog.file, out: st.order.id + "-loop" });
+        st.dupes = T("Готово:") + " " + r.file;
+      } catch (e) { st.dupes = String(e.message || e); }
       this.tvRender();
     },
 
