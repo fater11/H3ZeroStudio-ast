@@ -140,7 +140,8 @@ DEFAULT_SETTINGS = {
     # the learned H3 latent upscaler model (models/latent_upscale_models); "" = the first found (auto)
     "upscale_model": "",
     # «Настройки → Ускорение»: dense attention backend + optional Veda / TeaCache / torch.compile (no wires)
-    "accel": {"attention": "kitchen", "veda": False, "veda_predictor": "", "teacache": False,
+    "accel": {"attention": "kitchen", "sparse": False, "sparse_keep": 10, "sparse_method": "vsa",
+              "sparse_start": 0.0, "veda": False, "veda_predictor": "", "teacache": False,
               "teacache_thresh": 0.15, "compile": False, "compile_backend": "inductor"},
     # v6m «Настройки → Экономия памяти»: chunked feed-forward of the DiT blocks (h3s_memory), off / auto / on
     "memsave": {"mode": "auto", "chunks": 2, "threshold": 4096},

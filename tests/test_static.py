@@ -1237,3 +1237,17 @@ def test_series_sees_images_of_the_project():
     assert 'a.category !== "audio" && a.category !== "video"' in js          # правило «всё, кроме звука и видео»
     assert '["image", "video"].includes(a.category)' not in js               # старая ошибка: фильтр по несуществующей категории
     assert "filter(isImg)" in js and "const isImg = (a) =>" in js
+
+
+def test_eros_two_pass_test_mode_keeps_its_numbers():
+    """🧪 «Eros 2 прохода»: рецепт из графа ErosMax не должен тихо разъехаться по параметрам."""
+    js = open(os.path.join(JS, "h3s_settings.js"), encoding="utf-8").read()
+    i = js.find("applyErosProfile(")
+    assert i > 0
+    block = js[i:js.find("Sampler Lab", i)]
+    for needle in ('sampler: "lcm"', 'scheduler: "simple"', 'steps: 8', 'refine_steps: 3',
+                   'refine_scheduler: "linear_quadratic"', 'refine_schedule_mode: "basic"',
+                   'refine_denoise: 0.30', 'refine_seed: -1', 'draft_scale: 0.55',
+                   'sparse_start: 0.2', 'sparse_method: sla ? "sla" : "vsa"', 'sparse_keep: sla ? 13 : 10'):
+        assert needle in block, needle
+    assert "applyErosProfile(true)" in js and "applyErosProfile(false)" in js

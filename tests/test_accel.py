@@ -123,3 +123,26 @@ def test_accel_sig_changes_with_settings():
     s2 = accel.accel_sig({"accel": {"attention": "sage"}})
     s3 = accel.accel_sig({"accel": {"attention": "kitchen", "veda": True}})
     assert s1 != s2 and s1 != s3
+
+
+def test_sparse_method_and_start_reach_the_node(monkeypatch):
+    """SLA/VSA и доля плотного старта не остаются в настройках: они уходят в узел block-sparse attention."""
+    seen = {}
+
+    class Node:
+        @staticmethod
+        def execute(model, selection, **kw):
+            seen.update(selection=selection, **kw)
+            return (model,)
+
+    monkeypatch.setattr(accel, "_import_sparse", lambda: Node)
+    a = accel.normalize_accel({"sparse": True, "sparse_keep": 13, "sparse_method": "SLA", "sparse_start": 1.7})
+    assert a["sparse_method"] == "sla" and a["sparse_start"] == 1.0
+    accel._apply_sparse("model", a)
+    assert seen["selection"] == {"selection": "sla", "selection.keep_percent": 13}
+    assert seen["start_percent"] == 1.0 and seen["end_percent"] == 1.0
+
+    seen.clear()
+    accel._apply_sparse("model", accel.normalize_accel({"sparse": True}))
+    assert seen["selection"] == {"selection": "vsa", "selection.keep_percent": 10}
+    assert seen["start_percent"] == 0.0          # по умолчанию разрежаем с первого шага

@@ -277,6 +277,33 @@ export function installSettings(Editor, { C, h, ICON }) {
       this._setTab = "gen";
       this.toast(T("HiRes · результат №{0}: Euler/beta57 → {1}, 8+3 шага, BasicScheduler denoise 0,30. Только этот проект. Фото второго прохода сохраняет ваше текущее состояние.", second ? 2 : 1, second ? "ER-SDE/simple" : "Euler/beta57"));
     },
+    /** 🧪 Тестовый режим «Eros 2 прохода»: LCM/simple 8 шагов на низком разрешении → обученный латентный
+     *  апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде, разреженное внимание с 0,2.
+     *  Цифры сняты с графа H3_Turbo_2Pass_ErosMax_v1 (турбо-чекпоинт, без CFG). */
+    applyErosProfile(sla = false) {
+      this._pendingGenerationMode = null;
+      const g = this.p.settings || {};
+      this.mutate((p) => {
+        p.settings.settings_scope = "project";
+        Object.assign(p.settings, {
+          final_mode: "refine", quality: "final", cache: true,
+          steps: 8, cfg: 1, denoise: 1, shift_video: 12, shift_audio: 3,
+          sampler: "lcm", scheduler: "simple", sigmas: "",
+          draft_scale: 0.55, draft_steps: 8, draft_cfg: 0,
+          draft_sampler: "lcm", draft_scheduler: "simple", draft_sigmas: "",
+          refine_steps: 3, refine_cfg: 0, refine_schedule_mode: "basic", refine_denoise: 0.30, refine_sigma: 0.30,
+          refine_sampler: "lcm", refine_scheduler: "linear_quadratic", refine_sigmas: "", refine_seed: -1,
+          upscale_method: "learned", upscale_model: String(g.upscale_model || ""),
+          accel: { ...(g.accel || {}), sparse: true, sparse_keep: sla ? 13 : 10,
+                   sparse_method: sla ? "sla" : "vsa", sparse_start: 0.2 },
+        });
+      });
+      this._setTab = "gen";
+      this.toast(sla
+        ? T("🧪 Eros 2 прохода · SLA 13 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает.")
+        : T("🧪 Eros 2 прохода · VSA 10 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает."));
+    },
+
     /** Sampler Lab: change only the selected arm; preserve the other arm for mixed A/B tests. */
     applySamplerLab(stage, label, sampler, scheduler) {
       this.mutate((p) => {
@@ -439,6 +466,19 @@ export function installSettings(Editor, { C, h, ICON }) {
           const sp = h("input", { class: "h3l-in sm", type: "number", step: "1", min: "2", max: "50", value: a.sparse_keep });
           sp.onchange = () => put({ sparse_keep: Number(sp.value) });
           return sp;
+        })()) : null,
+        a.sparse && caps.sparse && !a.spark ? this.field(T("Метод выбора блоков"), (() => {
+          const sel = h("select", { class: "h3l-sel", onchange: (e) => put({ sparse_method: e.target.value }) },
+            h("option", { value: "vsa", selected: (a.sparse_method || "vsa") !== "sla" }, T("VSA · дешёвый выбор блоков")),
+            h("option", { value: "sla", selected: a.sparse_method === "sla" }, T("SLA · обученный выбор (Triton)")));
+          return sel;
+        })()) : null,
+        a.sparse && caps.sparse && !a.spark ? this.field(T("Разрежение начинается с шага, доля"), (() => {
+          const r = h("input", { class: "h3l-range", type: "range", min: 0, max: 0.9, step: 0.05, value: a.sparse_start ?? 0 });
+          const v = h("div", { class: "h3l-val" }, Number(a.sparse_start ?? 0).toFixed(2));
+          const sp = () => r.style.setProperty("--p", (Number(r.value) / 0.9 * 100) + "%"); sp();
+          r.oninput = () => { sp(); v.textContent = Number(r.value).toFixed(2); put({ sparse_start: Number(r.value) }); };
+          return h("div", { class: "h3l-row" }, r, v);
         })()) : null,
         this.toggle(T("Veda Sparse Attention (MiniMax H3)"), a.veda, (v) => put({ veda: !!v }), vedaHint, !caps.veda || a.spark),
         caps.veda ? this.field(T("Предиктор Veda"), predSel) : null,
@@ -955,6 +995,17 @@ export function installSettings(Editor, { C, h, ICON }) {
           h("button", { type: "button", class: "h3l-btn primary sm",
             title: T("Применить проверенный профиль №1: 8+3 шага, Euler/beta57 на обоих проходах, BasicScheduler denoise 0,30. Меняет только настройки текущего проекта; генерацию не запускает."),
             onclick: () => this.applyHiResWinner(1) }, T("★ Рекомендуемые параметры"))),
+        h("details", { class: "h3l-gen-manage" },
+          h("summary", null, T("🧪 Тестовый режим · Eros 2 прохода (турбо)")),
+          h("div", { class: "h3l-note" }, T("Рецепт из графа ErosMax: черновик 8 шагов LCM/simple на низком разрешении → обученный латентный апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде. Звук берётся из первого прохода, разрежение начинается с 20 % расписания. Резкость второго прохода зависит от разрежения: для сравнения с плотным вниманием выключите VSA в «Ускорении».")),
+          h("div", { class: "h3l-row wrap" },
+            h("button", { type: "button", class: "h3l-btn sm",
+              title: T("LCM/simple 8 шагов → 3 шага linear_quadratic при denoise 0,30; VSA 10 %, старт с 0,2; черновик 55 %."),
+              onclick: () => this.applyErosProfile(false) }, T("Eros · VSA 10 %")),
+            h("button", { type: "button", class: "h3l-btn sm",
+              title: T("То же расписание с SLA 13 %: обученный выбор блоков внимания (нужен Triton)."),
+              onclick: () => this.applyErosProfile(true) }, T("Eros · SLA 13 %"))),
+          h("div", { class: "h3l-note" }, T("Для 1.0 Мп кадра 4:3 (1184×896) процент черновика 55 % даёт ~0.3 Мп в первом проходе — как в исходном графе."))),
         h("details", { class: "h3l-gen-manage" },
           h("summary", null, T("Альтернативный профиль")),
           h("button", { type: "button", class: "h3l-btn sm",

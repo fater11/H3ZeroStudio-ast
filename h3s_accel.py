@@ -42,8 +42,10 @@ SPARK_DENSE_BACKENDS = ("inherit", "kitchen", "sage", "sdpa")
 SPARK_WARMUP = {"fidelity": 0.2, "speed": 0.0}   # the node's presets: 20% dense warmup vs none
 DEFAULT_ACCEL = {
     "attention": "kitchen",   # dense backend; falls back when unavailable
-    "sparse": False,           # ComfyUI's block-sparse attention (VSA) on top of the dense backend
-    "sparse_keep": 10,         # percent of the attention blocks kept by VSA
+    "sparse": False,           # ComfyUI's block-sparse attention on top of the dense backend
+    "sparse_keep": 10,         # percent of the attention blocks kept (VSA 10 / SLA 13)
+    "sparse_method": "vsa",    # "vsa" = cheap block selection; "sla" = learned selection (Triton)
+    "sparse_start": 0.0,       # share of the schedule that stays dense before sparsity starts
     "veda": False,
     "veda_predictor": "",     # "" = first models/veda/*.safetensors
     "teacache": False,
@@ -302,8 +304,13 @@ def _apply_sparse(model, accel):
     if cls is None:
         raise RuntimeError("block-sparse attention node is not available")
     keep = int(accel.get("sparse_keep") or 10)
-    out = cls.execute(model, {"selection": "vsa", "selection.keep_percent": keep},
-                      start_percent=0.0, end_percent=1.0, dense_blocks="0,1", min_tokens=12288,
+    method = "sla" if str(accel.get("sparse_method") or "vsa").lower() == "sla" else "vsa"
+    try:
+        start = max(0.0, min(1.0, float(accel.get("sparse_start") or 0.0)))
+    except (TypeError, ValueError):
+        start = 0.0
+    out = cls.execute(model, {"selection": method, "selection.keep_percent": keep},
+                      start_percent=start, end_percent=1.0, dense_blocks="0,1", min_tokens=12288,
                       extra_tokens=256, sink_conditioning="exact_kv_and_rows", verbose=False)
     return out[0] if isinstance(out, (tuple, list)) else out
 
@@ -350,6 +357,13 @@ def normalize_accel(raw):
     except (TypeError, ValueError):
         keep = 10
     out["sparse_keep"] = max(2, min(50, keep))
+    meth = str(raw.get("sparse_method") or "vsa").lower().strip()
+    out["sparse_method"] = "sla" if meth == "sla" else "vsa"
+    try:
+        start = float(raw.get("sparse_start", 0.0))
+    except (TypeError, ValueError):
+        start = 0.0
+    out["sparse_start"] = round(max(0.0, min(1.0, start)), 3)
     out["veda"] = bool(raw.get("veda", False))
     out["veda_predictor"] = str(raw.get("veda_predictor") or "")[:300]
     out["teacache"] = bool(raw.get("teacache", False))
