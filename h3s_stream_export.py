@@ -48,8 +48,32 @@ def _probe_encoder(epoch):
     return "cpu"
 
 
+_nvenc_retry_after = 0.0
+
+
+def mark_nvenc_failed():
+    global _nvenc_retry_after
+    _nvenc_retry_after = time.monotonic() + 60
+
+
+def _pipe_write(process, errors, data):
+    try:
+        process.stdin.write(data)
+    except OSError as exc:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        errors.seek(0)
+        message = errors.read().decode(errors="replace")[-2000:]
+        raise RuntimeError(f"FFmpeg pipe write failed: {message or str(exc)}") from exc
+
+
 def select_encoder():
     # Re-probe occasionally: an unavailable encoder is not a permanent verdict.
+    if time.monotonic() < _nvenc_retry_after:
+        return "cpu"
     return _probe_encoder(int(time.monotonic() // 60))
 
 
@@ -439,7 +463,7 @@ def _encode_studio_clip(plan, path, frames, encoder):
                     mm.throw_exception_if_processing_interrupted()
                 except ImportError:
                     pass
-                process.stdin.write(media.to_uint8(frames[at:at+8]).tobytes())
+                _pipe_write(process, errors, media.to_uint8(frames[at:at+8]).tobytes())
             process.stdin.close()
             if process.wait(timeout=max(120, count*2)) or not _valid_export_clip(temp, plan, count):
                 errors.seek(0)
@@ -682,7 +706,7 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                         except ImportError:
                             pass  # standalone tests do not import ComfyUI
                         block = media.to_uint8(frames[at:at + 8])
-                        process.stdin.write(block.tobytes())
+                        _pipe_write(process, errors, block.tobytes())
                         done += int(block.shape[0])
                         now = time.perf_counter()
                         if progress and (now - reported > 0.7 or done == total):

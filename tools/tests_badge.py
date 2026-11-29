@@ -67,6 +67,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true", help="переписать README")
     ap.add_argument("--check", action="store_true", help="только проверить и выйти с кодом 1 при расхождении")
+    ap.add_argument("--ast-only", action="store_true",
+                    help="считать по AST — режим по умолчанию; флаг оставлен для CI-воркфлоу")
     ap.add_argument("--pytest", action="store_true",
                     help="взять число из `pytest --collect-only` (нужны torch и ComfyUI; в CI не используется)")
     args = ap.parse_args()

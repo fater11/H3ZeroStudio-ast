@@ -379,6 +379,12 @@ def register():
         engine = (request.query.get("engine") or "relay").strip()
         return web.json_response(relay.available("kandinsky" if engine == "kandinsky" else "relay"))
 
+    @routes.get("/h3lab/upscale/deps")
+    async def ups_scale_deps(request):
+        """Что нужно установить для апскейлов: ноды (паки) и файлы моделей с размерами и статусом."""
+        from . import h3s_upscale_video as relay
+        return await _json_call(relay.dependencies)
+
     @routes.post("/h3lab/upscale/relay")
     async def relay_queue(request):
         """Финальный апскейл готового видео через RelayVSR x2: постановка в очередь ComfyUI."""

@@ -1262,3 +1262,24 @@ def test_series_save_route_does_not_look_up_a_missing_project():
     block = src[i:src.find("@routes.post", i + 10)]
     assert "project_get(" not in block, "project_get бросает FileNotFoundError на первом сохранении"
     assert "save_target(" in block
+
+
+def test_badge_tool_accepts_the_flag_ci_passes():
+    """CI зовёт `tests_badge.py --ast-only --write`: флаг обязан существовать, иначе job падает с кодом 2."""
+    import subprocess
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tool = os.path.join(root, "tools", "tests_badge.py")
+    r = subprocess.run([sys.executable, tool, "--ast-only", "--check"], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, (r.stdout + r.stderr)[:400]
+
+
+def test_badge_tool_rejects_nothing_known():
+    import subprocess
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run([sys.executable, os.path.join(root, "tools", "tests_badge.py"), "--help"],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "--ast-only" in r.stdout

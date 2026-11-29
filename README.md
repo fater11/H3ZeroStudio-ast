@@ -12,7 +12,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-6c47ff.svg)](https://github.com/comfyanonymous/ComfyUI)
 [![MiniMax H3](https://img.shields.io/badge/model-MiniMax%20H3-ff6a3d.svg)](#-модели)
 [![Plain JS](https://img.shields.io/badge/UI-plain%20JS%20·%20offline-f7df1e.svg)](#)
-15:[![Tests](https://img.shields.io/badge/tests-755%20functions-2ea44f.svg)](#-тесты)
+15:[![Tests](https://img.shields.io/badge/tests-759%20functions-2ea44f.svg)](#-тесты)
 
 [Возможности](#-возможности) · [Установка](#-установка) · [Модели](#-модели) · [Как пользоваться](#-как-пользоваться) · [Горячие клавиши](#-горячие-клавиши) · [FAQ](#-faq) · [English](#-english) · [Благодарности](#-благодарности-и-лицензии)
 
@@ -321,6 +321,17 @@ ComfyUI и уходит в очередь на узел **RelayVSR Auto Chunked 
 - Ограничение: как любой восстановитель, модель может «додумать» мелкий текст — рекламные карточки с
   логотипом лучше собирать сразу в целевом разрешении, а не апскейлить.
 
+### Зависимости апскейлов: что поставить пользователю
+
+Список отдаёт `GET /h3lab/upscale/deps` (и он же показывается причиной отказа кнопки): ноды, паки, файлы и размеры.
+
+| Движок | Ноды | Модели |
+|---|---|---|
+| **RelayVSR x2** (по умолчанию) | пак `comfyui-OreX` — `RelayVSRAutoChunked`: `git clone https://github.com/orex2121/comfyui-OreX custom_nodes/comfyui-OreX`; ядро ComfyUI: `LoadVideo`, `SaveVideo`, `RelayVSRConditioning`, `VSRDecode` | `relayvsr_x2_lightx2v_int8_convrot` (4.81 ГиБ), `relayvsr_flash_vae_x2_fp32` (122 МБ) — в загрузчике пакета, обязательные |
+| **KandinskySR x2** (тест) | пак `ComfyUI-KandinskySR`: `git clone https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR custom_nodes/KandinskySR`, `pip install` не нужен; ядро: `LoadVideo`, `SaveVideo` | DiT int8 (1.82 ГиБ), KVAE (3.24 ГиБ), latent x2 (1.42 ГиБ), latent x4 (2.69 ГиБ) — в загрузчике пакета, необязательные |
+
+После установки пака ComfyUI нужно **перезапустить**: новые ноды видны только после старта.
+
 ### Тестовый апскейл KandinskySR x2
 
 Вторая кнопка **«Тест: KandinskySR x2»** ставит ту же программу на апскейл паком
@@ -602,7 +613,7 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 ## 🧪 Тесты
 
-В наборе **755** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
+В наборе **759** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
 
 ```bash
 python -m pip install pytest

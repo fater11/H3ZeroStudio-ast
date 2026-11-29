@@ -227,3 +227,35 @@ def test_foreign_latent_upscalers_are_never_offered_between_passes(monkeypatch):
     got = up.learned_models()
     assert got and all("minimax" in n.lower() for n in got), got
     assert not any("kandinsky" in n.lower() or "relay" in n.lower() or "seedvr" in n.lower() for n in got)
+
+
+def test_dependencies_say_what_to_install(monkeypatch):
+    """Пользователь должен видеть и ноды (с командой установки), и файлы моделей с размерами."""
+    from h3s import h3s_models_dl as md
+
+    _stub_all(monkeypatch)
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: True)
+    monkeypatch.setattr(md, "find_installed", lambda folder, names, expected=None: str(names))
+    dep = relay.dependencies()
+    engines = {e["engine"]: e for e in dep["engines"]}
+    assert dep["ok"] is True and set(engines) == {"relay", "kandinsky"}
+    ids = {m["id"] for e in dep["engines"] for m in e["models"]}
+    assert {"relay_x2", "relay_vae_x2", "kandinsky_dit_int8", "kandinsky_kvae",
+            "kandinsky_lat_x2", "kandinsky_lat_x4"} <= ids
+    for e in dep["engines"]:
+        for node in e["nodes"]:
+            assert node["install"] and node["url"] is not None
+        assert any("git clone" in n["install"] for n in e["nodes"] if n["kind"] == "pack")
+        assert all(m["size"] for m in e["models"])
+
+
+def test_dependencies_report_missing_nodes(monkeypatch):
+    from h3s import h3s_models_dl as md
+
+    _stub_all(monkeypatch, dit=False)
+    monkeypatch.setattr(relay, "_nodes_present", lambda *ids: False)
+    monkeypatch.setattr(md, "find_installed", lambda folder, names, expected=None: None)
+    dep = relay.dependencies()
+    assert dep["ok"] is False
+    relay_row = next(e for e in dep["engines"] if e["engine"] == "relay")
+    assert any("comfyui-OreX" in m for m in relay_row["missing"])

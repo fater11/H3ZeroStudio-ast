@@ -3312,10 +3312,15 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 if need_video:
                     frames = decode_video(vae, saved["v"].to(device))
                     store.save_master(d, key, saved["v"], frames, fps)
+                    if frozen[i]:
+                        master = os.path.basename(store.master_path(d,key,run_w,run_h))
+                        store.refresh_frozen_media(d,key,[master+".json",master[:-4]+"_last.pt",master])
                     del frames
                 if need_audio:
                     au = decode_audio(audio_vae, saved["a"].to(device), normalize=False)
                     store.save_wave(d, key, au["waveform"][0].cpu(), au["sample_rate"])
+                    if frozen[i]:
+                        store.refresh_frozen_media(d,key,["audio.pt"])
                 if frozen[i]:
                     store.protect_frozen_media(d, key)
                 log(f"Streaming export: restored media for segment {i+1} from AV checkpoint")
@@ -3372,8 +3377,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                         try:
                             images = render_export(encoder)
                         except Exception as gpu_error:
+                            comfy.model_management.throw_exception_if_processing_interrupted()
                             if encoder != "nvenc":
                                 raise
+                            pipe_export.mark_nvenc_failed()
                             log(f"FFmpeg pipe: NVENC failed ({gpu_error}); retrying CPU pipe encoder")
                             notify("warn", msg="NVENC недоступен при экспорте. Продолжаем потоковое сохранение через CPU.")
                             encoder = "cpu"

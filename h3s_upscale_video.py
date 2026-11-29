@@ -162,6 +162,8 @@ def _relay_graph(file, prefix="video/H3_relay", output_resolution="Default", inp
     res = output_resolution if output_resolution in RESOLUTIONS else "Default"
     in_res = input_resolution if input_resolution in RESOLUTIONS else "Default"
     enc = encoder if encoder in ENCODERS else "x264_medium"
+    chunk_frames = _snap(chunk_frames, *CHUNK_RANGE)
+    overlap_frames = min(_snap(overlap_frames, *OVERLAP_RANGE), chunk_frames-CHUNK_STEP)
     names = available()                              # имена берём из списка ComfyUI: подпапка с «\\»
     return {
         "1": {"class_type": "LoadVideo", "inputs": {"file": str(file)}},
@@ -216,6 +218,52 @@ def stage(video):
     shutil.copyfile(src, os.path.join(inp, name))
     return name
 
+
+
+# ---------------------------------------------------------------- зависимости (что ставить пользователю)
+NODE_DEPS = {
+    "relay": [
+        {"name": "RelayVSR Auto Chunked (пак comfyui-OreX)", "kind": "pack",
+         "url": "https://github.com/orex2121/comfyui-OreX",
+         "install": "git clone https://github.com/orex2121/comfyui-OreX custom_nodes/comfyui-OreX",
+         "nodes": (NODE,)},
+        {"name": "Ядро ComfyUI: LoadVideo, SaveVideo, RelayVSR conditioning/decode", "kind": "builtin",
+         "url": "", "install": "обновите ComfyUI до версии с comfy_extras/nodes_wan.py и nodes_video.py",
+         "nodes": ("LoadVideo", "SaveVideo", "RelayVSRConditioning", "VSRDecode")},
+    ],
+    "kandinsky": [
+        {"name": "ComfyUI-KandinskySR (Kandinsky 6.0 Video SR 2.0)", "kind": "pack",
+         "url": "https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR",
+         "install": "git clone https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR custom_nodes/KandinskySR",
+         "nodes": (K_LOADER, K_NODE)},
+        {"name": "Ядро ComfyUI: LoadVideo, SaveVideo", "kind": "builtin", "url": "",
+         "install": "обновите ComfyUI (comfy_extras/nodes_video.py)", "nodes": ("LoadVideo", "SaveVideo")},
+    ],
+}
+MODEL_DEPS = {"relay": ("relay_x2", "relay_vae_x2"),
+              "kandinsky": ("kandinsky_dit_int8", "kandinsky_kvae", "kandinsky_lat_x2", "kandinsky_lat_x4")}
+
+
+def dependencies():
+    """Полный список того, что нужно поставить для каждого движка: и ноды, и файлы моделей."""
+    from . import h3s_models_dl as md
+    out = []
+    for engine, rows in NODE_DEPS.items():
+        nodes = []
+        for row in rows:
+            ok = _nodes_present(*row["nodes"])
+            nodes.append({**{k: v for k, v in row.items() if k != "nodes"}, "ok": ok,
+                          "nodes": list(row["nodes"])})
+        models = []
+        for mid in MODEL_DEPS[engine]:
+            m = md.by_id(mid) or {}
+            installed = md.find_installed(m.get("folder") or "", m.get("filename") or "") if m else None
+            models.append({"id": mid, "label": m.get("label") or mid, "folder": m.get("folder") or "",
+                           "filename": m.get("filename") or "", "size": m.get("size_label") or "",
+                           "optional": bool(m.get("optional")), "ok": bool(installed)})
+        missing = [n["name"] for n in nodes if not n["ok"]] + [f'{m["label"]} ({m["size"]})' for m in models if not m["ok"]]
+        out.append({"engine": engine, "ok": not missing, "nodes": nodes, "models": models, "missing": missing})
+    return {"ok": all(e["ok"] for e in out), "engines": out}
 
 def queue(video, prefix=None, engine="relay", **params):
     """Ставим апскейл в очередь ComfyUI и возвращаем id: ждать в HTTP-обработчике нельзя."""

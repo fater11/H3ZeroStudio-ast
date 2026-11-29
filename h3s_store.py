@@ -294,6 +294,28 @@ def protect_frozen_media(d, key):
             log(f"take {key}: frozen media preservation failed ({exc})")
 
 
+def refresh_frozen_media(d, key, names):
+    """Replace only explicitly repaired protected media, never the frozen AV checkpoint."""
+    if not os.path.isfile(os.path.join(d, "frozen", f"seg_{key}.pt")):
+        return
+    dst = frozen_media_dir(d, key)
+    os.makedirs(dst, exist_ok=True)
+    for name in names:
+        if os.path.basename(name) != name:
+            raise ValueError("invalid frozen media name")
+        source = os.path.join(take_dir(d, key), name)
+        target = os.path.join(dst, name)
+        temp = target + ".repair.part"
+        try:
+            if not os.path.isfile(source):
+                raise FileNotFoundError(source)
+            shutil.copy2(source, temp)
+            os.replace(temp, target)
+        finally:
+            if os.path.isfile(temp):
+                os.remove(temp)
+
+
 def readable_master_path(d, key, w, h):
     p = master_path(d, key, w, h)
     protected = os.path.join(frozen_media_dir(d, key), os.path.basename(p))
