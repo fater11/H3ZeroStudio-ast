@@ -60,5 +60,9 @@ def test_save_dialog_saves_the_ready_prefix_instead_of_demanding_everything():
     # подпись честная: не «весь ролик», если хвост не снят
     assert 'const allLabel = allReady() ? T("Весь ролик") : T("Готовые отрезки");' in menus
     assert "в фильм войдут первые {0} из {1} отрезков" in menus
-    # совместимая сборка собирает целиком — часть с футажом не обещаем
-    assert "if (legacy && doneN < this.p.segments.length) {" in menus
+    # совместимая сборка тоже уважает границу: только первые doneN отрезков, без отказа вовсе
+    assert "if (legacy && doneN < this.p.segments.length) {" not in menus
+    assert "поэтому пойдёт совместимая сборка первых {0} из {1} отрезков" in menus
+    # граница доходит до ядра именно через run.upto (h3s_core.run_items)
+    core = open(os.path.join(ROOT, "h3s_core.py"), encoding="utf-8").read()
+    assert "def run_items(project, items=None):" in core and "return items if u < 0 or u >= len(items) - 1 else items[:u + 1]" in core
