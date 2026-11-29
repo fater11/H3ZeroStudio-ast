@@ -474,12 +474,17 @@ def register():
         b = await request.json()
 
         def work():
+            song = b.get("song") or {}
+            kw = dict(budget=int(b["budget"]) if b.get("budget") else None,
+                      beats=int(b["beats"]) if b.get("beats") else None,
+                      overlap_blocks=int(b.get("overlap_blocks")) if b.get("overlap_blocks") is not None else 1,
+                      ref_images=int(b.get("ref_images") or 0) or len(b.get("refs") or []))
+            if song.get("asset"):        # клип под песню: время берём у трека, а не из формы
+                return series.plan_song(b.get("idea") or "", float(song.get("seconds") or 0) or 30,
+                                        lyrics=str(song.get("lyrics") or ""),
+                                        w=int(b.get("width") or 1344), h=int(b.get("height") or 768), **kw)
             return series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
-                                     w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
-                                     budget=int(b["budget"]) if b.get("budget") else None,
-                                     beats=int(b["beats"]) if b.get("beats") else None,
-                                     overlap_blocks=int(b.get("overlap_blocks")) if b.get("overlap_blocks") is not None else 1,
-                                     ref_images=int(b.get("ref_images") or 0) or len(b.get("refs") or []))
+                                     w=int(b.get("width") or 1344), h=int(b.get("height") or 768), **kw)
         return await _json_call(work)
 
     @routes.post("/h3lab/series/write")
@@ -489,12 +494,20 @@ def register():
         b = await request.json()
 
         def work():
-            plan = b.get("plan") or series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
-                                                      w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
-                                                      budget=int(b["budget"]) if b.get("budget") else None,
-                                                      beats=int(b["beats"]) if b.get("beats") else None,
-                                                      overlap_blocks=int(b.get("overlap_blocks"))
-                                                      if b.get("overlap_blocks") is not None else 1)
+            plan = b.get("plan")
+            if not plan:
+                song = b.get("song") or {}
+                if song.get("asset"):
+                    plan = series.plan_song(b.get("idea") or "", float(song.get("seconds") or 0) or 30,
+                                            lyrics=str(song.get("lyrics") or ""),
+                                            w=int(b.get("width") or 1344), h=int(b.get("height") or 768))
+                else:
+                    plan = series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
+                                             w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
+                                             budget=int(b["budget"]) if b.get("budget") else None,
+                                             beats=int(b["beats"]) if b.get("beats") else None,
+                                             overlap_blocks=int(b.get("overlap_blocks"))
+                                             if b.get("overlap_blocks") is not None else 1)
             fetch = None
             if b.get("api_model") and b.get("use_llm", True):
                 def fetch(messages):
@@ -518,7 +531,8 @@ def register():
                                        # предыдущий отрезок уже написан: он и есть контекст продолжения
                                        previous_prompt=str(b.get("previous_prompt") or ""),
                                        allow_fallback=b.get("allow_fallback", True),
-                                       only=int(only) if only is not None else None)
+                                       only=int(only) if only is not None else None,
+                                       song=dict(b.get("song") or {}) or None)
         return await _json_call(work)
 
     @routes.post("/h3lab/series/project")
@@ -538,7 +552,8 @@ def register():
                                            refs=list(b.get("refs") or []),
                                            assets=list(b.get("assets") or []),
                                            cards=list(b.get("cards") or []),
-                                           card_snaps=dict(b.get("card_snaps") or {}))
+                                           card_snaps=dict(b.get("card_snaps") or {}),
+                                           song=dict(b.get("song") or {}) or None)
             saved = None
             if b.get("save"):
                 saved = lib.project_save(project, {"name": project["name"], "series": True})

@@ -4,6 +4,9 @@
 import { T } from "./h3s_i18n.js";
 
 const CSS_ID = "h3l-series-css";
+// типы планов кадра в клипе под песню (зеркало h3s_series.SHOTS)
+const shotLabel = (shot) => shot === "close" ? T("крупный план") : shot === "medium" ? T("средний план")
+  : shot === "wide" ? T("общий план") : shot === "detail" ? T("деталь") : "";
 
 export function installSeries(Editor, { C, h, ICON }) {
   const ensureStyle = () => {
@@ -51,7 +54,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       this.root.append(page);
       const [w, hh] = C.resolution(this.p.settings);
       this.srState = { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, refIds: [],
-                       cardIds: [], cardSnaps: {},
+                       cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "ru",
                        style: "", sound: "", extra: "", useLlm: true, plan: null, written: null, shot: 0,
                        report: "", project: null };
       this.srRender();
@@ -102,8 +105,29 @@ export function installSeries(Editor, { C, h, ICON }) {
             this.srRender();
           } }, on ? `★ ${c.name || c.id}` : (c.name || c.id));
       }) : [h("div", { class: "rep" }, T("В библиотеке нет персонажей — создайте их в разделе «Персонажи»"))]));
+      // Клип под песню: трек задаёт длительность, текст — что поётся в каждом отрезке.
+      const songAssets = (this.p.assets || []).filter((a) => a.category === "audio");
+      const songAsset = songAssets.find((a) => a.id === st.songId) || null;
+      const songSec = songAsset ? Number(songAsset.duration || 0) : 0;
+      const songBlock = [
+        h("b", null, T("Клип под песню")),
+        h("select", { class: "h3l-sel", onchange: (e) => { st.songId = e.target.value; st.plan = null; this.srRender(); } },
+          h("option", { value: "" }, T("Нет — обычная серия")),
+          ...songAssets.map((a) => h("option", { value: a.id, selected: a.id === st.songId },
+            T("{0} · {1} с", a.name || a.file, Math.round(Number(a.duration || 0)))))),
+        ...(songAsset ? [
+          h("div", { class: "rep" }, T("Длительность взята у трека: {0} с. Видео идёт за звуком, липсинк по тексту.", songSec)),
+          h("textarea", { class: "h3l-in", rows: "6", value: st.lyrics,
+            placeholder: T("Строки песни, по строке на фразу. Метка [1:05] задаёт время строки, [Припев] — раздел"),
+            oninput: (e) => { st.lyrics = e.target.value; } }),
+          field(T("Язык вокала"), h("select", { class: "h3l-sel", onchange: (e) => { st.vocalLang = e.target.value; } },
+            ...[["ru", "Русский"], ["en", "English"], ["th", "ไทย"], ["zh", "中文"], ["ko", "한국어"], ["es", "Español"]]
+              .map(([v, t]) => h("option", { value: v, selected: v === st.vocalLang }, t)))),
+        ] : [h("div", { class: "rep" }, T("Выберите трек из аудио-ассетов проекта: план построится по длине песни, припев — крупный план, остальное чередуется."))]),
+      ];
       const plan = st.plan;
       const ideaCol = h("div", { class: "h3l-sr-col" },
+        ...songBlock,
         h("b", null, T("Идея")),
         area(st.idea, (v) => { st.idea = v; }),
         field(T("Длительность, с"), num(st.seconds, (v) => { st.seconds = Number(v) || 30; })),
@@ -136,6 +160,8 @@ export function installSeries(Editor, { C, h, ICON }) {
           h("td", null, b.seconds.toFixed(1)), h("td", null, `${b.frames}`),
           h("td", null, `${b.overlap_blocks || 0}`),
           h("td", null, `${Math.round(b.tokens / 1000)}k`),
+          h("td", null, b.shot ? shotLabel(b.shot) : ""),
+          h("td", null, (b.lyrics || []).length ? String((b.lyrics || []).length) : ""),
           h("td", { class: b.tokens > plan.budget ? "err" : "ok" }, b.link === "extend" ? T("продолжение") : T("стык"))));
       });
       const seg = st.written ? st.written.segments[st.shot] : null;
@@ -143,7 +169,8 @@ export function installSeries(Editor, { C, h, ICON }) {
         h("b", null, T("Отрезки и промты")),
         plan ? h("table", null, h("thead", null, h("tr", null, h("th", null, "#"), h("th", null, T("Роль")),
           h("th", null, T("Секунды")), h("th", null, T("Кадры")), h("th", null, T("Перекрытие")),
-          h("th", null, T("Токены")), h("th", null, T("Связь")))), h("tbody", null, ...rows))
+          h("th", null, T("Токены")), h("th", null, T("План кадра")), h("th", null, T("Строк")),
+          h("th", null, T("Связь")))), h("tbody", null, ...rows))
           : h("div", { class: "rep" }, T("Нажмите «План отрезков»")),
         h("div", null,
           h("button", { onclick: () => this.srProject(false) }, T("Создать проект")),
@@ -166,6 +193,15 @@ export function installSeries(Editor, { C, h, ICON }) {
       catch (e) { this.toast(String(e.message || e), true); }
     },
 
+    /** Песня для сервера: {asset, seconds, lyrics, lang} или null в обычной серии. */
+    srSong() {
+      const st = this.srState, a = (this.p.assets || []).find((x) => x.category === "audio" && x.id === st.songId);
+      if (!a) return null;
+      return { asset: a.id, name: a.name || a.file, file: a.file, subfolder: a.subfolder || "",
+               type: a.type || "input", seconds: Number(a.duration || 0) || undefined,
+               lyrics: st.lyrics || "", lang: st.vocalLang || "ru" };
+    },
+
     // Метки серии: <Picture n> для картинок-референсов, затем <Video n> для видео,
     // дальше карточки персонажей — их изображения продолжают нумерацию картинок.
     srNotes() {
@@ -185,9 +221,11 @@ export function installSeries(Editor, { C, h, ICON }) {
 
     srPayload() {
       const st = this.srState;
-      return { idea: st.idea, seconds: st.seconds, width: st.width, height: st.height,
+      const song = this.srSong();
+      return { idea: st.idea, seconds: song ? song.seconds : st.seconds, width: st.width, height: st.height,
                beats: st.beats || undefined, overlap_blocks: st.overlap,
-               refs: st.refIds, cards: st.cardIds, ref_images: st.refIds.length + st.cardIds.length };
+               refs: st.refIds, cards: st.cardIds, ref_images: st.refIds.length + st.cardIds.length,
+               ...(song ? { song } : {}) };
     },
 
     async srPlan() {
@@ -214,6 +252,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const body = { plan: st.plan, idea: st.idea, style: st.style, sound: st.sound, extra: st.extra,
                      only: k, use_llm: useLlm !== false, allow_fallback: false,
                      refs: st.refIds, ref_notes: refNotes,
+                     song: this.srSong() || undefined,
                      api_base: cfg.api_base, api_key: cfg.api_key, api_model: cfg.api_model,
                      temperature: cfg.temperature, max_tokens: cap,
                      stream_timeout: cfg.stream_timeout };
@@ -282,7 +321,8 @@ export function installSeries(Editor, { C, h, ICON }) {
           settings: this.p.settings, name: (st.idea || "").slice(0, 60) || undefined, save: !!save,
           refs: st.refIds,
           assets: (this.p.assets || []).filter((a) => st.refIds.includes(a.id)),
-          cards: st.cardIds.map((id) => ({ id, w: 1, on: true })), card_snaps: st.cardSnaps });
+          cards: st.cardIds.map((id) => ({ id, w: 1, on: true })), card_snaps: st.cardSnaps,
+          song: this.srSong() || undefined });
         st.project = d.project;
         st.report = save ? T("Проект сохранён: {0}", d.saved.id) : T("Проект создан (не сохранён)");
       } catch (e) { st.report = String(e.message || e); }

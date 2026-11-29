@@ -87,6 +87,131 @@ def plan_beats(idea, seconds, w=1344, h=768, budget=None, overlap_blocks=1, beat
             "over_budget": [b["index"] for b in beats_out if b["tokens"] > budget]}
 
 
+# ---------------------------------------------------------------- клип под песню
+# Планы кадра: припев — лицо крупно (хук), остальное чередуется, чтобы клип не был одним планом.
+SHOTS = ("close", "medium", "wide", "detail")
+SHOT_TEXT = {
+    "close": "a close-up of the performer singing straight into the lens, the mouth clearly visible and in "
+             "time with the words",
+    "medium": "a medium shot: the performer in the middle of the space around them, still lip-syncing",
+    "wide": "a wide shot: the performer smaller inside the space, the room or street around them visible",
+    "detail": "a detail shot away from the face - hands, an instrument, a surface - moving with the beat",
+}
+CHORUS = ("припев", "chorus", "refrain", "hook", "chorus:", "припев:")
+_LT = re.compile(r"^\[(\d{1,2}):(\d{1,2}(?:\.\d+)?)\]\s*(.*)$")
+_LS = re.compile(r"^\[(.+?)\]$")
+
+
+def parse_lyrics(text, seconds):
+    """Строки песни по времени: [(start, end, line, section)].
+
+    Метка вида `[1:05]` задаёт начало строки, `[Припев]` (не время) переключает раздел.
+    Строки без меток делятся равномерно по всей длительности — другого ориентира у нас нет.
+    """
+    total = max(0.1, float(seconds))
+    rows, section = [], ""
+    for raw in str(text or "").splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        m = _LT.match(s)
+        if m:                                              # «[1:05] текст» — метка времени и, если есть, строка
+            at = int(m.group(1)) * 60 + float(m.group(2))
+            rest = (m.group(3) or "").strip()
+            rows.append([at, rest or None, section, None] if rest else [at, None, section, None])
+            continue
+        m = _LS.match(s)
+        if m and not any(ch.isdigit() for ch in m.group(1)):
+            section = m.group(1).strip()
+            continue
+        rows.append([None, s, section, None])
+    pending = [r for r in rows if r[1] is None]              # метка без текста: время для следующей строки
+    if pending:
+        for i, r in enumerate(rows):
+            if r[1] is None and i + 1 < len(rows) and rows[i + 1][1] is not None and rows[i + 1][0] is None:
+                rows[i + 1][0] = r[0]
+        rows = [r for r in rows if r[1] is not None]
+    if not rows:
+        return []
+    if all(r[0] is None for r in rows):                    # меток нет — делим время ровно
+        step = total / len(rows)
+        for i, r in enumerate(rows):
+            r[0] = i * step
+    else:                                                  # между метками — по числу строк
+        known = [i for i, r in enumerate(rows) if r[0] is not None]
+        for k, i in enumerate(known):
+            lo = rows[i][0]
+            hi = rows[known[k + 1]][0] if k + 1 < len(known) else total
+            gap = [j for j in range(i + 1, (known[k + 1] if k + 1 < len(known) else len(rows)))]
+            if not gap:
+                continue
+            step = (hi - lo) / (len(gap) + 1)
+            for n, j in enumerate(gap, 1):
+                rows[j][0] = lo + step * n
+        for r in rows:                                     # строки до первой метки
+            if r[0] is None:
+                r[0] = 0.0
+    out = []
+    for i, r in enumerate(rows):
+        nxt = rows[i + 1][0] if i + 1 < len(rows) else total
+        out.append((max(0.0, min(float(r[0]), total)), max(0.0, min(float(nxt), total)), r[1], r[2]))
+    return out
+
+
+def song_shots(beats, lyrics):
+    """Тип плана на отрезок: по припеву — лицо крупно, иначе чередование; два одинаковых плана рядом не стоят."""
+    chorus = [any(w in str(sec).lower() for w in CHORUS) for _, _, _, sec in lyrics] or []
+    pool = ("medium", "wide", "detail")
+    shots, k, prev = [], 0, ""
+    for b in beats:
+        lo, hi = b["start_frame"] / core.FPS, (b["start_frame"] + b["new_frames"]) / core.FPS
+        secs = {str(sec).lower() for st, en, _, sec in lyrics if en > lo and st < hi}
+        want = "close" if any(any(w in s for w in CHORUS) for s in secs) else pool[k % len(pool)]
+        if not any(any(w in s for w in CHORUS) for s in secs):
+            k += 1
+        if want == prev == "close":                        # два крупных подряд в припеве — берём средний
+            want = "medium"
+        elif want == prev:
+            k += 1
+            want = pool[k % len(pool)]
+        shots.append(want)
+        prev = want
+    return shots, chorus
+
+
+def lines_for(beat, lyrics):
+    """Строки, которые начинаются в этом отрезке: строка живёт в одном отрезке, а не во всех, куда попала."""
+    lo, hi = beat["start_frame"] / core.FPS, (beat["start_frame"] + beat["new_frames"]) / core.FPS
+    return [{"t": round(st, 2), "text": line} for st, en, line, _ in lyrics if lo <= st < hi]
+
+
+def plan_song(idea, seconds, lyrics="", w=1344, h=768, **kw):
+    """План серии по длительности песни + раскладка планов кадра и строк по отрезкам."""
+    plan = plan_beats(idea, seconds, w=w, h=h, **kw)
+    lines = parse_lyrics(lyrics, plan["seconds"])
+    shots, chorus = song_shots(plan["beats"], lines)
+    for b, shot in zip(plan["beats"], shots):
+        b["shot"] = shot
+        b["lyrics"] = lines_for(b, lines)
+    plan["song"] = {"seconds": plan["seconds"], "lines": len(lines),
+                    "sections": sorted({sec for _, _, _, sec in lines if sec}),
+                    "chorus_beats": [b["index"] for b, c in zip(plan["beats"], chorus) if c]}
+    return plan
+
+
+SONG_RULES = """
+SONG MODE (this film is a music clip under a FIXED audio track):
+- The sound is already recorded and locked to the timeline: never invent another song, another singer or a
+  different voice. In overall_soundscape only describe what the room adds on top (breath, cloth, room tone);
+  non_diegetic_music is N/A - the track itself is the music.
+- The performer sings: the mouth moves with the words of this segment, the lips are visible whenever the framing
+  allows it, the body rides the beat instead of a walk-on. Never write that the person speaks the line.
+- The framing of this segment is FIXED by the plan below: honour it, do not change the shot type mid-segment.
+- Song language in the shot: {song_lang}.
+- Lines sung in this segment, with their local time (write them into the action as they are, do not translate):
+{song_lines}
+"""
+
 CONTRACT = """You write English MiniMax H3 REF2VA prompts for a chain of segments that must play as ONE
 unbroken shot: every segment continues the one before it, and the finished film must show no visible join.
 The rules are the pack's own Long Take writer skill (forge_data/styles/minimax_h3_long_take.json).
@@ -147,7 +272,8 @@ ANSWER_TEXT = ("Answer with the FINISHED PROMPT ONLY, as plain text: no JSON, no
                "non_diegetic_music:\nN/A")
 
 
-def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only=None, previous_prompt=""):
+def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only=None, previous_prompt="",
+                    song=None):
     """Задание писателю: идея + посчитанные отрезки + наш контракт формата.
 
     `only` — писать промт одного отрезка (индекс): так длинная серия не зависит от одного длинного ответа,
@@ -167,6 +293,10 @@ def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only
         link = "продолжение предыдущего (перекрытие {0} кадр.)".format(b["overlap"]) if b["overlap"] else "начало ролика, жёсткий старт"
         lines.append(f"  {b['index'] + 1}. {b['seconds']:.1f} с ({b['new_frames']} новых кадров, {b['frames']} всего), "
                      f"роль: {b['role']}, связь: {link}")
+        if song:
+            lines.append(f"    кадр: {b.get('shot', 'medium')} — {SHOT_TEXT.get(b.get('shot'), SHOT_TEXT['medium'])}")
+            for ln in b.get("lyrics") or []:
+                lines.append(f"    поёт на {ln['t']:.2f} с: {ln['text']}")
     if extra:
         lines.append(f"Дополнительно: {extra}")
     # no str.format here: the contract itself shows a JSON object, so its braces are not placeholders
@@ -177,6 +307,12 @@ def writer_messages(idea, plan, style="", refs=(), language="ru", extra="", only
             .replace("{new_frames}", str(beats[only]["new_frames"]) if only is not None
                      else " / ".join(str(b["new_frames"]) for b in beats))
             .replace("{link_hint}", "продолжение" if len(beats) > 1 else "начало"))
+    if song:
+        mine = beats[only]["lyrics"] if only is not None else [ln for b in beats for ln in (b.get("lyrics") or [])]
+        sung = "\n".join(f"  {ln['t']:.2f} s - {ln['text']}" for ln in mine) or "  (no words in this segment: the " \
+               "track is instrumental here, sing nothing, keep the lips still)"
+        head += "\n" + (SONG_RULES.replace("{song_lang}", str(song.get("lang") or "the language of the track"))
+                         .replace("{song_lines}", sung))
     if only is not None:
         head += f"\n\nWrite SEGMENT {only + 1} of {len(beats)} ONLY."
         slices = _idea_beats(plan["idea"] or idea, len(beats))
@@ -459,7 +595,7 @@ def english_or_placeholder(text):
     return line, False
 
 
-def fallback_prompts(plan, style="", sound="", voice="", refs=()):
+def fallback_prompts(plan, style="", sound="", voice="", refs=(), song=None):
     """Шаблонный писатель: серия собирается без LLM (промты в формате H3, по отрезку на шаг).
 
     Промт собран как пресеты пака: `subject_definitions` → `summary` с `[reference generation]` →
@@ -485,6 +621,8 @@ def fallback_prompts(plan, style="", sound="", voice="", refs=()):
             beat_text = ("Replace this line with the English description of this part of the action, keeping "
                          "the same subject, wardrobe and light as every other part of the film.")
         # блок продолжения: первые ~3 секунды — только продолжение уже идущего кадра, без новых предметов
+        shot_line = (" " + SHOT_TEXT.get(b.get("shot"), SHOT_TEXT["medium"]).capitalize() + ".") if song else ""
+        sung = "; ".join(f"{ln['t']:.2f}s: {ln['text']}" for ln in (b.get("lyrics") or [])) if song else ""
         opening = ("[Shot 1] The video opens already in progress, mid-motion. The camera holds exactly the "
                    "position, height and distance it already has, and the person keeps moving at exactly the same "
                    "pace through the space they are already in, the light on them unchanged. For the first three "
@@ -510,11 +648,14 @@ def fallback_prompts(plan, style="", sound="", voice="", refs=()):
             "detailed_description:",
             style_line or "Live-action, cinematic, real-time speed. Natural light, fine film grain, stable "
                           "framing, a hand-held texture that stays calm.",
-            f"{opening} {beat_text} {closing}",
+            f"{opening}{shot_line} {beat_text} {closing}",
             "The person's hands, gaze and breathing carry the action: unhurried, deliberate, physically "
             "believable, with no extra people entering the frame.",
             "overall_soundscape:",
-            sound_line or "The quiet ambience of the room and the small sounds the action itself makes.",
+            (song and ("The recorded track carries the sound: only the room adds breath, cloth and room tone on "
+                       "top of it" + (f", the lips move with the words ({sung})" if sung else
+                                      ", the track is instrumental here and the lips stay still"))) 
+            or sound_line or "The quiet ambience of the room and the small sounds the action itself makes.",
             "non_diegetic_music:",
             "N/A",
         ]
@@ -535,17 +676,17 @@ def fallback_prompts(plan, style="", sound="", voice="", refs=()):
 
 
 def write_series(plan, fetch=None, style="", refs=(), language="ru", extra="", sound="", allow_fallback=True,
-                 only=None, previous_prompt=""):
+                 only=None, previous_prompt="", song=None):
     """Промты для серии: писателем (если он есть) или шаблоном; при сбое писателя — шаблон и причина.
 
     `fetch(messages) -> текст ответа` — любая функция вызова модели, поэтому логика проверяется без LLM.
     `only` — писать промт одного отрезка: длинная серия не зависит от одного длинного ответа.
     """
     messages = writer_messages(plan["idea"], plan, style=style, refs=refs, language=language, extra=extra,
-                               only=only, previous_prompt=previous_prompt)
+                               only=only, previous_prompt=previous_prompt, song=song)
 
     def template(index=None):
-        full = fallback_prompts(plan, style=style, sound=sound, refs=refs)
+        full = fallback_prompts(plan, style=style, sound=sound, refs=refs, song=song)
         if index is None:
             return full
         one = next((s for s in full["segments"] if s["index"] == int(index)), None)
@@ -584,7 +725,7 @@ def _is_draft(segment):
 
 
 def build_project(plan, written, settings=None, name=None, existing=None, refs=None, assets=None,
-                  cards=None, card_snaps=None):
+                  cards=None, card_snaps=None, song=None):
     """Серия → обычный проект пака: отрезки со связью, перекрытием и промтами.
 
     `existing` — уже сохранённый проект этой же серии: если раскладка отрезков та же, а новый промт
@@ -625,6 +766,12 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     wanted = {str(r) for r in ref_ids}
     keep_assets = [{k: a.get(k) for k in ("id", "name", "file", "subfolder", "type", "category")}
                    for a in (assets or []) if str(a.get("id")) in wanted]
+    # трек песни тоже живёт в ассетах проекта: без него нормализация выбрасывает клип с дорожки
+    if song and song.get("asset") and song.get("file"):
+        keep_assets.append({"id": str(song["asset"]), "name": str(song.get("name") or song["file"]),
+                            "file": str(song["file"]), "subfolder": str(song.get("subfolder") or ""),
+                            "type": str(song.get("type") or "input"), "category": "audio",
+                            "duration": float(song.get("seconds") or 0.0)})
     # Персонажи-карточки: на отрезки идут ссылки (id/вес/вкл), а в проект — снимки из библиотеки.
     # Снимок и есть то, чем пользуется генерация, поэтому файлы копировать не нужно.
     card_refs = core.normalize_card_refs([{"id": c} if isinstance(c, str) else c for c in (cards or [])])
@@ -634,6 +781,11 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
                "name": name or (written or {}).get("title") or plan["idea"][:60] or "Серия",
                "settings": dict(settings or {}), "segments": segments, "assets": keep_assets,
                "cards": {k: dict(v) for k, v in snaps.items()},
+               # песня живёт на дорожке 0: звук зафиксирован в аудио-латентe, видео идёт за ним
+               **({"audio": {"clips": [{"id": "a1", "asset": str(song["asset"]), "lane": 0, "start": 0.0,
+                                        "in": 0.0, "length": float(song.get("seconds") or 0.0),
+                                        "volume": 1.0, "fade_in": 0.0, "fade_out": 0.0}]}}
+                  if song and song.get("asset") else {}),
                "stats": {"series": {"idea": plan["idea"], "logline": (written or {}).get("logline") or "",
                                     "beats": len(plan["beats"]), "seconds": plan["seconds"],
                                     "budget": plan["budget"]}},

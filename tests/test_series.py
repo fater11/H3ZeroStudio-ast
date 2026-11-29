@@ -493,3 +493,54 @@ def test_character_cards_reach_the_project_and_every_segment():
     # карточка без снимка (нет в библиотеке) не попадает на отрезки: иначе метка не разрешится
     lonely = S.build_project(plan, written, cards=["c1", "gone"], card_snaps=snaps)
     assert all([c["id"] for c in seg["cards"]] == ["c1"] for seg in lonely["segments"])
+
+# ---------------------------------------------------------------- клип под песню
+
+def test_song_plan_takes_its_length_from_the_track():
+    """План по песне: сумма отрезков равна длительности трека, планы кадра чередуются."""
+    plan = S.plan_song("Певица на крыше на рассвете", 180, lyrics="", w=768, h=1344, budget=200_000)
+    assert abs(plan["seconds"] - 180) < 0.2
+    shots = [b["shot"] for b in plan["beats"]]
+    assert len(shots) == len(plan["beats"]) > 5
+    assert set(shots) <= set(S.SHOTS)
+    assert all(a != b for a, b in zip(shots, shots[1:])), f"два одинаковых плана подряд: {shots}"
+    assert all(b["lyrics"] == [] for b in plan["beats"])          # без текста — по звуку
+
+
+def test_lyrics_are_placed_on_the_timeline():
+    """Строки с метками времени встают на своё время, раздел [Припев] даёт крупный план."""
+    text = "[0:00] Первый куплет пою\nвторой строкой\n[1:05] Припев начинается\n[Припев]\nГромче пою"
+    lines = S.parse_lyrics(text, 120)
+    assert [ln[2] for ln in lines] == ["Первый куплет пою", "второй строкой", "Припев начинается", "Громче пою"]
+    assert abs(lines[0][0] - 0) < 1e-9 and abs(lines[2][0] - 65) < 1e-6
+    assert lines[3][3] == "Припев"                                   # раздел подхватился со следующей строки
+    # без меток время делится ровно
+    even = S.parse_lyrics("раз\nдва\nтри\nчетыре", 40)
+    assert [round(ln[0], 3) for ln in even] == [0.0, 10.0, 20.0, 30.0]
+
+    plan = S.plan_song("clip", 120, lyrics=text, w=768, h=1344, budget=200_000)
+    assert plan["song"]["lines"] == 4 and "Припев" in plan["song"]["sections"]
+    assert plan["song"]["chorus_beats"], "в припеве должен быть хотя бы один крупный план"
+    placed = [ln["text"] for b in plan["beats"] for ln in b["lyrics"]]
+    assert placed == ["Первый куплет пою", "второй строкой", "Припев начинается", "Громче пою"]
+    for b in plan["beats"]:
+        if b["index"] in plan["song"]["chorus_beats"]:
+            assert b["shot"] in ("close", "medium")
+
+
+def test_song_project_locks_the_track_and_the_writer_sings():
+    """Проект получает песню на дорожке 0 (звук зафиксирован), промты пишутся про пение."""
+    plan = S.plan_song("clip", 60, lyrics="[0:00] пою\n[0:10] ещё пою", w=768, h=1344, budget=200_000)
+    written = {"segments": [{"index": b["index"], "prompt": good_prompt()} for b in plan["beats"]]}
+    project = S.build_project(plan, written, song={"asset": "au_song", "seconds": 60, "file": "song.mp3",
+                                                   "name": "Песня"})
+    clips = project["audio"]["clips"]
+    assert len(clips) == 1 and clips[0]["asset"] == "au_song" and clips[0]["lane"] == 0
+    assert abs(clips[0]["length"] - 60) < 0.01
+
+    msg = S.writer_messages(plan["idea"], plan, song={"lang": "ru"})[0]["content"]
+    assert "FIXED audio track" in msg and "N/A" in msg and "sing" in msg
+    body = S.writer_messages(plan["idea"], plan, song={"lang": "ru"})[1]["content"]
+    assert "пою" in body and "кадр:" in body
+    tmpl = S.fallback_prompts(plan, song={"lang": "ru"})["segments"][0]["prompt"]
+    assert "recorded track carries the sound" in tmpl
