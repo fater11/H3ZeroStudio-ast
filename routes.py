@@ -1297,6 +1297,8 @@ def register():
             return web.json_response({"ok": True, "data": await asyncio.get_running_loop().run_in_executor(None, fn, *args)})
         except FileNotFoundError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=404)
+        except KeyError as e:                     # str(KeyError(259)) — это «259»: показываем как есть
+            return web.json_response({"ok": False, "error": f"внутренняя ошибка ключа {e!r}"}, status=400)
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 

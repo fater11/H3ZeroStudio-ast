@@ -66,3 +66,22 @@ def test_series_ui_offers_split_and_merge():
     assert "srSplitBeat(" in js and "srInsertSeam(" in js and "srDropSeam(" in js
     assert "＋ стык" in js and "✕ стык" in js
     assert "st.beats = list.length + 1" in js      # число отрезков едет вместе с ручными границами
+
+
+def test_seams_with_many_segments_do_not_crash_on_the_last_boundary():
+    """План на 16 отрезков падал KeyError(259): штраф за стык искали и на самом конце песни."""
+    from h3s import h3s_song_split as ss
+
+    words = [{"word": "w", "start": round(0.4 * i, 2), "end": round(0.4 * i + 0.25, 2)} for i in range(456)]
+    total = 259
+    sizes = ss.choose_blocks(total, 16, 24, 7, words, min_pause=0.35)
+    assert sum(sizes) == total and len(sizes) == 16
+
+
+def test_plan_with_16_segments_on_a_long_song_builds():
+    from h3s import h3s_series as sr
+
+    words = [{"word": "w", "start": round(0.4 * i, 2), "end": round(0.4 * i + 0.25, 2)} for i in range(456)]
+    plan = sr.plan_song("клип", 183.408, w=960, h=544, split_mode="vocal", word_timestamps=words,
+                        min_pause=0.35, beats=16, link_mode="mixed", overlap_blocks=1, cut_every=3)
+    assert len(plan["beats"]) == 16

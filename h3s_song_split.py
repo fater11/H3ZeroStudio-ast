@@ -85,7 +85,8 @@ def choose_blocks(total_blocks, parts, limit, min_blocks, words, min_pause=0.35,
         raise ValueError("Серия: невозможно уложить отрезки в ограничения H3")
     seam_penalties = {}
     if words:
-        for pos in range(1, total_blocks):
+        # границы перебираются и на самом конце (pos == total_blocks), иначе KeyError на последней точке
+        for pos in range(1, total_blocks + 1):
             gap = gap_at(words, pos * 17 / fps, min_pause)
             seam_penalties[pos] = (-12.0 - min(3.0, gap["gap"])) if gap["safe"] else 11.0
     dp = {(0, 0): (0.0, ())}
