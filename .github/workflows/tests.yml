@@ -1,0 +1,55 @@
+name: tests
+
+# Полный набор требует torch, ComfyUI и GPU — он живёт на машине разработчика.
+# Здесь: синтаксис Python/JS и автообновление счётчика тестов в README.
+on:
+  push:
+    branches: [main]
+    paths: ["tests/**", "web/js/**", "*.py", "tools/**", ".github/workflows/tests.yml"]
+  pull_request:
+    paths: ["tests/**", "web/js/**", "*.py", "tools/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python syntax
+        run: python -m compileall -q h3s_*.py routes.py nodes.py __init__.py tools
+      - name: JS syntax
+        run: |
+          fail=0
+          for f in web/js/*.js web/js/v6/*.js; do
+            node --check "$f" || fail=1
+          done
+          exit $fail
+
+  badge:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Recount tests in README
+        run: python tools/tests_badge.py --ast-only --write
+      - name: Commit the fresh count
+        run: |
+          if git diff --quiet README.md; then echo "README уже актуален"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "docs: refresh the test count in README"
+          git push

@@ -51,7 +51,7 @@ editor._pendingVideoSave = {
   fail: (error) => { throw error; },
 };
 editor.generate = (opts) => {
-  assert.deepEqual(opts, { operation: "assemble", upto: 1 });
+  assert.deepEqual(opts, { operation: "assemble", upto: 1, pipe: true });
   assemblies++;
   return Promise.resolve();
 };
@@ -62,6 +62,21 @@ assert.equal(assemblies, 1, "Lab colour must queue exactly one assembly");
 editor.continuePendingVideoSave({ operation: "assemble", full });
 await Promise.resolve();
 assert.equal(exported, 2, "Colour + assembly must still trigger selected-folder export");
+
+// Explicitly disabled pipe output must survive the colour-to-assembly transition.
+editor._pendingVideoSave = {
+  stage: "colour", upto: 0, pipe: false,
+  fail: (error) => { throw error; },
+};
+editor.generate = (opts) => {
+  assert.deepEqual(opts, { operation: "assemble", upto: 0, pipe: false });
+  assemblies++;
+  return Promise.resolve();
+};
+editor.continuePendingVideoSave({ operation: "colour" });
+await Promise.resolve();
+assert.equal(assemblies, 2, "Explicit non-pipe assembly must be queued once");
+editor._pendingVideoSave = null;
 
 console.log("Targeted clip chain and Save Video completion fallback: PASS");
 

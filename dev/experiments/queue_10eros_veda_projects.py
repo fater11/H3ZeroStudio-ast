@@ -1,20 +1,26 @@
-"""Queue cloned Lab projects on 10Eros pi-H3 + VEDA without altering originals."""
+"""Одноразовый опыт: клонировать проекты на 10Eros pi-H3 + VEDA и поставить их в очередь.
+
+Не запускается автоматически и ничего не знает про конкретные проекты: источник, приёмник,
+число шагов и ожидаемое число отрезков задаются флагами:
+
+  python dev/experiments/queue_10eros_veda_projects.py \
+      --task <исходный-id>:<новый-id>:<шаги>:<отрезков> [--task …] [--commit]
+
+Без --commit только проверяет и печатает, что было бы поставлено. Нужен живой ComfyUI.
+"""
+import argparse
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-API = "http://127.0.0.1:8188"
-MODEL = r"video\H3\10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+API = os.environ.get("H3LAB_API", "http://127.0.0.1:8188")
 VEDA = "minimax_h3_r2va_veda_preview_fp8.safetensors"
-ROOT = Path(r"H:\ComfyUI-Easy-Install\ComfyUI")
+MODEL = ""          # задаётся --model (путь внутри models/diffusion_models)
+ROOT = Path(os.environ.get("COMFYUI_PATH") or Path(__file__).resolve().parents[3])
 STATUS = Path(__file__).with_name("queue_10eros_veda_projects_status.json")
-TASKS = [
-    ("pbjfes7k2s5", "q_dance_10eros_pi2_veda_20261123", 2, 6),
-    ("pbjfes7k2s5", "q_dance_10eros_pi4_veda_20261123", 4, 6),
-    ("kotel_ep01_v2", "q_kotel_v2_10eros_pi4_veda_20261123", 4, 26),
-]
 
 def api(path, payload=None):
     raw = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -76,16 +82,39 @@ def build(source_id, dest_id, steps, expected):
 def commit_record(record):
     STATUS.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
 
+def parse_tasks(values):
+    """[«SRC:DEST:STEPS:SEGMENTS», …] -> [(src, dest, steps, segments), …] без дефолтов."""
+    out = []
+    for v in values:
+        parts = str(v).split(":")
+        if len(parts) != 4 or not all(parts):
+            raise SystemExit("--task ждёт SRC:DEST:STEPS:SEGMENTS, получено " + repr(v))
+        src, dest, steps, segs = parts
+        out.append((src, dest, int(steps), int(segs)))
+    return out
+
+
 def main():
+    global MODEL, ROOT, STATUS
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--task", action="append", required=True, metavar="SRC:DEST:STEPS:SEGMENTS",
+                    help="какой проект клонировать, под каким именем, сколько шагов, сколько отрезков ожидается")
+    ap.add_argument("--model", required=True, help="файл модели внутри models/diffusion_models, напр. video/H3/<файл>.safetensors")
+    ap.add_argument("--root", default=str(ROOT), help="папка ComfyUI (по умолчанию COMFYUI_PATH или путь от файла)")
+    ap.add_argument("--status", default=str(STATUS), help="где держать записи о поставленных в очередь заданиях")
+    ap.add_argument("--commit", action="store_true", help="без флага — только проверка и печать")
+    args = ap.parse_args()
+    MODEL, ROOT, STATUS = str(args.model).replace("/", os.sep), Path(args.root), Path(args.status)
+    tasks = parse_tasks(args.task)
     if not (ROOT / "models" / "diffusion_models" / MODEL).is_file():
         raise FileNotFoundError(MODEL)
-    prepared = [build(*task) for task in TASKS]
+    prepared = [build(*task) for task in tasks]
     for p in prepared:
         print("CHECK", json.dumps({"id": p["id"], "segments": len(p["segments"]),
               "steps": p["settings"]["steps"], "piflow_steps": p["settings"]["piflow_steps"],
               "veda": p["settings"]["accel"]["veda"],
               "model": next(iter(p["model_presets"].values()))["model"]}, ensure_ascii=True), flush=True)
-    if "--commit" not in sys.argv:
+    if not args.commit:
         print("DRY_RUN_OK", flush=True)
         return
     record = json.loads(STATUS.read_text("utf-8")) if STATUS.exists() else {}

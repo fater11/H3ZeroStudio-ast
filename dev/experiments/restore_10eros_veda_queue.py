@@ -1,18 +1,30 @@
-"""Restore the three prepared jobs after a ComfyUI restart; keep active work running."""
+"""Переставить в очередь уже подготовленные задания после рестарта ComfyUI.
+
+Не запускается автоматически; проекты задаются флагами, чтобы скрипт не был привязан
+к конкретным (и уже удалённым) id:
+
+  python dev/experiments/restore_10eros_veda_queue.py \
+      --job <id>:<шаги>:<отрезков> [--job …] [--model <файл>]
+"""
+import argparse
 import json
+import os
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-API = "http://127.0.0.1:8188"
+API = os.environ.get("H3LAB_API", "http://127.0.0.1:8188")
 RECORD = Path(__file__).with_name("restore_10eros_veda_queue_status.json")
-IDS = [
-    "q_dance_10eros_pi2_veda_20261123",
-    "q_dance_10eros_pi4_veda_20261123",
-    "q_kotel_v2_10eros_pi4_veda_20261123",
-]
-MODEL = r"video\H3\10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
-STEPS = [2, 4, 4]
-COUNTS = [6, 6, 26]
+
+
+def parse_jobs(values, model):
+    """[«ID:STEPS:SEGMENTS», …] -> ([(id, steps, segments)], model)."""
+    out = []
+    for v in values:
+        parts = str(v).split(":")
+        if len(parts) != 3 or not all(parts):
+            raise SystemExit("--job ждёт ID:STEPS:SEGMENTS, получено " + repr(v))
+        out.append((parts[0], int(parts[1]), int(parts[2])))
+    return out, model
 
 def api(path, data=None):
     raw = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
@@ -28,10 +40,19 @@ def save(record):
     RECORD.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--job", action="append", required=True, metavar="ID:STEPS:SEGMENTS",
+                    help="какое задание переставить, с его шагами и ожидаемым числом отрезков")
+    ap.add_argument("--model", required=True, help="файл модели в preset'е проекта, напр. video/H3/<файл>.safetensors")
+    ap.add_argument("--record", default=str(RECORD), help="файл записи о поставленных заданиях")
+    args = ap.parse_args()
+    jobs, MODEL = parse_jobs(args.job, str(args.model))
+    global RECORD
+    RECORD = Path(args.record)
     record = json.loads(RECORD.read_text("utf-8")) if RECORD.exists() else {}
     active = pending_ids()
     print("EXISTING_QUEUE", len(active), flush=True)
-    for id_, steps, n in zip(IDS, STEPS, COUNTS):
+    for id_, steps, n in jobs:
         p = api("/h3lab/project?id=" + id_)["data"]
         s = p["settings"]
         main_preset = s["model_preset"]

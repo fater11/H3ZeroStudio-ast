@@ -7,7 +7,10 @@ import { H3Editor, PALETTE, ICON, h } from "./h3s_editor.js";
 import { workspaceMode, WORKSPACE_KEY } from "./h3s_workspace.js";
 import { Studio } from "./v6/studio.js";   // Lab v6: the new front end on top of the H3Editor engine
 import { SpritePlayer } from "./h3s_polish.js";
-import { T, tServer, tDeep, noteComfyLocale } from "./h3s_i18n.js";
+import { T, tServer, tDeep, noteComfyLocale, loadLang } from "./h3s_i18n.js";
+
+// Сначала словарь выбранного языка, потом интерфейс: все тексты строятся через T() синхронно.
+await loadLang();
 
 const NODES = new Set(["ZL_H3ZeroStudioLab", "ZL_H3StudioLab"]); // + legacy id of the first MVP
 const COMPACT_H = 236;

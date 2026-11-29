@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 import torch
 
-src = Path(__file__).resolve().parents[1] / "h3s_gen.py"
+src = Path(__file__).resolve().parents[2] / "h3s_gen.py"
 tree = ast.parse(src.read_text(encoding="utf-8"))
 fn = next(x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name == "check_sigmas")
 ns = {"torch": torch}

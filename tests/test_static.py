@@ -4,6 +4,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -1038,6 +1039,7 @@ def test_i18n_runtime(tmp_path):
         const r = {{}};
         r.ru = I.T("Отрезок {{0}}", 3); r.ruPl = I.plural(3, "отрезок", "отрезка", "отрезков");
         I.setLangForTests("en");
+        await I.loadLang();
         r.en = I.T("Отрезок {{0}}", 3); r.miss = I.T("Нет такой строки {{0}}", 1); r.enPl = [I.plural(1, "a", "b", "c"), I.plural(3, "a", "b", "c")];
         r.srv = I.tServer("Карточка «Ann» уже есть — выберите другое имя");
         r.srv2 = I.tServer("Не создалась: Нет VAE: подключите VAE проводом к узлу студии или выберите в пресете моделей проекта");
@@ -1086,7 +1088,10 @@ def test_language_picker_lists_thai_and_chinese():
     i18n = open(os.path.join(JS, "h3s_i18n.js"), encoding="utf-8").read()
     settings = open(os.path.join(JS, "h3s_settings.js"), encoding="utf-8").read()
     assert 'export const LANGS = ["auto", "ru", "en", "th", "zh"];' in i18n
-    assert 'import TH from "./h3s_i18n_th.js";' in i18n and 'import ZH from "./h3s_i18n_zh.js";' in i18n
+    # словари не грузятся заранее: только по выбранному языку, через dynamic import
+    assert 'import TH from "./h3s_i18n_th.js";' not in i18n and 'import ZH from "./h3s_i18n_zh.js";' not in i18n
+    assert 'import EN from "./h3s_i18n_en.js";' not in i18n
+    assert 'en: "./h3s_i18n_en.js"' in i18n and "export function loadLang()" in i18n
     assert '["en", "English"], ["th", "ไทย"], ["zh", "中文"]]' in settings
     assert settings.count('["th", "ไทย"]') == 1 and settings.count('["zh", "中文"]') == 1   # one picker, no duplicates
     assert 'h("select", { class: "h3l-sel sm" }, [["auto"' in settings   # the same picker control as before
@@ -1121,6 +1126,7 @@ def test_i18n_thai_chinese_runtime(tmp_path):
         const r = {{ langs: I.LANGS, ruHelp: H.HELP() === R.HELP_RU }};
         for (const l of ["th", "zh"]) {{
           I.setLangForTests(l);
+          await I.loadLang();
           r[l] = {{ seg: I.T("Отрезок {{0}}", 3), lang: I.T("Язык интерфейса"), miss: I.T("Нет такой строки {{0}}", 1),
             pl: [I.plural(1, "a", "b", "c"), I.plural(3, "a", "b", "c")], srv: I.tServer("Генерация прервана"),
             help: H.HELP() === E.HELP_EN && H.HELP().length > 20, helpTitle: I.T("Справка H3ZeroStudio") }};
@@ -1148,3 +1154,75 @@ def test_node_inputs_match_russian_locale():
         assert d["display_name"] == "H3ZeroStudio Lab · Таймлайн (эксперимент)" and CYR.search(d["description"])
         assert set(d["inputs"]) == {"project", "assembly_mode", "model", "clip", "vae", "audio_vae", "audio", "global_seed", "sampler", "model_pass2", "sampler_pass2"} and set(d["outputs"]) == {"0", "1", "2"}
         assert all(CYR.search(d["inputs"][k]["tooltip"]) for k in d["inputs"])   # every input has a Russian tooltip
+
+
+def test_experiments_live_outside_the_test_suite():
+    """Одноразовые скрипты лежат в dev/experiments: pytest их не собирает и старых id проектов в них нет."""
+    ini = pathlib.Path(ROOT, "pytest.ini").read_text(encoding="utf-8")
+    assert "testpaths = tests" in ini
+    dev = pathlib.Path(ROOT, "dev", "experiments")
+    assert dev.is_dir()
+    scripts = sorted(dev.glob("*.py"))
+    assert scripts, "dev/experiments пуст — опыты должны там оставаться"
+    # ни одного упоминания конкретных проектов опыта (id вида q_dance_…/kotel_ep…/p8d3fyd5c0m)
+    stale = re.compile(r"\b(q_[a-z0-9_]+_\d{8}|kotel_ep\d+(_v\d+)?|p8d3fyd5c0m|pbjfes7k2s5)\b")
+    for f in scripts:
+        text = f.read_text(encoding="utf-8")
+        assert not stale.search(text), f"{f.name}: зашит старый id проекта"
+        assert not f.name.startswith("test_"), f"{f.name}: опыты не должны называться test_*"
+    # записи о прошлых прогонах в репозитории не держим
+    assert not list(dev.glob("*_status.json"))
+
+
+@need_node
+def test_translations_load_on_demand_only(tmp_path):
+    """Словари не тянутся заранее: при открытии грузится язык интерфейса (ru — ни одного файла),
+    th/zh дополнительно берут английский только для недостающих ключей."""
+    for name in sorted(f for f in os.listdir(JS) if f.endswith(".js")):
+        if name.startswith("h3s_i18n_") or name.startswith("h3s_help_"):
+            continue
+        src = open(os.path.join(JS, name), encoding="utf-8").read()
+        for l in ("en", "th", "zh"):
+            assert f'from "./h3s_i18n_{l}.js"' not in src, f"{name}: словарь {l} импортируется статически"
+    boot = open(os.path.join(JS, "h3labstudio.js"), encoding="utf-8").read()
+    assert "await loadLang();" in boot, "интерфейс должен дождаться словаря своего языка"
+    js = tmp_path / "d.mjs"
+    js.write_text(textwrap.dedent(f"""
+        const I = await import({json.dumps(pathlib.Path(JS, "h3s_i18n.js").as_uri())});
+        const out = {{ fresh: I.dictLangs() }};
+        I.setLangForTests("ru"); await I.loadLang(); out.ru = I.dictLangs();
+        I.setLangForTests("en"); await I.loadLang(); out.en = I.dictLangs();
+        I.setLangForTests("th"); await I.loadLang(); out.th = I.dictLangs();
+        out.thText = I.T("Отрезок {{0}}", 3);
+        console.log(JSON.stringify(out));
+    """), encoding="utf-8")
+    r = subprocess.run([NODE, str(js)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    o = json.loads(r.stdout.strip().splitlines()[-1])
+    assert o["fresh"] == [] and o["ru"] == []          # русский — исходные строки, файл не нужен
+    assert o["en"] == ["en"]                            # только английский
+    assert sorted(o["th"]) == ["en", "th"]              # тайский + английский для пропусков
+    assert o["thText"] != "Отрезок 3"
+
+
+def test_readme_test_count_is_generated_not_typed():
+    """Счётчик тестов в README формируется скриптом: расхождение с набором — падение проверки."""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "tests_badge.py"), "--check"],
+                       capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=ROOT)
+    assert r.returncode == 0, (r.stdout + r.stderr).strip()
+    readme = pathlib.Path(ROOT, "README.md").read_text(encoding="utf-8")
+    assert "В наборе **" in readme and "tests_badge.py" in readme
+    assert "566 collected" not in readme and "Около 570" not in readme
+
+
+def test_saving_has_one_entry_point_with_streaming_inside():
+    """Экспорт не дублируется: кнопка одна, а потоковая сборка выбирается внутри диалога,
+    старый механизм остаётся внутренним резервом (без переключателя в интерфейсе)."""
+    menus = open(os.path.join(JS, "h3s_menus.js"), encoding="utf-8").read()
+    editor = open(os.path.join(JS, "h3s_editor.js"), encoding="utf-8").read()
+    assert "const exportPipe = true;" in menus and "const exportStream = true;" in menus
+    assert editor.count("onclick: () => this.saveDialog()") == 1          # одна кнопка «Сохранить видео»
+    assert "export_pipe:" not in menus.replace('pipe: exportPipe', '')     # нет отдельного переключателя
+    for name in ("h3s_menus.js", "h3s_editor.js", "h3s_final.js"):
+        src = open(os.path.join(JS, name), encoding="utf-8").read()
+        assert "exportPipe =" not in src.replace("const exportPipe = true;", ""), name

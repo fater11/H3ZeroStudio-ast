@@ -22,7 +22,7 @@ parser.add_argument("--point", nargs=2, type=float, default=[0.45, 0.55])
 parser.add_argument("--box", nargs=4, type=float, default=[0.083, 0.1848, 0.7362, 0.8139])
 args = parser.parse_args()
 
-root = Path(__file__).resolve().parents[3]
+root = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(root))
 os.chdir(root)
 sys.argv = [sys.argv[0], "--cuda-device", args.gpu]
@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 # Load only the module we are testing, without registering H3 routes or nodes.
-pkg_path = Path(__file__).resolve().parents[1]
+pkg_path = Path(__file__).resolve().parents[2]
 pkg = types.ModuleType("h3s")
 pkg.__path__ = [str(pkg_path)]
 sys.modules["h3s"] = pkg

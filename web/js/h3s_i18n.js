@@ -1,8 +1,9 @@
 // H3ZeroStudio UI language. The Russian source string is the key: t("Текст {0}", x) → the UI language's dictionary
 // (h3s_i18n_en/th/zh.js), a key missing there → English, else the Russian text (fallback). Pure module (no DOM needed) so node tests and h3s_core.js can use it.
-import EN from "./h3s_i18n_en.js";
-import TH from "./h3s_i18n_th.js";
-import ZH from "./h3s_i18n_zh.js";
+// Словари грузятся по требованию: открытие тратит один файл выбранного языка, а не все три.
+const FILES = { en: "./h3s_i18n_en.js", th: "./h3s_i18n_th.js", zh: "./h3s_i18n_zh.js" };
+const DICTS = {};          // language -> dictionary, filled by loadLang()
+let dictLoad = null;
 
 const KEY = "h3ls.lang";          // "auto" | "ru" | "en" | "th" | "zh" (global, every project)
 const AUTO = "h3ls.lang.auto";    // the ComfyUI locale seen last time (Comfy.Locale), for «Авто» before settings load
@@ -10,8 +11,7 @@ const ls = () => { try { return globalThis.localStorage || null; } catch { retur
 
 export const LANGS = ["auto", "ru", "en", "th", "zh"];
 /** Translated UI languages; Thai and Chinese fall back to English for keys they lack (and for the help). */
-const DICTS = { en: EN, th: TH, zh: ZH };
-const tr = (k) => { const v = DICTS[LANG]?.[k]; return v !== undefined ? v : EN[k]; };
+const tr = (k) => { const v = DICTS[LANG]?.[k]; return v !== undefined ? v : DICTS.en?.[k]; };
 export function langSetting() { const v = ls()?.getItem(KEY); return LANGS.includes(v) ? v : "auto"; }
 function resolve(set) {
   if (set !== "auto" && LANGS.includes(set)) return set;
@@ -27,7 +27,21 @@ export function setLangSetting(v) { ls()?.setItem(KEY, LANGS.includes(v) ? v : "
 export function noteComfyLocale(loc) {   // the page keeps its language; «Авто» follows it from the next load on
   if (!loc) return false; ls()?.setItem(AUTO, String(loc)); return langSetting() === "auto" && resolve("auto") !== LANG;
 }
-export function setLangForTests(l) { LANG = l; }
+export function setLangForTests(l) { LANG = l; dictLoad = null; }
+/** Загружает словарь языка, который реально используется. ru — без файла, en — только английский,
+ *  th/zh — свой плюс английский (недостающие ключи берутся оттуда). Повторный вызов бесплатен. */
+export function loadLang() {
+  if (LANG === "ru") return Promise.resolve(false);
+  if (dictLoad) return dictLoad;
+  const need = LANG === "en" ? ["en"] : ["en", LANG];
+  dictLoad = Promise.all(need.map(async (l) => {
+    try { const m = await import(FILES[l]); DICTS[l] = m.default || m; }
+    catch (e) { if (l === LANG) console.warn("H3ZeroStudio: словарь " + l + " не загрузился", e); }
+  })).then(() => Object.keys(DICTS).length > 0);
+  return dictLoad;
+}
+/** Что уже загружено (для тестов и диагностики). */
+export const dictLangs = () => Object.keys(DICTS);
 
 const fill = (s, a) => (a.length ? s.replace(/\{(\d+)\}/g, (m, i) => (a[i] === undefined ? m : a[i])) : s);
 /** Translate a Russian source string; {0}, {1}… are filled from the arguments. */
@@ -61,7 +75,7 @@ export function tServer(msg) {
   if (LANG === "ru" || !msg || !/[А-Яа-яЁё]/.test(msg)) return msg;
   msg = String(msg);
   if (tr(msg) !== undefined) return tr(msg);
-  if (!PAT) PAT = Object.keys(EN).filter((k) => /\{\d+\}/.test(k) && /[А-Яа-яЁё]{3}/.test(k.replace(/\{\d+\}/g, ""))).sort((a, b) => b.replace(/\{\d+\}/g, "").length - a.replace(/\{\d+\}/g, "").length).map((k) => {
+  if (!PAT) PAT = Object.keys(DICTS.en || {}).filter((k) => /\{\d+\}/.test(k) && /[А-Яа-яЁё]{3}/.test(k.replace(/\{\d+\}/g, ""))).sort((a, b) => b.replace(/\{\d+\}/g, "").length - a.replace(/\{\d+\}/g, "").length).map((k) => {
     const parts = k.split(/(\{\d+\})/), idx = [];
     const re = parts.map((p) => { const m = /^\{(\d+)\}$/.exec(p); if (m) { idx.push(+m[1]); return "([\\s\\S]*?)"; } return esc(p).replace(/\{/g, "\\{").replace(/\}/g, "\\}"); }).join("");
     return { re: new RegExp("^" + re + "$"), idx, key: k };

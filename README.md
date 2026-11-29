@@ -12,7 +12,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-6c47ff.svg)](https://github.com/comfyanonymous/ComfyUI)
 [![MiniMax H3](https://img.shields.io/badge/model-MiniMax%20H3-ff6a3d.svg)](#-модели)
 [![Plain JS](https://img.shields.io/badge/UI-plain%20JS%20·%20offline-f7df1e.svg)](#)
-15:[![Tests](https://img.shields.io/badge/tests-566%20collected-2ea44f.svg)](#-тесты)
+15:[![Tests](https://img.shields.io/badge/tests-647%20functions-2ea44f.svg)](#-тесты)
 
 [Возможности](#-возможности) · [Установка](#-установка) · [Модели](#-модели) · [Как пользоваться](#-как-пользоваться) · [Горячие клавиши](#-горячие-клавиши) · [FAQ](#-faq) · [English](#-english) · [Благодарности](#-благодарности-и-лицензии)
 
@@ -486,12 +486,15 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 ## 🧪 Тесты
 
+В наборе **647** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
+
 ```bash
 python -m pip install pytest
 python -m pytest            # или COMFYUI_PATH=/путь/к/ComfyUI python -m pytest
+python tools/tests_badge.py --write   # обновить счётчик в этом разделе (в CI это делает workflow)
 ```
 
-Около 570 тестов запускают настоящий `MiniMaxH3` в крошечной конфигурации с фейковыми CLIP и VAE на CPU. Они проверяют:
+Эти тесты запускают настоящий `MiniMaxH3` в крошечной конфигурации с фейковыми CLIP и VAE на CPU. Они проверяют:
 - продления, кэш и перекрытие;
 - аудио-фиксацию и швы, выравнивание яркости на стыках;
 - дубли, маркеры, галерею и восстановление входов;
