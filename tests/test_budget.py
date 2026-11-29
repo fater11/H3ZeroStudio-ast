@@ -43,9 +43,12 @@ def test_parts_tile_the_shot_and_stay_inside_the_budget():
     frames, tokens, budget = 957, 900_000, 215_000
     parts = B.parts_for(frames, tokens, budget, overlap=22)
     assert len(parts) > 1
-    covered = sum(p["new"] for p in parts)
+    # Длины частей держатся сетки H3 (5+17k), поэтому последняя часть может выйти за шот:
+    # лишние кадры честно помечены `tail` и срезаются при монтаже, а не теряются в шве.
+    covered = sum(p["new"] for p in parts) - (parts[-1].get("tail") or 0)
     assert covered == frames, (covered, frames, parts)
     assert all((p["frames"] - 5) % 17 == 0 for p in parts), parts
+    assert all(not p.get("tail") for p in parts), parts
     assert all(p["frames"] <= core.TRAINED_MAX_FRAMES for p in parts), parts
     for p in parts[1:]:
         assert p["overlap"] == 22 and p["start"] + p["overlap"] == parts[p["index"] - 1]["start"] + parts[p["index"] - 1]["frames"]

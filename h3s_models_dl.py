@@ -357,6 +357,257 @@ MANIFEST: list[dict[str, Any]] = [
      'alternatives': []}
 ]
 
+# User-selected additions; immutable Hugging Face revisions and LFS checksums.
+MANIFEST.extend([{'id': 'ref2va_pruned_int8',
+  'group': 'gen',
+  'label': 'MiniMax H3 Ref2VA Pruned INT8',
+  'folder': 'diffusion_models',
+  'filename': 'minimax_h3_ref2va_pruned_int8_convrot.safetensors',
+  'url': 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors',
+  'size_bytes': 20970379616,
+  'size_label': '20.97 GB',
+  'sha256': '9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Ref2VA; pruned architecture; pi-H3 candidate.'},
+ {'id': 'eros_orthfix_hq',
+  'group': 'gen',
+  'label': 'TenEros Max Ref2VA OrthFix HQ',
+  'folder': 'diffusion_models',
+  'filename': '10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_activation_learned_HQ.safetensors',
+  'url': 'https://huggingface.co/LokkenJP/TenEros_Max_optimized_learned/resolve/7828c193d81834f1a4b8a93f927af5c2f94c7706/10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_activation_learned_HQ.safetensors',
+  'size_bytes': 17921431598,
+  'size_label': '17.92 GB',
+  'sha256': 'ae7df01a3815df1feee23f4f3c70f786d3c0b564f12bf8a7d109831a38ca5fc8',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': '8-step turbo; author requires ComfyUI 0.44.0 or newer; do not assume pi compatibility.'},
+ {'id': 'qwen_int8',
+  'group': 'gen',
+  'label': 'Qwen3VL 32B INT8 ConvRot',
+  'folder': 'text_encoders',
+  'filename': 'qwen3vl_32b_minimax_h3_int8_convrot.safetensors',
+  'url': 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors',
+  'size_bytes': 27141342152,
+  'size_label': '27.14 GB',
+  'sha256': 'bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'MiniMax H3 text encoder; CPU offload may be needed on 24 GB VRAM.'},
+ {'id': 'vae_video_fp16',
+  'group': 'gen',
+  'label': 'MiniMax H3 Video VAE FP16',
+  'folder': 'vae',
+  'filename': 'minimax_h3_video_vae_fp16.safetensors',
+  'url': 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/vae/minimax_h3_video_vae_fp16.safetensors',
+  'size_bytes': 5207808496,
+  'size_label': '5.21 GB',
+  'sha256': '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Alternative video decoder.'},
+ {'id': 'vae_sol_int8',
+  'group': 'gen',
+  'label': 'SOL VAE INT8 ConvRot',
+  'folder': 'vae',
+  'filename': 'minimax_h3_sol_vae_int8_convrot.safetensors',
+  'url': 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/vae/minimax_h3_sol_vae_int8_convrot.safetensors',
+  'size_bytes': 1988306504,
+  'size_label': '1.99 GB',
+  'sha256': 'a742069ba173bc3aba64cf8d8289d073e0818f2753f2fc2768f0342645089682',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Specialized SOL decoder; not an automatic replacement for standard video VAE.'},
+ {'id': 'veda_r2va_fp8',
+  'group': 'accel',
+  'label': 'VEDA R2VA Predictor FP8',
+  'folder': 'veda',
+  'filename': 'minimax_h3_r2va_veda_preview_fp8.safetensors',
+  'url': 'https://huggingface.co/Veda-Sparse/Minimax-H3-R2VA-Veda-Preview/resolve/1598b407905b7c0af85aa0c13acdfa6f01ff2982/minimax_h3_r2va_veda_preview_fp8.safetensors',
+  'size_bytes': 275415752,
+  'size_label': '0.28 GB',
+  'sha256': '23edace948693772be33d5cc945d302d2b037a29bd44bd57071bfbdd8b02517d',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Requires VEDA Sparse Attention; Ref2VA.'},
+ {'id': 'pi_dwd_2',
+  'group': 'accel',
+  'label': 'pi-H3 DWD Adapter 2-step INT8',
+  'folder': 'loras',
+  'filename': 'pi_h3_2step_dwd_adapter_int8_convrot.safetensors',
+  'url': 'https://huggingface.co/Lakonik/pi-H3/resolve/4a864589b0fac3d14768f932c930c4dcf1a17b56/pi_h3_2step_dwd_adapter_int8_convrot.safetensors',
+  'size_bytes': 2192176240,
+  'size_label': '2.19 GB',
+  'sha256': 'ef98527409eee4eaec8183265f4ee22d265680524237fae7149dbc203e11e739',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Only compatible pruned H3 models; matching pi step setting required.'},
+ {'id': 'pi_dwd_4',
+  'group': 'accel',
+  'label': 'pi-H3 DWD Adapter 4-step INT8',
+  'folder': 'loras',
+  'filename': 'pi_h3_4step_dwd_adapter_int8_convrot.safetensors',
+  'url': 'https://huggingface.co/Lakonik/pi-H3/resolve/4a864589b0fac3d14768f932c930c4dcf1a17b56/pi_h3_4step_dwd_adapter_int8_convrot.safetensors',
+  'size_bytes': 2192176240,
+  'size_label': '2.19 GB',
+  'sha256': 'a2fa1caae2cd4a12f85cc3eccd2a360fe9dabf430623d47deca619605e96ee6d',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Only compatible pruned H3 models; matching pi step setting required.'},
+ {'id': 'sam31',
+  'group': 'face',
+  'label': 'SAM 3.1 Multiplex FP16',
+  'folder': 'checkpoints',
+  'filename': 'sam3.1_multiplex_fp16.safetensors',
+  'url': 'https://huggingface.co/Comfy-Org/sam3.1/resolve/7bb8374780a725b4353ed31f3a9395c9742b5621/checkpoints/sam3.1_multiplex_fp16.safetensors',
+  'size_bytes': 1745546848,
+  'size_label': '1.75 GB',
+  'sha256': '9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'Requires native ComfyUI SAM3 tracking nodes.'},
+ {'id': 'whisper_medium',
+  'group': 'speech',
+  'label': 'Faster Whisper medium',
+  'folder': 'whisper',
+  'filename': 'faster-whisper-medium',
+  'url': 'https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/model.bin',
+  'files': [{'filename': 'config.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/config.json',
+             'size_bytes': 2257,
+             'sha256': None},
+            {'filename': 'model.bin',
+             'url': 'https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/model.bin',
+             'size_bytes': 1527906378,
+             'sha256': '9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae'},
+            {'filename': 'tokenizer.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/tokenizer.json',
+             'size_bytes': 2203239,
+             'sha256': None},
+            {'filename': 'vocabulary.txt',
+             'url': 'https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/vocabulary.txt',
+             'size_bytes': 459861,
+             'sha256': None}],
+  'size_bytes': 1530571735,
+  'size_label': '1.53 GB',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'CPU CTranslate2; local only.'},
+ {'id': 'whisper_large_v3',
+  'group': 'speech',
+  'label': 'Faster Whisper large-v3',
+  'folder': 'whisper',
+  'filename': 'faster-whisper-large-v3',
+  'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/model.bin',
+  'files': [{'filename': 'config.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/config.json',
+             'size_bytes': 2394,
+             'sha256': None},
+            {'filename': 'model.bin',
+             'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/model.bin',
+             'size_bytes': 3087284237,
+             'sha256': '69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1'},
+            {'filename': 'preprocessor_config.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/preprocessor_config.json',
+             'size_bytes': 340,
+             'sha256': None},
+            {'filename': 'tokenizer.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/tokenizer.json',
+             'size_bytes': 2480617,
+             'sha256': None},
+            {'filename': 'vocabulary.json',
+             'url': 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/vocabulary.json',
+             'size_bytes': 1068114,
+             'sha256': None}],
+  'size_bytes': 3090835702,
+  'size_label': '3.09 GB',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'CPU CTranslate2; local only.'},
+ {'id': 'whisper_large_v3_turbo',
+  'group': 'speech',
+  'label': 'Faster Whisper large-v3-turbo',
+  'folder': 'whisper',
+  'filename': 'faster-whisper-large-v3-turbo',
+  'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin',
+  'files': [{'filename': 'config.json',
+             'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json',
+             'size_bytes': 2263,
+             'sha256': None},
+            {'filename': 'model.bin',
+             'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin',
+             'size_bytes': 1617884929,
+             'sha256': 'e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da'},
+            {'filename': 'preprocessor_config.json',
+             'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json',
+             'size_bytes': 340,
+             'sha256': None},
+            {'filename': 'tokenizer.json',
+             'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json',
+             'size_bytes': 2710337,
+             'sha256': None},
+            {'filename': 'vocabulary.json',
+             'url': 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json',
+             'size_bytes': 1068114,
+             'sha256': None}],
+  'size_bytes': 1621665983,
+  'size_label': '1.62 GB',
+  'optional': True,
+  'verified': True,
+  'alternatives': [],
+  'note': 'CPU CTranslate2; local only.'},
+ {'id': 'veda_mt_vae',
+  'group': 'accel',
+  'label': 'VEDA MT Video VAE INT8 ConvRot',
+  'folder': 'veda',
+  'filename': 'minimax_h3_mt_video_vae_int8_convrot.safetensors',
+  'url': None,
+  'size_bytes': None,
+  'size_label': 'Unknown',
+  'optional': True,
+  'verified': False,
+  'alternatives': [],
+  'note': 'Source not verified; local detection only. Decoder integration not confirmed.'},
+ {'id': 'person_yolo',
+  'group': 'face',
+  'label': 'Person YOLOv8m Segmentation',
+  'folder': 'ultralytics',
+  'filename': 'person_yolov8m-seg.pt',
+  'url': None,
+  'size_bytes': None,
+  'size_label': 'Unknown',
+  'optional': True,
+  'verified': False,
+  'alternatives': [],
+  'note': 'Source not verified; local detection only. Swap expects ultralytics/segm/person_yolov8m-seg.pt.'},
+ {'id': 'swap_ref11',
+  'group': 'face',
+  'label': 'Character Swap v1.1 Ref2VA',
+  'folder': 'loras',
+  'filename': 'minimax_h3_character_swap_v1.1_ref2va_fro.safetensors',
+  'url': None,
+  'size_bytes': None,
+  'size_label': 'Unknown',
+  'optional': True,
+  'verified': False,
+  'alternatives': [],
+  'note': 'Source not verified; local detection only.'}])
+
+for _m in MANIFEST:
+    if _m["id"] in {"lora_turbo","latent_upscaler","relay_x2","relay_vae_x2","taeh3"}:
+        _m["optional"] = True
+
 GROUPS = (
     ("gen", "MiniMax H3 (генерация)"),
     ("upscale", "Апскейл и превью"),
@@ -507,7 +758,8 @@ def _bundle_installed(m: dict[str, Any]) -> str | None:
     """All components must exist; a partial CTranslate2 directory is not a model."""
     root = _bundle_root(m)
     if all(os.path.isfile(os.path.join(root, f["filename"]))
-           and os.path.getsize(os.path.join(root, f["filename"])) > 0 for f in m["files"]):
+           and os.path.getsize(os.path.join(root, f["filename"])) > 0
+           and (not f.get("size_bytes") or os.path.getsize(os.path.join(root, f["filename"])) == f["size_bytes"]) for f in m["files"]):
         return root
     return None
 
@@ -554,6 +806,60 @@ def _bundle_discard(m: dict[str, Any]) -> dict[str, Any]:
     return {"deleted": deleted, "kept": kept, "complete": complete}
 
 
+def dependency_status():
+    """Read-only diagnostics. No imports of optional GPU libraries and no installs."""
+    import importlib.metadata as metadata
+    import sys
+    rows = []
+    for name, purpose, required in (
+        ("torch", "H3 inference", True), ("numpy", "Frame processing", True),
+        ("Pillow", "Images", True), ("av", "Media I/O", True),
+        ("aiohttp", "ComfyUI API", True), ("safetensors", "Model weights", True),
+        ("imageio-ffmpeg", "Streaming export", False), ("psutil", "RAM monitoring", False),
+        ("faster-whisper", "Lyrics and vocal pauses", False), ("ctranslate2", "Whisper CPU", False),
+        ("ultralytics", "Person segmentation", False), ("opencv-python", "Face and mask processing", False),
+        ("sageattention", "Optional attention", False), ("triton-windows", "Optional Windows kernels", False)):
+        try:
+            version = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            if name == "opencv-python":
+                try:
+                    version = metadata.version("opencv-python-headless")
+                except metadata.PackageNotFoundError:
+                    version = None
+            else:
+                version = None
+        rows.append(dict(name=name, purpose=purpose, required=required, version=version,
+                         status="installed" if version else "missing",
+                         url="https://pypi.org/project/" + name + "/"))
+    try:
+        import nodes
+        registered = getattr(nodes, "NODE_CLASS_MAPPINGS", {}) or {}
+    except Exception:
+        registered = {}
+    root = os.path.dirname(os.path.abspath(__file__))
+    for name, folder, classes, url in (
+        ("VEDA Sparse Attention", "veda-sparse-attention", (), None),
+        ("Spark-H3", "Spark-H3", (), None),
+        ("OreX / RelayVSR", "comfyui-OreX", ("RelayVSRAutoChunked",), "https://github.com/orex2121/comfyui-OreX"),
+        ("KandinskySR", "KandinskySR", (), "https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR"),
+        ("H3 Latent Upscaler", "Comfyui_Minimax_h3_latent_Upscaler", (), "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler")):
+        present = os.path.isdir(os.path.join(os.path.dirname(root), folder))
+        ready = bool(classes) and all(c in registered for c in classes)
+        rows.append(dict(name=name, purpose="Optional custom nodes", required=False,
+                         status="registered" if ready else "directory found" if present else "not detected",
+                         url=url, version=None))
+    try:
+        import importlib.util
+        sam = importlib.util.find_spec("comfy_extras.nodes_sam3") is not None
+    except Exception:
+        sam = False
+    rows.append(dict(name="Native SAM3", purpose="SAM 3.1 Swap", required=False,
+                     status="module found" if sam else "not detected",
+                     url="https://github.com/comfyanonymous/ComfyUI", version=None))
+    return rows
+
+
 def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Installed/missing (+ partial .part) for each manifest entry."""
     out = []
@@ -594,6 +900,7 @@ def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             "optional": bool(m.get("optional")),
             "verified": bool(m.get("verified")),
             "note": m.get("note"),
+            "sha256": m.get("sha256"),
             "status": st,
             "path": path,
             "found_name": found_name,
@@ -603,6 +910,7 @@ def status_scan(items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         })
     return {
         "groups": [{"id": gid, "label": lab} for gid, lab in GROUPS],
+        "dependencies": dependency_status(),
         "models": out,
         "counts": {"installed": installed, "total": len(out),
                    "required_total": sum(1 for m in (items or MANIFEST) if not m.get("optional")),
@@ -725,6 +1033,20 @@ def start_all(include_optional: bool = False) -> dict[str, Any]:
     return {"ok": True, "started": started, "skipped": skipped}
 
 
+def _verify_download(path, entry):
+    expected = entry.get("size_bytes")
+    digest = entry.get("sha256")
+    if expected and os.path.getsize(path) != expected:
+        raise RuntimeError("Exact file size mismatch: " + os.path.basename(path))
+    if digest:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                h.update(block)
+        if h.hexdigest().lower() != digest.lower():
+            raise RuntimeError("SHA-256 mismatch; discard the partial file and retry")
+
+
 def _run_bundle(mid: str, m: dict[str, Any]) -> None:
     """Download each CTranslate2 component with resume. Never expose an incomplete bundle as installed."""
     with _lock:
@@ -737,6 +1059,7 @@ def _run_bundle(mid: str, m: dict[str, Any]) -> None:
         for entry in m["files"]:
             target = os.path.join(root, entry["filename"])
             if os.path.isfile(target) and os.path.getsize(target) > 0:
+                _verify_download(target, entry)
                 complete += os.path.getsize(target)
                 continue
             part = target + ".part"
@@ -778,6 +1101,7 @@ def _run_bundle(mid: str, m: dict[str, Any]) -> None:
                     raise RuntimeError(f"Неполный файл {entry['filename']}: {have}/{total}")
             if not have:
                 raise RuntimeError(f"Пустой файл {entry['filename']}")
+            _verify_download(part, entry)
             os.replace(part, target)
             complete += have
         with _lock:
@@ -880,6 +1204,8 @@ def _run_download(mid: str) -> None:
             raise RuntimeError(f"incomplete download: {have} of {server_total} bytes (the .part is kept - «Скачать» resumes it)")
         if not server_total and expected and have < expected * (1 - _SIZE_TOL):
             raise RuntimeError(f"incomplete download: {have} < {expected}")
+        if m and m.get("sha256"):
+            _verify_download(part, m)
         os.replace(part, dest)
         with _lock:
             job["downloaded"] = have

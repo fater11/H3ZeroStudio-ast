@@ -692,7 +692,7 @@ export function installSettings(Editor, { C, h, ICON }) {
               onclick: () => this.dlStart(m.id) }, st === "partial" ? T("Продолжить") : T("Скачать"));
       return h("div", { class: "h3l-mdl-row" + (st === "installed" ? " ok" : "") + (m.optional ? " opt" : ""), "data-id": m.id },
         h("div", { class: "h3l-mdl-ico", "aria-hidden": "true" }, st === "installed" ? "✓" : "⬇"),
-        h("div", { class: "h3l-mdl-body" }, meta, bar, err),
+        h("div", { class: "h3l-mdl-body" }, meta, m.note ? h("small", {class: "h3l-note"}, m.note) : null, m.url ? h("a", {href: m.url, target: "_blank", rel: "noopener noreferrer"}, T("????????")) : null, bar, err),
         h("div", { class: "h3l-mdl-act" }, h("span", { class: "h3l-mdl-badge" }, badge), revealB, removeB, btn, cancelB));
     },
     mdlDownloadsPanel() {
@@ -725,7 +725,14 @@ export function installSettings(Editor, { C, h, ICON }) {
       });
       // start polling if any job active
       if ((data.models || []).some((m) => m.job && (m.job.state === "running" || m.job.state === "queued"))) this.pollModelDownloads();
-      return h("div", { class: "h3l-mdl" }, head, note, ...blocks);
+      const dependencies = h("div", {class: "h3l-mdl-group"},
+        h("div", {class: "h3l-mdl-gtitle"}, T("??????????? ???????????")),
+        h("div", {class: "h3l-note"}, T("??????????? ??? ?????????????? ?????????. ??????? ?????? ?? ??????????? ?????????????.")),
+        ...(data.dependencies || []).map(d => h("div", {class: "h3l-mdl-row"},
+          h("div", {class: "h3l-mdl-body"}, h("b", null, d.name),
+            h("small", null, d.purpose, " ? ", d.version || d.status, " ? ", d.required ? T("???????????") : T("???????????"))),
+          d.url ? h("a", {href: d.url, target: "_blank", rel: "noopener noreferrer"}, T("????????")) : null)));
+      return h("div", { class: "h3l-mdl" }, head, note, ...blocks, dependencies);
     },
 
     // ---------------------------------------------------------------- first-run welcome

@@ -207,7 +207,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       ];
       const plan = st.plan;
       const seamBeats = (plan?.song?.split_mode === "vocal" ? plan.beats.slice(1) : []);
-      const wave = this.srWave(song);
+      const wave = this.srWave(this.srSong());   // выбранный трек проекта; null — если песни ещё нет
       const pct = (t) => 100 * Math.max(0, Math.min(1, t / Math.max(0.001, plan.seconds))) + "%";
       // Паузы: настоящие зазоры между словами, а не любой тёмный участок волны
       const pauses = [];

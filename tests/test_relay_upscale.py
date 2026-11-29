@@ -120,7 +120,8 @@ def test_downloader_manifest_offers_relay_x2(monkeypatch):
     assert vae["filename"] == VAE
     assert model["size_bytes"] == 5163295248 and vae["size_bytes"] == 127759464
     for row in (model, vae):
-        assert row["verified"] is True and row["optional"] is False
+        # политика загрузчика: тяжёлые доп. модели (апскейл/ускорение/Whisper) не обязательны к скачиванию
+        assert row["verified"] is True and row["optional"] is True
         assert row["url"].startswith("https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/")
 
 

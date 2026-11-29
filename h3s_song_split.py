@@ -125,7 +125,7 @@ def local_model_dir():
     """Look only for an existing CTranslate2 Whisper model; never download one."""
     from . import h3s_models_dl as models_dl
     roots = models_dl._folder_roots("whisper")
-    preferences = ("small", "base", "tiny")
+    preferences = ("large-v3-turbo", "large-v3", "medium", "small", "base", "tiny")
     choices = [os.path.join(home, "faster-whisper-" + key) for key in preferences
                for home in roots] + list(roots)
     for path in choices:

@@ -69,7 +69,7 @@ def test_a_shot_over_budget_is_tiled_exactly_by_its_parts(tmp_path):
     for prev, cur in zip(parts, parts[1:]):
         assert cur["start"] == prev["start"] + prev["frames"] - cur["overlap"], "части стыкуются без дыр"
         assert cur["overlap"] > 0 and cur["frames"] > cur["overlap"]
-    assert all((p["frames"] - 5 - p["overlap"]) % 17 == 0 for p in parts)   # каждая часть на сетке H3
+    assert all((p["frames"] - 5) % 17 == 0 for p in parts)                   # длина части — на сетке H3 (5+17k)
 
 
 def test_to_order_carries_every_part_with_its_own_reference_and_prompt(tmp_path, brand):

@@ -68,12 +68,38 @@ def k_available():
     return {"ok": not reason, "engine": "kandinsky", "reason": reason, **parts}
 
 
+_NODE_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def _node_known(node_id):
+    """Есть ли нода в запущенном ComfyUI: спрашиваем только её (/object_info/<id>), кеш 30 с.
+
+    Полный /object_info на большой установке отвечает слишком долго, а по одной ноде — миллисекунды.
+    """
+    now = time.time()
+    hit = _NODE_CACHE.get(node_id)
+    if hit and now - hit[0] < 30:
+        return hit[1]
+    try:
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{_port()}/object_info/{node_id}", timeout=20) as f:
+            body = json.loads(f.read() or b"{}")
+        found = node_id in body
+    except Exception:
+        found = False
+    if found:
+        _NODE_CACHE[node_id] = (now, True)          # отсутствие не кешируем: сервер мог ещё грузиться
+    return found
+
+
 def _nodes_present(*ids):
     """Зарегистрированы ли ноды в ComfyUI: без них граф не пройдёт проверку очереди."""
-    try:
+    if all(_node_known(i) for i in ids):
+        return True
+    try:                                    # сервер недоступен — смотрим локальный реестр модуля
         import nodes as _nodes
         have = getattr(_nodes, "NODE_CLASS_MAPPINGS", {})
-        return all(i in have for i in ids)
+        return bool(have) and all(i in have for i in ids)
     except Exception:
         return False
 

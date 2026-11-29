@@ -12,7 +12,9 @@ def test_manifest_schema_and_alts():
             assert k in m
         assert isinstance(m.get("alternatives"), list)
         assert m["id"] not in ids; ids.add(m["id"])
-        assert m.get("verified") is True
+        assert isinstance(m.get("verified"), bool)
+        if not m["verified"]:
+            assert not m["url"] and m["optional"]
     up = mdl.by_id("latent_upscaler")
     assert "conv_v1_fp16" in up["filename"]
     assert "minimax_h3_latent_upscaler_3d_bf16.safetensors" in up["alternatives"]
@@ -172,3 +174,27 @@ def test_a_short_download_is_never_renamed_to_the_model(tmp_path, monkeypatch):
 def test_cancel_route_passes_discard():
     src = open(os.path.join(os.path.dirname(__file__), "..", "routes.py"), encoding="utf-8").read()
     assert 'mdl.cancel, str(b.get("id") or ""), bool(b.get("discard"))' in src
+
+
+def test_selected_models_verified_or_disabled():
+    ids = ("ref2va_pruned_int8", "eros_orthfix_hq", "qwen_int8", "vae_video_fp16",
+           "vae_sol_int8", "veda_mt_vae", "veda_r2va_fp8", "pi_dwd_2", "pi_dwd_4",
+           "sam31", "person_yolo", "swap_ref11", "whisper_medium", "whisper_large_v3",
+           "whisper_large_v3_turbo")
+    for mid in ids:
+        m = mdl.by_id(mid)
+        assert m and m["optional"]
+        if not m["verified"]:
+            assert not mdl.start(mid)["ok"]
+        elif not m.get("files"):
+            assert len(m["sha256"]) == 64 and m["size_bytes"] > 0
+        else:
+            assert sum(f["size_bytes"] for f in m["files"]) == m["size_bytes"]
+
+def test_checksum_rejects_corruption(tmp_path):
+    import hashlib
+    p = tmp_path / "test.part"
+    p.write_bytes(b"abcd")
+    mdl._verify_download(str(p), {"size_bytes": 4, "sha256": hashlib.sha256(b"abcd").hexdigest()})
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        mdl._verify_download(str(p), {"size_bytes": 4, "sha256": hashlib.sha256(b"abce").hexdigest()})

@@ -100,23 +100,26 @@ def parts_for(frames, tokens, budget, overlap=22, min_frames=124, max_frames=362
         return [{"index": 0, "start": 0, "frames": n, "overlap": 0, "new": n, "tail": n - frames}]
     per_frame = max(1e-9, tokens / frames)
     budget_len = int(budget / per_frame)
-    max_len = _snap_down(min(max_frames, budget_len), min_frames, max_frames)
+    max_len = _snap_down(min(max_frames, budget_len), min_frames, max_frames)   # 5+17k
     min_len = _snap_up(min(frames, min_frames), min(5, min_frames), max_frames)
+    # Часть после первой состоит из повтора `overlap` и новых кадров. Сетка H3 — 5+17k, значит
+    # новые кадры такой части кратны 17: (new + overlap - 5) % 17 == (new) % 17.
+    max_new = max(17, ((max_len - overlap) // 17) * 17)
     parts, cursor = [], 0
     while cursor < frames:
         left = frames - cursor
         if not parts:
             new = _snap_up(min(left, max_len), min_len, max_len)
         else:
-            cap = max(min_len - overlap, 5 + 17)          # a part must still add new frames
-            new = _snap_up(min(left, max(max_len - overlap, cap)), cap, max(max_len, cap))
-            new = min(new, max_len - overlap) if max_len - overlap >= cap else new
+            want = min(left, max_new)
+            new = min(max_new, max(17, 17 * (-(-want // 17))))      # вверх до кратности 17
+            if new > left and left >= 17:
+                new = (left // 17) * 17                             # последняя часть не выходит за шот
         length = new + (overlap if parts else 0)
-        length = min(length, max_len + (overlap if parts else 0))
         start = max(0, cursor - (overlap if parts else 0))
         parts.append({"index": len(parts), "start": start, "frames": length,
-                      "overlap": overlap if parts else 0, "new": length - (overlap if parts else 0)})
-        cursor += parts[-1]["new"]
+                      "overlap": overlap if parts else 0, "new": new})
+        cursor += new
         if len(parts) > 512:
             break
     # Хвост не подрезаем: кадры каждой части остаются на сетке H3. Лишние кадры последней части
