@@ -365,6 +365,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const seg = st.written ? st.written.segments[st.shot] : null;
       const promptCol = h("div", { class: "h3l-sr-col wide" },
         h("b", null, T("Отрезки и промты")),
+        st.report ? h("div", { class: "rep err", style: "margin:4px 0" }, st.report) : null,
         ...(seamReview ? [seamReview] : []),
         plan ? h("table", null, h("thead", null, h("tr", null, h("th", null, "#"), h("th", null, T("Роль")),
           h("th", null, T("Секунды")), h("th", null, T("Кадры")), h("th", null, T("Перекрытие")),
