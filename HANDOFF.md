@@ -449,6 +449,7 @@ Geiru, Masked Hold, VAE pre-roll, Disk Decode, Sparse Hold, unload encoder и ti
 Критерий «произношение» = качество сгенерированной русской речи (голос, разборчивость, липсинк). Машинно-читаемо: `dev/experiments/user_verdicts.json`.
 
 - **`RefGate_Pruned_INT8_convrot` — понравилось произношение** (2026-12-01). Модель структурно несовместима с pi-H3 DWD (AdaLN `96768×17`), поэтому её режимы — обычные расписания (8 шагов LCM/simple, 20 шагов res_multistep); именно её стоит вести в финал по качеству речи.
+- **`motiontie_v2Sing_hybrid_turbo_int8_minmaxxed` — речь верная (понравилось)** (2026-12-01). Ключевой образец для гипотезы «turbo + pi4»: distillation-bake turbo_lora `arm1_v3_…Pika_DMAD` strength 1.0, при этом AdaLN `96768×8` → pi4 структурно разрешён. Сравнение motiontie 8 шагов LCM против motiontie + pi4 прямо показывает, даёт ли двойная дистилляция пережигание.
 - **`s3_raw_int8` — произношение верное (понравилось)** (2026-12-01). pi4-совместима (50 AdaLN `96768×8`), turbo не заявлена → ведущий кандидат по линии pi-Flow наряду с `refdelta`; `RefGate_Pruned_INT8_convrot` тоже с положительным вердиктом, но pi4 для неё закрыт раскладкой.
 - `MiniMax-H3_DenoMix_ref2va_pruned_int8_v3` — произношение не понравилось, исключён из тестов, файл вынесен в `H:/ComfyUI-Easy-Install/_waste` (не удалён безвозвратно).
 - `cleantie_v2Sing_hybrid_base_int8_convrot` — произношение не понравилось, исключён из тестов, файл там же.

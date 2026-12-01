@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-01 15:38:25",
+  "updated": "2026-12-01 15:42:23",
   "verdicts": [
     {
       "model": "refgate_convrot",
@@ -32,6 +32,14 @@
       "verdict": "верное (понравилось)",
       "date": "2026-12-01",
       "note": "pi4-совместима (50 AdaLN 96768×8), turbo не заявлена; происхождение неизвестно"
+    },
+    {
+      "model": "motiontie",
+      "file": "motiontie_v2Sing_hybrid_turbo_int8_minmaxxed.safetensors",
+      "criterion": "произношение (речь)",
+      "verdict": "верная (понравилось)",
+      "date": "2026-12-01",
+      "note": "turbo ВЛИТА (h3_smm_distillation_bake, strength 1.0), pi4 структурно совместима → ключевой образец для проверки гипотезы «turbo + pi4 = пережигание»"
     }
   ],
   "policy": "«Произношение» — это только пометка владельца. Автоматическую проверку речи (whisper/CER/WER) не делать, тесты под неё не запускать."
