@@ -33,9 +33,9 @@ MODELS = {
     "refgate": r"video\H3\RefGate_Pruned_INT8_convrot.safetensors",
     "10eros": r"video\H3\10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
     "hybrid_turbo": r"video\H3\minimax_h3_hybrid_Turbo V3.0_RefGate_Pruned_INT8.safetensors",
-    "denomix": r"video\H3\MiniMax-H3_DenoMix_ref2va_pruned_int8_v3.safetensors",
+    # denomix исключён владельцем 2026-12-01
     # не-турбо кандидаты (по метаданным/имени Turbo нигде не заявлен), все pi4-совместимы
-    "cleantie": r"video\H3\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors",
+    # cleantie исключён владельцем 2026-12-01
     "handtie": r"video\H3\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors",
     "singularity_pruned": r"video\H3\Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors",
     "s3_raw": r"video\H3\s3_raw_int8.safetensors",

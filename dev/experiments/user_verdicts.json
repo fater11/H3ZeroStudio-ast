@@ -1,0 +1,29 @@
+{
+  "updated": "2026-12-01 15:09:30",
+  "verdicts": [
+    {
+      "model": "refgate_convrot",
+      "file": "RefGate_Pruned_INT8_convrot.safetensors",
+      "criterion": "произношение (речь)",
+      "verdict": "понравилось",
+      "date": "2026-12-01",
+      "note": "вердикт владельца по сгенерированной русской речи"
+    },
+    {
+      "model": "denomix",
+      "file": "MiniMax-H3_DenoMix_ref2va_pruned_int8_v3.safetensors",
+      "criterion": "произношение (речь)",
+      "verdict": "не понравилось",
+      "date": "2026-12-01",
+      "note": "исключён из тестов, файл вынесен в H:/ComfyUI-Easy-Install/_waste"
+    },
+    {
+      "model": "cleantie",
+      "file": "cleantie_v2Sing_hybrid_base_int8_convrot.safetensors",
+      "criterion": "произношение (речь)",
+      "verdict": "не понравилось",
+      "date": "2026-12-01",
+      "note": "исключён из тестов, файл вынесен в H:/ComfyUI-Easy-Install/_waste"
+    }
+  ]
+}

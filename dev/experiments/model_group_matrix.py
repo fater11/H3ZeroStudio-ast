@@ -37,12 +37,10 @@ MODELS = {
     "refgate_convrot": ("video\\H3\\RefGate_Pruned_INT8_convrot.safetensors", "turbo", 8, "lcm", 0,
                         "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт"),
     # --- совместимы с pi-Flow (DWD) ---
-    "denomix": ("video\\H3\\MiniMax-H3_DenoMix_ref2va_pruned_int8_v3.safetensors", "pi", 4, "euler", 4,
-                "метаданных нет → чистой базой не называть, только наблюдение"),
+    # denomix исключён владельцем 2026-12-01 (файл убран из models/)
     "singularity_pruned": ("video\\H3\\Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors", "pi", 4, "euler", 4,
                            "метаданных нет → наблюдение"),
-    "cleantie": ("video\\H3\\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors", "pi", 4, "euler", 4,
-                 "h3_smm_base: model_a=minimax_h3_fl2va_pruned_bf16, model_b=Minimax-h3_Singularity_ref2va_v2_bf16"),
+    # cleantie исключён владельцем 2026-12-01 (файл убран из models/)
     "handtie": ("video\\H3\\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors", "pi", 4, "euler", 4,
                 "h3_smm_base как у cleantie + h3_smm_anatomy_merge (FP32 линейная сумма лор)"),
     "s3_raw": ("video\\H3\\s3_raw_int8.safetensors", "pi", 4, "euler", 4,
