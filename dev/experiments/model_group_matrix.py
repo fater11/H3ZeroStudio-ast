@@ -40,7 +40,8 @@ MODELS = {
     # denomix исключён владельцем 2026-12-01 (файл убран из models/)
     "singularity_pruned": ("video\\H3\\Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors", "pi", 4, "euler", 4,
                            "метаданных нет → наблюдение"),
-    # cleantie исключён владельцем 2026-12-01 (файл убран из models/)
+    "cleantie": ("video\\H3\\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors", "pi", 4, "euler", 4,
+                 "ВРЕМЕННО возвращена из _waste для проверки VEDA (владелец); ранее исключена по вердикту речи"),
     "handtie": ("video\\H3\\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors", "pi", 4, "euler", 4,
                 "h3_smm_base как у cleantie + h3_smm_anatomy_merge (FP32 линейная сумма лор)"),
     "s3_raw": ("video\\H3\\s3_raw_int8.safetensors", "pi", 4, "euler", 4,
@@ -58,6 +59,9 @@ MODELS = {
 }
 
 VSA = {"sparse": True, "sparse_method": "vsa", "sparse_keep": 10, "sparse_start": 0.2}
+
+
+VEDA: dict = {"predictor": ""}       # --veda: путь предиктора Veda ("" = выключено)
 
 
 def api(path, data=None, timeout=30):
@@ -99,7 +103,8 @@ def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampl
         "overlap_blocks": 0, "lock_overlap": True, "continuation_method": "cut",
         "continuity_ref": False, "unload_text_encoder": False,
         # dense baseline = Comfy Kitchen (правило владельца: SDPA не рассматривать)
-        "accel": {"attention": "kitchen", "sparse": False, "spark": False, "veda": False,
+        "accel": {"attention": "kitchen", "sparse": False, "spark": False,
+                  "veda": bool(VEDA["predictor"]), "veda_predictor": VEDA["predictor"],
                   "teacache": False, "compile": False, **sparse},
     }
     preset = {"name": f"grp {key}", "base": "unet", "model": model, "dtype": "default",
@@ -149,12 +154,15 @@ def main():
     ap.add_argument("--seed", type=int, default=424242)
     ap.add_argument("--ref", default="ref_person.png")
     ap.add_argument("--no-sparse", action="store_true", help="не включать VSA для турбо-моделей")
+    ap.add_argument("--veda", nargs="?", const="minimax_h3_r2va_veda_preview_fp8.safetensors", default="",
+                    help="включить Veda на плотном бэкенде; необязательный путь предиктора")
     ap.add_argument("--steps", type=int, default=0, help="переопределить число шагов (максимум 12 — правило владельца)")
     ap.add_argument("--sampler", default="", help="переопределить сэмплер")
     ap.add_argument("--piflow", type=int, default=-1, help="переопределить piflow_steps (0 = обычный H3)")
     ap.add_argument("--commit", action="store_true")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
+    VEDA["predictor"] = args.veda or ""
 
     if args.list:
         for k, (f, g, st, sm, pf, prov) in MODELS.items():
