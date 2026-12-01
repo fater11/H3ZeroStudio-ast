@@ -34,6 +34,8 @@ MODELS = {
     "10eros": r"video\H3\10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
     "hybrid_turbo": r"video\H3\minimax_h3_hybrid_Turbo V3.0_RefGate_Pruned_INT8.safetensors",
     # denomix исключён владельцем 2026-12-01
+    "refdelta": r"video\H3\MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy-int8-convrot.safetensors",
+    "motiontie": r"video\H3\motiontie_v2Sing_hybrid_turbo_int8_minmaxxed.safetensors",
     # не-турбо кандидаты (по метаданным/имени Turbo нигде не заявлен), все pi4-совместимы
     # cleantie исключён владельцем 2026-12-01
     "handtie": r"video\H3\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors",

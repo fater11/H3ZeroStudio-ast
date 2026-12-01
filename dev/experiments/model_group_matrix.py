@@ -47,6 +47,11 @@ MODELS = {
                "только _quantization_metadata; происхождение неизвестно → наблюдение"),
     "quantfunc_int4": ("video\\H3\\minimax_h3_ref2va_quantfunc_int4_r64_base.safetensors", "pi", 4, "euler", 4,
                        "INT4 (quantfunc_*) — конфаундер квантизации, сравнивать только как отдельную ветку"),
+    # --- добавлено 2026-12-01 по просьбе владельца ---
+    "refdelta": ("video\\H3\\MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy-int8-convrot.safetensors", "pi", 4, "euler", 4,
+                 "конвертация diffusers MiniMax-H3 transformer (xmarre), источник MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy, int8 per-channel + convrot; turbo НЕ заявлена → самый чистый non-turbo Ref pruned кандидат"),
+    "motiontie": ("video\\H3\\motiontie_v2Sing_hybrid_turbo_int8_minmaxxed.safetensors", "turbo", 8, "lcm", 0,
+                  "h3_smm_distillation_bake: turbo_lora=arm1_v3_EmpiricalAudioNull_FlashGen64_Pika_DMAD, strength 1.0; база fl2va_pruned + Singularity_ref2va; int8_hq → turbo ВЛИТА (подтверждено метаданными)"),
     # --- ни turbo, ни pi ---
     "singularity_full": ("video\\H3\\Minimax-h3_Singularity_ref2va_v1.3_int8.safetensors", "native", 8, "euler", 0,
                          "не pruned (AdaLN 10752x2688), не turbo"),
@@ -93,7 +98,8 @@ def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampl
         "cache": True, "preview_suppress": True, "model_preset": "main",
         "overlap_blocks": 0, "lock_overlap": True, "continuation_method": "cut",
         "continuity_ref": False, "unload_text_encoder": False,
-        "accel": {"attention": "pytorch", "sparse": False, "spark": False, "veda": False,
+        # dense baseline = Comfy Kitchen (правило владельца: SDPA не рассматривать)
+        "accel": {"attention": "kitchen", "sparse": False, "spark": False, "veda": False,
                   "teacache": False, "compile": False, **sparse},
     }
     preset = {"name": f"grp {key}", "base": "unet", "model": model, "dtype": "default",
@@ -143,7 +149,7 @@ def main():
     ap.add_argument("--seed", type=int, default=424242)
     ap.add_argument("--ref", default="ref_person.png")
     ap.add_argument("--no-sparse", action="store_true", help="не включать VSA для турбо-моделей")
-    ap.add_argument("--steps", type=int, default=0, help="переопределить число шагов")
+    ap.add_argument("--steps", type=int, default=0, help="переопределить число шагов (максимум 12 — правило владельца)")
     ap.add_argument("--sampler", default="", help="переопределить сэмплер")
     ap.add_argument("--piflow", type=int, default=-1, help="переопределить piflow_steps (0 = обычный H3)")
     ap.add_argument("--commit", action="store_true")
@@ -168,6 +174,8 @@ def main():
         payload, project_id, project, group = build(key, args.frames, args.width, args.height,
                                                     args.seed, args.ref, sparse, args.steps or None,
                                                     args.sampler or None, None if args.piflow < 0 else args.piflow)
+        if int(project["settings"]["steps"]) > 12:
+            raise SystemExit("20 шагов не используем: у этих чекпоинтов turbo влита (правило владельца)")
         eff = json.loads(project["settings"] and "{}" or "{}") or {}
         eff = {k: project["settings"][k] for k in ("steps", "sampler", "piflow_steps")}
         row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "model_key": key, "group": group, "file": model,

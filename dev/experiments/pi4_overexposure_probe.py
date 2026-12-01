@@ -42,8 +42,8 @@ BASES = {
 }
 
 CASES = {
-    "A": dict(base="handtie", steps=20, sampler="res_multistep", scheduler="simple", piflow=0,
-              label="clean-база, native 20 шагов res_multistep"),
+    "A": dict(base="handtie", steps=8, sampler="lcm", scheduler="simple", piflow=0,
+              label="база (не-турбо гибрид), 8 шагов LCM/simple"),
     "B": dict(base="handtie", steps=4, sampler="euler", scheduler="simple", piflow=4,
               label="clean-база + pi4 DWD (4 оценки модели)"),
     "C": dict(base="10eros", steps=8, sampler="lcm", scheduler="simple", piflow=0,
@@ -89,7 +89,7 @@ def build(case, frames, width, height, seed, ref_image, cache):
         "model_preset": "main",
         "overlap_blocks": 0, "lock_overlap": True, "continuation_method": "cut",
         "continuity_ref": False, "unload_text_encoder": False,
-        "accel": {"attention": "pytorch", "sparse": False, "spark": False, "veda": False,
+        "accel": {"attention": "kitchen", "sparse": False, "spark": False, "veda": False,
                   "teacache": False, "compile": False},
     }
     preset = {"name": f"pi4ox {case}", "base": "unet", "model": base["model"], "dtype": "default",

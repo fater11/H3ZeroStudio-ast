@@ -31,7 +31,9 @@
 | E4 | `video_ramp_frames=4` | re-noise кадра в конце перекрытия | `[~]` в очереди |
 | E5 | `level_lock=false` | исключить накопление яркости пост-обработкой | `[~]` в очереди |
 | E6 | `continuity_ref=false` | не тащить пережжённый кадр в conditioning | `[~]` в очереди |
-| E7 | `cut` | контроль (не пережигает — подтверждено) | `[x]` |
+| E7 | ~~`cut`~~ | **отдельные Cut-цепочки исключены владельцем**: результат уже известен (не пережигает) | `[x]` |
+
+Правило сравнения (решение владельца): варианты продления сравниваются **против штатного H3Studio Extend** на одной и той же короткой цепочке 3–4×124 (качество, время, устойчивость стыка, пережигание, VRAM). Одиночный независимый клип допустим только для скрининга моделей/ускорителей — отдельную Cut-цепочку как контроль не гонять.
 
 Главный вопрос оси: **убрать пережигание** при сохранении плавности стыка. Победитель — вариант без роста near-white/люмы кожи и без скачка на стыке.
 
@@ -41,10 +43,12 @@
 
 **Важно (уточнение владельца): `kitchen` — это плотный бэкенд, его можно сочетать с другими ускорителями.** Так и устроен `h3s_accel.apply()`: `kitchen/sage/flash/pytorch` — базовое внимание, поверх него накладываются `sparse` (VSA/SLA) и `veda`; Spark идёт своим путём и **заменяет** VSA/VEDA за один прогон (у него свой плотный бэкенд: `spark_dense_backend = inherit | kitchen | sage | sdpa`). Проверено чтением кода, а не по названию.
 
+Границы (из решения владельца от 2026-12-01): **PyTorch SDPA как отдельный кандидат исключён** (слишком медленный) — он остаётся только внутренним fallback для совместимости; **VEDA BF16 исключён полностью** (скачанный WanGP-предиктор несовместим с установленным лоадером), остаётся VEDA Ref2VA FP8.
+
 | # | Шаг | Значения | Статус |
 |---|---|---|---|
-| A0 | база — **kitchen** (INT8, рекомендуется паком) | включён всегда, остальное накладывается сверху | `[ ]` |
-| A1 | альтернативные плотные бэкенды | `pytorch`, `sage`, `flash` — отдельные базы для сравнения | `[ ]` |
+| A0 | база — **kitchen** (Comfy Kitchen INT8) | включён всегда, остальное накладывается сверху | `[~]` в раннерах переключено с `pytorch` на `kitchen` |
+| A1 | альтернативные плотные бэкенды | `sage`, `flash` — где совместимы (SDPA не рассматриваем) | `[ ]` |
 | A2 | kitchen + разреженность | VSA keep 10 % / 20 %, start 0.2; SLA 10 % / 13 % | `[~]` VSA 10 %/0.2 заложена флагом `--sparse` |
 | A3 | kitchen + VEDA | Ref2VA FP8 (BF16-предиктора локально нет → BLOCKED для BF16) | `[ ]` |
 | A4 | kitchen + Spark | Fidelity topk .2, Speed topk .2, scope target-video, `spark_dense_backend=kitchen`; **заменяет VSA/VEDA** | `[ ]` |
@@ -65,3 +69,7 @@
 5. Финалисты — на цепочке 3–4×124, второй seed, слепая оценка по контактным листам.
 
 Ограничения: `_run_metrics`/`_clip_stats` — TEMP-диагностика, включается перезапуском ComfyUI; pi4 на не-FL2VA базе вне официальной спецификации pi-H3 (см. раздел сверки в HANDOFF) — помечать как `observational`.
+
+
+### Latest user decision: simplify benchmark scope (2026-12-01)
+Exclude PyTorch SDPA as a standalone benchmark candidate and recommended acceleration profile; the user considers it too slow. Use Comfy Kitchen as the dense baseline; compare SageAttention and FlashAttention where compatible, plus Kitchen + VEDA FP8, Spark Fidelity/Speed, VSA/SLA and other previously agreed optimizations. Apply this to Classic, two-pass and pi-Flow. Do not remove internal SDPA fallback required for compatibility or change existing projects. Exclude all dedicated Cut versus Extend comparisons. Evaluate continuation variants against the standard H3Studio Extend on the same short chain (3-4 x 124 frames), comparing quality, time, seam stability, overexposure and VRAM. A single independent short clip may still be used for model/accelerator screening; do not run a separate Cut chain as a control. This supersedes older matrices requiring SDPA or Cut-vs-Extend. Do not interrupt the active GPU job or delete existing results.
