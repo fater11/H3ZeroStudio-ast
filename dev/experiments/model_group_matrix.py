@@ -169,7 +169,7 @@ def main():
     ap.add_argument("--height", type=int, default=1344)
     ap.add_argument("--seed", type=int, default=424242)
     ap.add_argument("--prompt-index", type=int, default=10, help="10 = основной промпт (зафиксирован), 11 = батарея омографов")
-    ap.add_argument("--ref", default="ref_person.png")
+    ap.add_argument("--ref", default="ref_person2.png", help="референс (по умолчанию — нормальный портрет анфас, решение владельца)")
     ap.add_argument("--no-sparse", action="store_true", help="не включать VSA для турбо-моделей")
     ap.add_argument("--veda", nargs="?", const="minimax_h3_r2va_veda_preview_fp8.safetensors", default="",
                     help="включить Veda на плотном бэкенде; необязательный путь предиктора")

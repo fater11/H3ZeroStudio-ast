@@ -148,7 +148,7 @@ def main():
     ap.add_argument("--width", type=int, default=768)
     ap.add_argument("--height", type=int, default=1344)
     ap.add_argument("--seed", type=int, default=424242)
-    ap.add_argument("--ref", default="ref_person.png")
+    ap.add_argument("--ref", default="ref_person2.png")
     ap.add_argument("--cache", action="store_true", help="разрешить AV-кэш (по умолчанию выключен)")
     ap.add_argument("--commit", action="store_true")
     ap.add_argument("--list", action="store_true")
