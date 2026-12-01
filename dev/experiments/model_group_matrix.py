@@ -64,7 +64,8 @@ MODELS = {
 VSA = {"sparse": True, "sparse_method": "vsa", "sparse_keep": 10, "sparse_start": 0.2}
 
 
-VEDA: dict = {"predictor": ""}       # --veda: путь предиктора Veda ("" = выключено)
+VEDA: dict = {"predictor": ""}
+PROMPT_INDEX: dict = {"i": 10}       # --veda: путь предиктора Veda ("" = выключено)
 
 
 def api(path, data=None, timeout=30, attempts=3):
@@ -90,11 +91,13 @@ def idle():
     return current.get("status") != "running"
 
 
-def prompt_text():
+def prompt_text(index=None):
     import sys
     sys.path.insert(0, str(Path(__file__).parent))
-    from pi_ref2va_matrix import PROMPTS  # type: ignore
-    return PROMPTS[10]
+    import pi_ref2va_matrix as _p  # type: ignore
+    if index == 11:                      # батарея омографов (отдельная серия, основной промпт не трогаем)
+        return _p.HOMOGRAPHS
+    return _p.PROMPTS[10]
 
 
 def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampler=None, piflow=None):
@@ -129,7 +132,7 @@ def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampl
         "assets": [{"id": "refperson", "name": "Reference person", "file": ref_image,
                     "type": "input", "subfolder": "", "category": "character"}],
         "segments": [{"id": "seg01", "link": "cut", "frames": frames,
-                      "prompt": prompt_text(), "refs": ["refperson"]}],
+                      "prompt": prompt_text(PROMPT_INDEX["i"]), "refs": ["refperson"]}],
     }
     return ({"prompt": {"88": {"class_type": "ZL_H3ZeroStudioLab",
                                "inputs": {"project": json.dumps(project, ensure_ascii=False)}}},
@@ -163,6 +166,7 @@ def main():
     ap.add_argument("--width", type=int, default=768)
     ap.add_argument("--height", type=int, default=1344)
     ap.add_argument("--seed", type=int, default=424242)
+    ap.add_argument("--prompt-index", type=int, default=10, help="10 = основной промпт (зафиксирован), 11 = батарея омографов")
     ap.add_argument("--ref", default="ref_person.png")
     ap.add_argument("--no-sparse", action="store_true", help="не включать VSA для турбо-моделей")
     ap.add_argument("--veda", nargs="?", const="minimax_h3_r2va_veda_preview_fp8.safetensors", default="",
@@ -174,6 +178,7 @@ def main():
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
     VEDA["predictor"] = args.veda or ""
+    PROMPT_INDEX["i"] = args.prompt_index
 
     if args.list:
         for k, (f, g, st, sm, pf, prov) in MODELS.items():

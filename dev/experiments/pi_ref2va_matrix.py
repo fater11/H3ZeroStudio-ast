@@ -20,6 +20,21 @@ MODELS = {
 # Текст реплик и seed зафиксированы решением владельца: не менять, иначе прогоны несравнимы.
 # Известный дефект текста: «Проверка связи!» — омограф (свя́зи / связи́), модель может поставить
 # ударение на «и». Учитывать при вердиктах по речи (handtie дал неверное ударение именно здесь).
+HOMOGRAPHS = (
+    "subject_definitions: <Subject 1> is the adult blonde woman in <Picture 1>, with precisely her recognizable face, "
+    "blonde hairstyle, black leather jacket, black boots and original body proportions. <Picture 1> is the single identity reference.\n"
+    "summary: One continuous 10-second photorealistic shot in a softly lit green-walled living room. <Subject 1> stands still "
+    "facing the camera and speaks clear Russian slowly, holding one white placard.\n"
+    "retention_analysis: Preserve exact facial identity, hairstyle, clothing, body proportions, lighting and room. "
+    "No cuts, captions or extra people.\n"
+    "detailed_scene_description: [0-6s] <Subject 1> faces the lens and speaks in Russian with visible natural lip sync: "
+    "<d>[Russian] Проверка связи! Я стою у замка и держу таблички.</d> "
+    "[6-10s] She goes on calmly: <d>[Russian] Белки едят муку, а кружки стоят на полке. Уже поздно, пора домой.</d> "
+    "Clear stable lettering on the placard, realistic fingers, natural head movement.\n"
+    "overall_soundscape: Clear natural female Russian voice and synchronized mouth movement, quiet indoor ambience.\n"
+    "non_diegetic_music: None."
+)
+
 PROMPTS = {
     10: """subject_definitions: <Subject 1> is the adult blonde woman in <Picture 1>, with precisely her recognizable face, blonde hairstyle, black leather jacket, black boots and original body proportions. <Picture 1> is the single identity reference.
 summary: One continuous 10-second photorealistic shot in a softly lit green-walled living room. <Subject 1> speaks clear Russian, moves energetically around a sofa and shows two high-contrast text signs to the camera.
