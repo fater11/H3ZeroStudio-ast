@@ -32,7 +32,7 @@
    ... --set "continuity_ref=false"    # не тащить предыдущий кадр в conditioning
    --model handtie --gen pi4 --chains ov1 --segments 4 --frames 124              # перекрытие 1 блок
    ```
-3. **VEDA (FP8, Ref2VA) скрины** — 124 кадра, 768×1344, kitchen + VEDA:
+3. **VEDA (FP8, Ref2VA) скрины — НЕ ВЫПОЛНЕНЫ** (сервер остановили до старта задачи: `refgate_convrot` записан как `timeout 12.05 с`, `cleantie` упал `ConnectionRefusedError`). 124 кадра, 768×1344, kitchen + VEDA:
    ```
    --only refgate_convrot --steps 8 --sampler lcm --piflow 0 --no-sparse --veda
    --only cleantie       --steps 4 --sampler euler --piflow 4 --no-sparse --veda
@@ -44,6 +44,10 @@
 6. **Ось ускорения (ещё не начата)** — база kitchen: `sage`, `flash` где совместимы; kitchen + VSA 10/20 % start .2; kitchen + SLA 10/13 %; kitchen + VEDA FP8; kitchen + Spark Fidelity/Speed topk .2 (`spark_dense_backend=kitchen`, заменяет VSA/VEDA); kitchen + `torch.compile` (cold/warm); memsave и unload_text_encoder OFF/ON. Для VSA/SLA — **свежая сессия ComfyUI** либо сначала правка `accel_sig` (sparse-поля в ключ не входят).
 7. **Обязательный эталон**: `-1980-` Draft 8 + Refine 3 (LCM/simple → LCM/linear_quadratic, denoise 0.30, `refine_identity_images=true`, learned upscaler) — без него победителя двухпроходного режима не объявлять.
 8. Прочее из HANDOFF (DENO-матрица, Motion Context, Film Grain, память, аудио, полная регрессия) — см. `dev/experiments/TESTS-TODO.md`.
+
+## Устойчивость раннеров
+
+`api()` в обоих раннерах теперь делает 3 повтора с паузой 10/20 с (`time.sleep`), поэтому остановка или перезапуск ComfyUI больше не убивает очередь — раннер дождётся сервера. В отчёт пишется поле `veda` (путь предиктора), чтобы отличать VEDA-прогоны.
 
 ## Действует после перезапуска ComfyUI
 

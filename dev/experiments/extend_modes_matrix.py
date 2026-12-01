@@ -69,12 +69,20 @@ def sparse_accel():
     return dict(_SPARSE)
 
 
-def api(path, data=None, timeout=30):
+def api(path, data=None, timeout=30, attempts=3):
+    """Устойчиво к перезапуску ComfyUI: короткие повторы вместо падения."""
     payload = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-    req = Request(API + path, data=payload,
-                  headers={"Content-Type": "application/json"} if data is not None else {})
-    with urlopen(req, timeout=timeout) as response:
-        return json.load(response)
+    last = None
+    for i in range(attempts):
+        try:
+            req = Request(API + path, data=payload,
+                          headers={"Content-Type": "application/json"} if data is not None else {})
+            with urlopen(req, timeout=timeout) as response:
+                return json.load(response)
+        except Exception as exc:
+            last = exc
+            time.sleep(10 * (i + 1))
+    raise last
 
 
 def model_header(which):

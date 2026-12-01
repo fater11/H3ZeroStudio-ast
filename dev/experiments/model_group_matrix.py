@@ -64,12 +64,20 @@ VSA = {"sparse": True, "sparse_method": "vsa", "sparse_keep": 10, "sparse_start"
 VEDA: dict = {"predictor": ""}       # --veda: путь предиктора Veda ("" = выключено)
 
 
-def api(path, data=None, timeout=30):
+def api(path, data=None, timeout=30, attempts=3):
+    """Устойчиво к перезапуску ComfyUI: короткие повторы вместо падения."""
     payload = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-    req = Request(API + path, data=payload,
-                  headers={"Content-Type": "application/json"} if data is not None else {})
-    with urlopen(req, timeout=timeout) as response:
-        return json.load(response)
+    last = None
+    for i in range(attempts):
+        try:
+            req = Request(API + path, data=payload,
+                          headers={"Content-Type": "application/json"} if data is not None else {})
+            with urlopen(req, timeout=timeout) as response:
+                return json.load(response)
+        except Exception as exc:            # сервер перезапускается — ждём и пробуем снова
+            last = exc
+            time.sleep(10 * (i + 1))
+    raise last
 
 
 def idle():
@@ -189,7 +197,7 @@ def main():
         row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "model_key": key, "group": group, "file": model,
                "provenance": prov, "frames": args.frames, "resolution": [args.width, args.height],
                "seed": args.seed, "steps": eff["steps"], "sampler": eff["sampler"], "piflow_steps": eff["piflow_steps"],
-               "sparse": sparse or None, "status": "dry"}
+               "sparse": sparse or None, "veda": VEDA["predictor"] or None, "status": "dry"}
         if not args.commit:
             rows.append(row)
             print("DRY", group, key, json.dumps({k: row[k] for k in ("steps", "sampler", "piflow_steps")}))
