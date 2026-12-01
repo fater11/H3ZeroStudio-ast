@@ -39,14 +39,18 @@
 
 Порядок из HANDOFF: сначала dense-бэкенд, затем по одному ускорителю. Никогда не складывать Spark/VEDA/VSA/SLA вместе.
 
+**Важно (уточнение владельца): `kitchen` — это плотный бэкенд, его можно сочетать с другими ускорителями.** Так и устроен `h3s_accel.apply()`: `kitchen/sage/flash/pytorch` — базовое внимание, поверх него накладываются `sparse` (VSA/SLA) и `veda`; Spark идёт своим путём и **заменяет** VSA/VEDA за один прогон (у него свой плотный бэкенд: `spark_dense_backend = inherit | kitchen | sage | sdpa`). Проверено чтением кода, а не по названию.
+
 | # | Шаг | Значения | Статус |
 |---|---|---|---|
-| A1 | dense backend | `pytorch`, `kitchen`, `sage`, `flash` | `[ ]` |
-| A2 | разреженность | VSA keep 10 % / 20 %, start 0.2; SLA 10 % / 13 % | `[~]` VSA 10 %/0.2 заложена флагом `--sparse` |
-| A3 | VEDA | Ref2VA FP8 (BF16-предиктора локально нет → BLOCKED для BF16) | `[ ]` |
-| A4 | Spark | Fidelity topk .2, Speed topk .2 (scope target-video) | `[ ]` |
-| A5 | torch.compile | OFF/ON (cold/warm отдельно) | `[ ]` |
-| A6 | память | memsave, unload_text_encoder OFF/ON | `[ ]` |
+| A0 | база — **kitchen** (INT8, рекомендуется паком) | включён всегда, остальное накладывается сверху | `[ ]` |
+| A1 | альтернативные плотные бэкенды | `pytorch`, `sage`, `flash` — отдельные базы для сравнения | `[ ]` |
+| A2 | kitchen + разреженность | VSA keep 10 % / 20 %, start 0.2; SLA 10 % / 13 % | `[~]` VSA 10 %/0.2 заложена флагом `--sparse` |
+| A3 | kitchen + VEDA | Ref2VA FP8 (BF16-предиктора локально нет → BLOCKED для BF16) | `[ ]` |
+| A4 | kitchen + Spark | Fidelity topk .2, Speed topk .2, scope target-video, `spark_dense_backend=kitchen`; **заменяет VSA/VEDA** | `[ ]` |
+| A5 | kitchen + torch.compile | OFF/ON (cold/warm отдельно) | `[ ]` |
+| A6 | память | memsave, unload_text_encoder OFF/ON (на базе kitchen) | `[ ]` |
+| A7 | комбо для финалистов | kitchen + VSA/SLA + compile; kitchen + Spark + compile — только после одиночных прогонов | `[ ]` |
 
 Обязательно фиксировать **фактическое** число вызовов модели и backend, а не только флаги: при 4 шагах короткий клип может уйти в dense (`min_tokens=12288`), тогда ускорения нет. Если так — парный тест 209 кадров только для этой ветки.
 
