@@ -34,6 +34,11 @@ MODELS = {
     "10eros": r"video\H3\10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
     "hybrid_turbo": r"video\H3\minimax_h3_hybrid_Turbo V3.0_RefGate_Pruned_INT8.safetensors",
     "denomix": r"video\H3\MiniMax-H3_DenoMix_ref2va_pruned_int8_v3.safetensors",
+    # не-турбо кандидаты (по метаданным/имени Turbo нигде не заявлен), все pi4-совместимы
+    "cleantie": r"video\H3\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors",
+    "handtie": r"video\H3\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors",
+    "singularity_pruned": r"video\H3\Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors",
+    "s3_raw": r"video\H3\s3_raw_int8.safetensors",
 }
 
 # Режимы продления. extend = продолжение предыдущего отрезка, cut = отдельный кадр.
@@ -101,6 +106,30 @@ def idle():
     return current.get("status") != "running"
 
 
+def _overrides():
+    """Дополнительные настройки поверх кейса: --set level_lock=false,video_ramp_frames=4"""
+    out = {}
+    for part in (OVERRIDES.get("raw") or "").split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        v = v.strip()
+        if v.lower() in ("true", "false"):
+            out[k.strip()] = v.lower() == "true"
+        else:
+            try:
+                out[k.strip()] = int(v)
+            except ValueError:
+                try:
+                    out[k.strip()] = float(v)
+                except ValueError:
+                    out[k.strip()] = v
+    return out
+
+
+OVERRIDES: dict = {}
+
+
 def build(which, gen, chain, segments, frames, mp):
     g, c = GENS[gen], CHAINS[chain]
     name = MODELS[which]
@@ -121,6 +150,7 @@ def build(which, gen, chain, segments, frames, mp):
         "accel": {"attention": "kitchen", "veda": False, "teacache": False, "compile": False,
                   **sparse_accel()},
     }
+    settings.update(_overrides())          # --set level_lock=false,video_ramp_frames=4 ...
     preset = {"name": f"{which} {gen} {chain}", "base": "unet", "model": name, "dtype": "default",
               "clip": "Minimaxh3QPFixed_comfyQuants_int8.safetensors",
               "vae": "minimax_h3_video_vae_fp16.safetensors",
@@ -134,7 +164,7 @@ def build(which, gen, chain, segments, frames, mp):
     project = {
         "id": project_id, "name": f"EXT {chain}/{gen} {which} {segments}x{frames}",
         "run": {"only": -1, "upto": -1, "kind": "full", "operation": "generate"},
-        "settings": settings, "model_presets": {"main": preset},
+        "settings": settings, "model_presets": {"main": preset},   # settings уже с учётом --set
         "assets": [{"id": "refperson", "name": "Reference person", "file": REF_IMAGE,
                     "type": "input", "subfolder": "", "category": "character"}],
         "segments": segs,
@@ -172,6 +202,7 @@ def main():
     ap.add_argument("--frames", type=int, default=124)
     ap.add_argument("--mp", type=float, default=1.0)
     ap.add_argument("--sparse", default="", help="разреженное внимание: 'vsa:10:0.2' или 'sla:13:0.2'")
+    ap.add_argument("--set", default="", help="переопределить настройки: level_lock=false,video_ramp_frames=4")
     ap.add_argument("--commit", action="store_true", help="реально отправить в очередь")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
@@ -195,6 +226,7 @@ def main():
         method, keep, start = (args.sparse.split(":") + ["10", "0.2"])[:3]
         _SPARSE.update({"sparse": True, "sparse_method": method.lower(), "sparse_keep": int(keep),
                         "sparse_start": float(start)})
+    OVERRIDES["raw"] = args.set or ""
     rows = json.loads(REPORT.read_text(encoding="utf-8")) if REPORT.exists() else []
     print("MODEL", args.model, "| GEN", args.gen, "| segments", args.segments, "| frames", args.frames,
           "| MP", args.mp, "| commit", args.commit, flush=True)
