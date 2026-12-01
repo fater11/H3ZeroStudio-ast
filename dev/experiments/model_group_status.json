@@ -1,0 +1,376 @@
+[
+  {
+    "t": "2026-12-01 13:37:13",
+    "model_key": "10eros",
+    "group": "turbo",
+    "file": "video\\H3\\10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
+    "provenance": "метаданные: source_a=minimax_h3_ref2va_pruned_bf16, source_b=10Eros_Max_8stepTurbo_v1.0_hybrid, alpha=1.0, + ref2va_orth_patch",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "805b1bc1-5ea9-402c-9609-a8bff2ac8864",
+    "runtime_s": 10.59,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"805b1bc1-5ea9-402c-9609-a8bff2ac8864\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:38:55",
+    "model_key": "hybrid_turbo_v3",
+    "group": "turbo",
+    "file": "video\\H3\\minimax_h3_hybrid_Turbo V3.0_RefGate_Pruned_INT8.safetensors",
+    "provenance": "имя сборки + prompt-метаданные: unet = minimax_h3_hybrid_Turbo V3.0_RefGate_Pruned_BF16; AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "4ab518e2-52df-4538-a680-2bb35863dc8b",
+    "runtime_s": 10.05,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"4ab518e2-52df-4538-a680-2bb35863dc8b\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:39:05",
+    "model_key": "refgate_convrot",
+    "group": "turbo",
+    "file": "video\\H3\\RefGate_Pruned_INT8_convrot.safetensors",
+    "provenance": "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "bbe2240e-b43b-433c-ab4f-b02ea94464d1",
+    "runtime_s": 10.05,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"bbe2240e-b43b-433c-ab4f-b02ea94464d1\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:39:15",
+    "model_key": "denomix",
+    "group": "pi",
+    "file": "video\\H3\\MiniMax-H3_DenoMix_ref2va_pruned_int8_v3.safetensors",
+    "provenance": "метаданных нет → чистой базой не называть, только наблюдение",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "f8a2bfc7-cde3-447e-aa48-c6e64113e673",
+    "runtime_s": 10.06,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"f8a2bfc7-cde3-447e-aa48-c6e64113e673\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:39:25",
+    "model_key": "singularity_pruned",
+    "group": "pi",
+    "file": "video\\H3\\Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors",
+    "provenance": "метаданных нет → наблюдение",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "343706de-2b46-448c-a16b-2713fbf33257",
+    "runtime_s": 10.04,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"343706de-2b46-448c-a16b-2713fbf33257\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:39:35",
+    "model_key": "cleantie",
+    "group": "pi",
+    "file": "video\\H3\\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors",
+    "provenance": "h3_smm_base: model_a=minimax_h3_fl2va_pruned_bf16, model_b=Minimax-h3_Singularity_ref2va_v2_bf16",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "error",
+    "prompt_id": "571a346c-e0ad-4742-ad2b-f341f15cd079",
+    "runtime_s": 10.06,
+    "error": "[[\"execution_error\", {\"prompt_id\": \"571a346c-e0ad-4742-ad2b-f341f15cd079\", \"node_id\": \"88\", \"node_type\": \"ZL_H3ZeroStudioLab\", \"executed\": [], \"exception_message\": \"H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков\\n\", \"exception_type\": \"ValueError\", \"traceback\": [\"  File \\\"H:\\\\ComfyUI-Easy-Install\\\\ComfyUI\\\\execution.py\\\", line 568, in execute\\n    output_data, output_ui, has_subgraph, has_pending_tasks = await get_output_data(prompt_id, unique_id, obj, input_data_all,"
+  },
+  {
+    "t": "2026-12-01 13:39:45",
+    "model_key": "handtie",
+    "group": "pi",
+    "file": "video\\H3\\handtie_v2Sing_hybrid_anatomy_int8_convrot.safetensors",
+    "provenance": "h3_smm_base как у cleantie + h3_smm_anatomy_merge (FP32 линейная сумма лор)",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "queued",
+    "prompt_id": "5c367213-1758-412e-be63-07d85408e2d2"
+  },
+  {
+    "t": "2026-12-01 13:39:58",
+    "model_key": "10eros",
+    "group": "turbo",
+    "file": "video\\H3\\10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
+    "provenance": "метаданные: source_a=minimax_h3_ref2va_pruned_bf16, source_b=10Eros_Max_8stepTurbo_v1.0_hybrid, alpha=1.0, + ref2va_orth_patch",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "queued",
+    "prompt_id": "2d7cb0cc-a7e3-44f6-a481-02a408fbd471"
+  },
+  {
+    "t": "2026-12-01 13:47:15",
+    "model_key": "refgate_convrot",
+    "group": "turbo",
+    "file": "video\\H3\\RefGate_Pruned_INT8_convrot.safetensors",
+    "provenance": "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "f92b185a-d600-4f75-bbe8-d713ceaba1fd",
+    "runtime_s": 813.99,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 14:59:55",
+    "model_key": "refgate_convrot",
+    "group": "turbo",
+    "file": "video\\H3\\RefGate_Pruned_INT8_convrot.safetensors",
+    "provenance": "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 20,
+    "sampler": "res_multistep",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "e6cfce4d-ebc3-45f8-b5cb-8e9d35829ea6",
+    "runtime_s": 325.83,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 15:13:54",
+    "model_key": "s3_raw",
+    "group": "pi",
+    "file": "video\\H3\\s3_raw_int8.safetensors",
+    "provenance": "только _quantization_metadata; происхождение неизвестно → наблюдение",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "queued",
+    "prompt_id": "9f82055b-2cd1-4fc0-b964-f3f64aa7bbc4"
+  },
+  {
+    "t": "2026-12-01 15:16:15",
+    "model_key": "refdelta",
+    "group": "pi",
+    "file": "video\\H3\\MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy-int8-convrot.safetensors",
+    "provenance": "конвертация diffusers MiniMax-H3 transformer (xmarre), источник MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy, int8 per-channel + convrot; turbo НЕ заявлена → самый чистый non-turbo Ref pruned кандидат",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "c84cf48b-22a2-42eb-b528-d2042a5c589d",
+    "runtime_s": 472.52,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 15:30:09",
+    "model_key": "refdelta",
+    "group": "pi",
+    "file": "video\\H3\\MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy-int8-convrot.safetensors",
+    "provenance": "конвертация diffusers MiniMax-H3 transformer (xmarre), источник MiniMax-H3-Pruned-Ref-Delta-Fused-r1024-comfy, int8 per-channel + convrot; turbo НЕ заявлена → самый чистый non-turbo Ref pruned кандидат",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "a8e3de4b-7066-4c99-9995-945fcc2ef553",
+    "runtime_s": 271.08,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 15:34:41",
+    "model_key": "motiontie",
+    "group": "turbo",
+    "file": "video\\H3\\motiontie_v2Sing_hybrid_turbo_int8_minmaxxed.safetensors",
+    "provenance": "h3_smm_distillation_bake: turbo_lora=arm1_v3_EmpiricalAudioNull_FlashGen64_Pika_DMAD, strength 1.0; база fl2va_pruned + Singularity_ref2va; int8_hq → turbo ВЛИТА (подтверждено метаданными)",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "8b033d74-9ebe-434e-a2b2-f53fc7abe982",
+    "runtime_s": 331.75,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 15:40:13",
+    "model_key": "motiontie",
+    "group": "turbo",
+    "file": "video\\H3\\motiontie_v2Sing_hybrid_turbo_int8_minmaxxed.safetensors",
+    "provenance": "h3_smm_distillation_bake: turbo_lora=arm1_v3_EmpiricalAudioNull_FlashGen64_Pika_DMAD, strength 1.0; база fl2va_pruned + Singularity_ref2va; int8_hq → turbo ВЛИТА (подтверждено метаданными)",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "status": "success",
+    "prompt_id": "7136b8c6-8feb-4e30-b45a-ce5ebdb31697",
+    "runtime_s": 190.38,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 15:47:34",
+    "model_key": "refgate_convrot",
+    "group": "turbo",
+    "file": "video\\H3\\RefGate_Pruned_INT8_convrot.safetensors",
+    "provenance": "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "status": "timeout",
+    "prompt_id": "cd73c71a-230a-4dab-9a29-c38c2cfec589",
+    "runtime_s": 12.05,
+    "error": "<urlopen error [WinError 10061] Подключение не установлено, т.к. конечный компьютер отверг запрос на подключение>"
+  },
+  {
+    "t": "2026-12-01 15:55:12",
+    "model_key": "refgate_convrot",
+    "group": "turbo",
+    "file": "video\\H3\\RefGate_Pruned_INT8_convrot.safetensors",
+    "provenance": "prompt-метаданные: unet = minimax_h3_hybrid_plan2a_video_attn_gate075to100_pruned_f32curve (гибрид FL2VA+Ref2VA, слово Turbo в метаданных отсутствует); AdaLN 96768x17 → pi4 закрыт",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 8,
+    "sampler": "lcm",
+    "piflow_steps": 0,
+    "sparse": null,
+    "veda": "minimax_h3_r2va_veda_preview_fp8.safetensors",
+    "status": "success",
+    "prompt_id": "18abdfd3-6b8c-4bea-8817-2ffaaf0e3eb0",
+    "runtime_s": 312.29,
+    "error": null
+  },
+  {
+    "t": "2026-12-01 16:00:24",
+    "model_key": "cleantie",
+    "group": "pi",
+    "file": "video\\H3\\cleantie_v2Sing_hybrid_base_int8_convrot.safetensors",
+    "provenance": "ВРЕМЕННО возвращена из _waste для проверки VEDA (владелец); ранее исключена по вердикту речи",
+    "frames": 124,
+    "resolution": [
+      768,
+      1344
+    ],
+    "seed": 424242,
+    "steps": 4,
+    "sampler": "euler",
+    "piflow_steps": 4,
+    "sparse": null,
+    "veda": "minimax_h3_r2va_veda_preview_fp8.safetensors",
+    "status": "success",
+    "prompt_id": "15673787-4753-4f7c-9ead-d2f8b2bf62dc",
+    "runtime_s": 231.5,
+    "error": null
+  }
+]

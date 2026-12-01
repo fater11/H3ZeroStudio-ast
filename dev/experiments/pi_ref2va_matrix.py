@@ -9,7 +9,10 @@ from urllib.request import Request, urlopen
 
 API = "http://127.0.0.1:8188"
 BASE = Path(r"H:\ComfyUI-Easy-Install\ComfyUI")
-REPORT = Path(__file__).with_name("pi_ref2va_matrix_status.json")
+from pathlib import Path as _P0
+import os as _o0
+REPORT = _P0(_o0.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI") / "output" / "h3labstudio" / "_exp" / "pi_ref2va_matrix_status.json"
+REPORT.parent.mkdir(parents=True, exist_ok=True)
 MODELS = {
     "10eros": r"video\H3\10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
     "b25": r"video\H3\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",

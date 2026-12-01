@@ -1,0 +1,126 @@
+{
+  "project": "kotel_ep01_v2",
+  "scope": "CPU read and validate real cache, not GPU sampling",
+  "rows": [
+    {
+      "prefix": 1,
+      "anchor_s": 0.1045,
+      "all_prefix_s": 0.1045,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 2,
+      "anchor_s": 0.0996,
+      "all_prefix_s": 0.2041,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 3,
+      "anchor_s": 0.118,
+      "all_prefix_s": 0.3221,
+      "size_mb": 30.4
+    },
+    {
+      "prefix": 4,
+      "anchor_s": 0.0825,
+      "all_prefix_s": 0.4047,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 5,
+      "anchor_s": 0.0842,
+      "all_prefix_s": 0.4889,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 6,
+      "anchor_s": 0.0953,
+      "all_prefix_s": 0.5842,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 7,
+      "anchor_s": 0.0774,
+      "all_prefix_s": 0.6616,
+      "size_mb": 30.4
+    },
+    {
+      "prefix": 8,
+      "anchor_s": 0.0854,
+      "all_prefix_s": 0.747,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 9,
+      "anchor_s": 0.0882,
+      "all_prefix_s": 0.8352,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 10,
+      "anchor_s": 0.061,
+      "all_prefix_s": 0.8962,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 11,
+      "anchor_s": 0.0923,
+      "all_prefix_s": 0.9885,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 12,
+      "anchor_s": 0.1061,
+      "all_prefix_s": 1.0946,
+      "size_mb": 28.5
+    },
+    {
+      "prefix": 13,
+      "anchor_s": 0.1151,
+      "all_prefix_s": 1.2097,
+      "size_mb": 34.1
+    },
+    {
+      "prefix": 14,
+      "anchor_s": 0.1086,
+      "all_prefix_s": 1.3183,
+      "size_mb": 32.2
+    },
+    {
+      "prefix": 15,
+      "anchor_s": 0.0819,
+      "all_prefix_s": 1.4002,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 16,
+      "anchor_s": 0.0867,
+      "all_prefix_s": 1.4869,
+      "size_mb": 24.8
+    },
+    {
+      "prefix": 17,
+      "anchor_s": 0.1166,
+      "all_prefix_s": 1.6035,
+      "size_mb": 26.7
+    },
+    {
+      "prefix": 18,
+      "anchor_s": 0.1013,
+      "all_prefix_s": 1.7048,
+      "size_mb": 34.1
+    },
+    {
+      "prefix": 19,
+      "anchor_s": 0.1348,
+      "all_prefix_s": 1.8396,
+      "size_mb": 35.9
+    },
+    {
+      "prefix": 20,
+      "anchor_s": 0.1861,
+      "all_prefix_s": 2.0256,
+      "size_mb": 32.2
+    }
+  ]
+}

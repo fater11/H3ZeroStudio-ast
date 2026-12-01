@@ -975,9 +975,13 @@ def ref_audio_latents(audio_vae, project, seg, sources):
     """Encoded <Audio j> references of a segment (first REF_AUDIO_MAX_SEC seconds of each)."""
     out = []
     state = getattr(_REF_VAE_LOCAL, "state", None)
+    strict_slots=bool(core.voice_reference_phrases(project,seg) or len(core.audio_refs(project,seg))>1
+                      or any(row["audio"] for row in core.card_labels(project,seg)) or "<Audio " in str(seg.get("prompt") or ""))
     for a in core.audio_refs(project, seg)[:core.MAX_REF_AUDIOS]:
         src = sources.get(a["id"])
         if src is None or audio_vae is None:
+            if strict_slots:
+                raise ValueError(f"Voice reference {a['name']!r} is unavailable; refusing to shift named Audio slots.")
             log(f"audio reference {a['name']!r} skipped ({'no audio_vae' if audio_vae is None else 'not connected'})")
             continue
         n = int(core.REF_AUDIO_MAX_SEC * int(src["sample_rate"]))
@@ -1062,8 +1066,71 @@ def footage_latents(vae, audio_vae, asset, src, frames, w, h, audio_t):
     return v, a[..., :audio_t], px
 
 
+def _mem_peak():
+    """TEMP: пик памяти CUDA для строки метрик (ГБ, allocated/reserved)."""
+    try:
+        import torch
+        # ComfyUI сам сбрасывает peak-статистику во время сэмплинга, поэтому max_memory_* здесь
+        # почти всегда ≈0; берём текущие значения + общесистемную занятость устройства.
+        free_b, total_b = torch.cuda.mem_get_info()
+        return (round(torch.cuda.memory_allocated() / 2**30, 2),
+                round(torch.cuda.memory_reserved() / 2**30, 2),
+                round((total_b - free_b) / 2**30, 2))
+    except Exception:
+        return (None, None, None)
+
+
+def _run_metrics(project, index, kind, wall_s, alloc_gb, resv_gb, dev_gb, **extra):
+    """TEMP: строка метрик на отрезок → output/h3labstudio/_run_metrics.jsonl (убрать после разбора)."""
+    try:
+        import json as _j, os as _o, time as _t
+        s = (project or {}).get("settings") or {}
+        acc = s.get("accel") or {}
+        rec = {"t": _t.strftime("%Y-%m-%d %H:%M:%S"), "project": (project or {}).get("id"),
+               "seg": index + 1, "kind": kind, "wall_s": round(float(wall_s), 2),
+               "cuda_alloc_gb": alloc_gb, "cuda_reserved_gb": resv_gb, "device_used_gb": dev_gb,
+               "steps": s.get("steps"), "piflow_steps": s.get("piflow_steps"), "sampler": s.get("sampler"),
+               "scheduler": s.get("scheduler"), "final_mode": s.get("final_mode"),
+               "attention": acc.get("attention"), "sparse": acc.get("sparse"), "sparse_method": acc.get("sparse_method"),
+               "sparse_keep": acc.get("sparse_keep"), "sparse_start": acc.get("sparse_start"),
+               "veda": acc.get("veda"), "spark": acc.get("spark"), "compile": acc.get("compile"),
+               "overlap_blocks": s.get("overlap_blocks"), "lock_overlap": s.get("lock_overlap"),
+               "level_lock": s.get("level_lock"), "video_ramp_frames": s.get("video_ramp_frames"),
+               "continuity_ref": s.get("continuity_ref"), "width": s.get("width"), "height": s.get("height")}
+        rec.update(extra)
+        root = _o.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI"
+        with open(_o.path.join(root, "output", "h3labstudio", "_run_metrics.jsonl"), "a", encoding="utf-8") as f:
+            f.write(_j.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _clip_stats(img):
+    """TEMP: сырые float-статистики переэкспозиции. Пишет output/h3labstudio/_clip_stats.jsonl."""
+    try:
+        import json as _j, os as _o, time as _t
+        if img is None or img.numel() < 20_000_000:      # только полноценный отрезок, не референс/превью
+            return
+        x = img.reshape(-1, img.shape[-1])[:, :3].float()
+        mn, mx = x.min(dim=1).values, x.max(dim=1).values
+        luma = (x * x.new_tensor([0.2126, 0.7152, 0.0722])).sum(dim=1)
+        rec = {"t": _t.strftime("%Y-%m-%d %H:%M:%S"), "shape": list(img.shape),
+               "near_white_0.98": round(float((mn > 0.98).float().mean()), 6),
+               "near_white_0.95": round(float((mn > 0.95).float().mean()), 6),
+               "clipped_any_ch": round(float((mx >= 0.999).float().mean()), 6),
+               "mean_luma": round(float(luma.mean()), 6), "std_luma": round(float(luma.std()), 6),
+               "mean_sat": round(float((mx - mn).mean()), 6), "max": round(float(mx.max()), 6),
+               "min": round(float(mn.min()), 6)}
+        root = _o.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI"
+        with open(_o.path.join(root, "output", "h3labstudio", "_clip_stats.jsonl"), "a", encoding="utf-8") as f:
+            f.write(_j.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def decode_video(vae, v):
     img = vae.decode(v)
+    _clip_stats(img)          # TEMP: статистика пережигания по сырым float-кадрам (убрать после разбора)
     return img.reshape((-1,) + tuple(img.shape[-3:]))[..., :3].float().cpu()
 
 
@@ -1472,6 +1539,25 @@ def position_noise(video, audio, seed, start):
 def sample_segment(model, clip, vae, project, index, items, prev, ref_images, audio_z=None, step_cb=None, preview_cb=None,
                    audio_cov=None, ref_audios=None, ref_videos=None, init=None, kind="full", refine=None,
                    sampling_started=None, guide=None):
+    from . import h3s_motion as motion
+    it=items[index]
+    tail=core.motion_tail(project,items,index) if kind!="refine" else 0
+    if tail:
+        if project["settings"].get("piflow_steps") or init is not None or guide is not None or core.control_window(project,it):
+            raise ValueError("Geiru tail is not validated with pi-H3, footage, Swap or ControlNet")
+        expanded=list(items);expanded[index]=motion.extra_item(it,tail)
+        motion.validate_tail_budget(project,index,expanded[index],kind,ref_images,ref_videos)
+        log(f"  Geiru tail: generate {expanded[index]['frames']} frames, retain {it['frames']}; timeline unchanged")
+        v,a=_sample_segment(model,clip,vae,project,index,expanded,prev,ref_images,audio_z,step_cb,preview_cb,
+                            audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide)
+        return motion.trim_av(v,a,it)
+    return _sample_segment(model,clip,vae,project,index,items,prev,ref_images,audio_z,step_cb,preview_cb,
+                           audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide)
+
+
+def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, audio_z=None, step_cb=None, preview_cb=None,
+                   audio_cov=None, ref_audios=None, ref_videos=None, init=None, kind="full", refine=None,
+                   sampling_started=None, guide=None):
     """prev: dict(v, a, last_frame) of the finished previous segment (or None), of the same pass kind.
     kind: "full" | "draft" (canvas/steps of the pass) | "refine": `refine` = (upscaled video latent, draft audio
     latent); the video is re-sampled with partial denoise, the draft audio is kept 1:1 through the H3 audio
@@ -1513,6 +1599,12 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
             + (" + source audio" if ga is not None else ""))
     cont = it["link"] == "extend" and prev is not None
     hidden_handover = False  # all three modes use a carried latent overlap; none uses LAST FRAME hidden handover
+    chain_tiled=bool(kind=="refine" and s.get("chain_tiled"))
+    masked=bool((s.get("motion_masked_hold") or chain_tiled) and cont and it["overlap"] and s.get("lock_overlap",True))
+    if masked and (s.get("piflow_steps") or init is not None or guide is not None or core.control_window(project,it)):
+        raise ValueError("Masked Hold is not validated with pi-H3, footage, Swap or ControlNet")
+    if chain_tiled and cont and it["overlap"] and not masked:
+        raise ValueError("Chain Tiled Refine requires locked overlap")
     if cont and it["overlap"]:
         ov_t = core.latent_t(it["overlap"])                    # 5o+2 latent frames
         pv, pa = prev["v"], prev["a"]
@@ -1522,7 +1614,7 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
         a_ov = max(0, min(a_ov, A))
         if not hidden_handover:
             video[:, :, :ov_t] = tail_v.to(video.device)
-            keyframes.append({"resolved_frame_index": 0, "latent": tail_v.clone()})
+            if not masked:keyframes.append({"resolved_frame_index": 0, "latent": tail_v.clone()})
         if not hidden_handover and s.get("lock_overlap", True):
             lock_v = video.clone()
             ramp_px = int(s.get("video_ramp_frames") or 0)
@@ -1668,12 +1760,26 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
     else:
         pos = encode_cond(clip, vae, prompt, images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards)
         neg = pos if p["cfg"] == 1.0 else encode_cond(clip, vae, s.get("negative") or "", images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards)
+    if s.get("unload_text_encoder") and clip is not None:
+        from . import h3s_memory as _deno_memory
+        patcher=getattr(clip,"patcher",None)
+        if patcher is not None:
+            load=getattr(patcher,"load_device",None);offload=getattr(patcher,"offload_device",None)
+            if load is not None and load==offload and str(load).startswith("cuda"):
+                log("  text encoder unload skipped: load and offload devices are both CUDA")
+            else:
+                _deno_memory.unload_patchers(clip,"text encoder after conditioning")
     log(f"  preparation timing: characters + conditioning {time.perf_counter() - cond_t0:.1f}s")
     sample_setup_t0 = time.perf_counter()
     pos, neg = add_keyframes(pos, keyframes), add_keyframes(neg, keyframes)
     m = apply_shift(model, p["shift_video"], p["shift_audio"]) if p["shift_video"] > 0 else model.clone()
     m, cinfo = control.apply(m, vae, project, it, log=log, warn=CTL_RUN.get("warn"), asset_path_fn=asset_path)   # v6k ControlNet track
     CTL_RUN["info"][index] = cinfo
+    if s.get("motion_sparse_after") and it["overlap"]:
+        from . import h3s_motion as motion
+        if chain_tiled or (kind=="full" and s.get("final_mode")=="luna" and s.get("high_mode")=="tiled") or s.get("piflow_steps"):
+            raise ValueError("Sparse Hold is not validated with DENO tiled or pi-H3")
+        m=motion.sparse_hold(m,it["overlap"],s["motion_sparse_after"])
     pi_sigmas = None
     if kind == "full" and s.get("piflow_steps") in (2, 4):
         m, pi_sigmas = piflow_patch_and_sigmas(m, s["piflow_steps"], s)
@@ -1690,10 +1796,19 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
             f"(frames {int(torch.nonzero(w_a > 0.5)[0])}-{int(torch.nonzero(w_a > 0.5)[-1])}), "
             f"kept latent mean {float(ka.mean()):+.3f} std {float(ka.std()):.3f}; mask zeros {int((amask < 0.5).sum())} of {amask.numel()}; "
             f"cond audio keyframe {'yes ' + str(tuple(cak[0]['audio_latent'].shape)) + ' at frame ' + str(cak[0]['resolved_frame_index']) if cak else 'no'}")
-    if (lock_v is not None or noise_mask is not None) and (s.get("final_mode") != "luna" or guide is not None):
+    if masked:
+        vmask=(1-w_v.float()).view(1,1,T,1,1).expand(1,1,T,video.shape[-2],video.shape[-1]).contiguous()
+        noise_mask=comfy.nested_tensor.NestedTensor((vmask,amask))
+    if not (masked or chain_tiled) and (lock_v is not None or noise_mask is not None) and (s.get("final_mode") != "luna" or guide is not None):
         m.set_model_unet_function_wrapper(LockWrapper(lock_v, w_v, None, None, probe=int((w_a > 0.5).sum()) if noise_mask is not None else None))
     samples = comfy.nested_tensor.NestedTensor((video, audio))
     luna = bool(kind == "full" and s.get("final_mode") == "luna" and init is None and guide is None)
+    try:                                  # TEMP: диагностика выбора режима High Res (убрать после разбора)
+        from .h3s_luna import luna_two_pass as _ltp
+        _ltp._dbg(ev="branch", luna=luna, kind=kind, final_mode=s.get("final_mode"),
+                  high_mode=s.get("high_mode"), init=init is not None, guide=guide is not None, seg=locals().get("seg"))
+    except Exception:
+        pass
     # Low/High prepares correctly sized noise per arm. Avoid a third, unused
     # full-resolution noise tensor on long scenes.
     check_custom_sigmas(p)
@@ -1753,6 +1868,9 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
         m2_base = CUSTOM["model_pass2"] if CUSTOM["model_pass2"] is not None else model
         m2 = apply_shift(m2_base, p["shift_video"], p["shift_audio"]) if p["shift_video"] > 0 else m2_base.clone()
         m2, _ = control.apply(m2, vae, project, it, log=log, warn=CTL_RUN.get("warn"), asset_path_fn=asset_path)
+        if s.get("motion_sparse_after") and it["overlap"]:
+            from . import h3s_motion as motion
+            m2=motion.sparse_hold(m2,it["overlap"],s["motion_sparse_after"])
         # Low-res stage resizes the video grid, so a full-resolution LockWrapper would be
         # dimensionally invalid on pass 1. Use the sampler's native nested mask.
         if lock_v is not None:
@@ -1760,7 +1878,16 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
             noise_mask = comfy.nested_tensor.NestedTensor((vmask, amask))
         total = int(p["steps"])
         transition, lowhigh_scale, highres_denoise = core.lowhigh_params(s, total)
-        low_s = luna_two_pass.arm_sigmas(m, p["scheduler"], total, transition, True)
+        high_mode=s.get("high_mode","split")
+        if high_mode in ("clean","tiled"):
+            if pi_sigmas is not None or s.get("piflow_steps") in (2,4):
+                raise ValueError("Clean/Tiled High Res is not compatible with pi-H3 DWD yet")
+            if any(CUSTOM.get(k) is not None for k in ("sigmas","sigmas_pass2")) or p.get("sigmas") is not None:
+                raise ValueError("Clean/Tiled High Res requires internally generated complete schedules")
+            if high_mode=="tiled" and (p["cfg"]!=1.0 or p["sampler"]!="euler" or CUSTOM["sampler_pass2"] is not None or CUSTOM["sampler"] is not None):
+                raise ValueError("Tiled High Res requires Euler, CFG 1 and no external SAMPLER")
+        low_s = (comfy.samplers.calculate_sigmas(m.get_model_object("model_sampling"),p["scheduler"],transition).cpu()
+                 if high_mode in ("clean","tiled") else luna_two_pass.arm_sigmas(m,p["scheduler"],total,transition,True))
         # Keep the lifted low-res result: lower High Res denoise starts at a lower sigma.
         high_s = luna_two_pass.arm_sigmas(m2, p["scheduler"], total, transition, False, denoise=highres_denoise)
         # Developer-only A/B: alter the spacing of the SAME High Res steps, not the
@@ -1771,7 +1898,7 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
             high_s = frontload_high_sigmas(high_s, rho=7.0)
             log(f"  sigma A/B karras7: baseline {[round(float(x), 5) for x in baseline_sigmas]} "
                 f"-> test {[round(float(x), 5) for x in high_s]}")
-        if abs(float(low_s[-1]) - float(high_s[0])) > 1e-4:
+        if high_mode=="split" and abs(float(low_s[-1]) - float(high_s[0])) > 1e-4:
             log(f"  Low→High: boundary differs across models: {float(low_s[-1]):.5f} vs {float(high_s[0]):.5f}; audio handover compensates")
         if hasattr(preview_cb, "set_sigmas"):
             preview_cb.set_sigmas([float(x) for x in low_s] + [float(x) for x in high_s[1:]])
@@ -1834,7 +1961,8 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
                 0.0, 0.0, 0.0, latent_lifter=trained_lifter, high_res_model=high_mem,
                 sigmas_low=low_s, sigmas_high=high_s, on_step=luna_cb,
                 on_boundary=lambda stage: memory.cleanup_runtime(stage), return_low_res=False,
-                on_profile=stage_profile)
+                on_profile=stage_profile, high_mode=high_mode,
+                tile_config=core.motion_tiles(s) if high_mode=="tiled" else None)
         finally:
             # Avoid stale Comfy loaded-model entries from temporary FFN clones.
             hand_back(high_mem)
@@ -1851,7 +1979,7 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
         return ov_.float().cpu(), oa_.float().cpu()
 
     field_seed = core.noise_seed_for(project, index, kind)
-    noise = position_noise(video, audio, field_seed, it["start"])   # one field for the whole film (see position_noise)
+    noise = None if chain_tiled else position_noise(video, audio, field_seed, it["start"])   # one field for the whole film (see position_noise)
     vlog(f"  noise: field positioned at pixel frame {it['start']} (field seed {field_seed}, audio tick "
          f"{int(round(it['start'] * core.AUDIO_LATENT_FPS / core.FPS))}) — shared with the neighbouring clips")
     if sampling_started is not None:
@@ -1859,16 +1987,27 @@ def sample_segment(model, clip, vae, project, index, items, prev, ref_images, au
     prefer_stage_sampler = (advanced_hires and bool(s.get(kind + "_sampler")))
     if prefer_stage_sampler and CUSTOM["sampler"] is not None and not (refine is not None and CUSTOM["sampler_pass2"] is not None):
         log(f"  Advanced pass {1 if kind == 'draft' else 2}: project sampler {p['sampler']} overrides shared SAMPLER cable")
-    out = sample_pass(m, noise, p["steps"], p["cfg"], p["sampler"], p["scheduler"], pos, neg, samples, p["denoise"], cb, p["seed"],
-                      noise_mask=noise_mask, sigmas=sigmas, fresh=fresh, second=refine is not None,
-                      advanced=advanced_hires or pi_sigmas is not None, prefer_stage_sampler=prefer_stage_sampler)
+    if chain_tiled:
+        from . import h3s_motion as motion
+        if p["cfg"]!=1.0 or p["sampler"]!="euler" or s.get("piflow_steps") or any(CUSTOM.get(k) is not None for k in ("sampler","sampler_pass2","sigmas","sigmas_pass2")):
+            raise ValueError("Chain Tiled Refine requires native Euler, CFG 1, internal SIGMAS, no pi-H3")
+        vmask=(1-w_v.float()).view(1,1,T,1,1).expand(1,1,T,video.shape[-2],video.shape[-1]).contiguous() if masked else torch.ones_like(video[:,:1])
+        out=motion.tiled_refine(m,pos,video,audio,vmask,torch.zeros_like(amask),sigmas,p["seed"],core.motion_tiles(s))
+        log("  Chain Tiled Refine: finished high-resolution overlap and draft audio retained")
+    else:
+        out = sample_pass(m, noise, p["steps"], p["cfg"], p["sampler"], p["scheduler"], pos, neg, samples, p["denoise"], cb, p["seed"],
+                          noise_mask=noise_mask, sigmas=sigmas, fresh=fresh, second=refine is not None,
+                          advanced=advanced_hires or pi_sigmas is not None, prefer_stage_sampler=prefer_stage_sampler)
     if pi_sigmas is not None:
         import nodes
         pixels = nodes.NODE_CLASS_MAPPINGS["DWD Decode"]().decode({"samples": out})[0]
         PIFLOW_RUN["frames"][index] = pixels.float().cpu()
         log(f"  pi-H3 DWD: decoded {pixels.shape[0]} frames directly; video VAE bypassed")
     ov_, oa_ = out.unbind()
-    if noise_mask is not None:
+    if masked:
+        from . import h3s_motion as motion
+        ov_=motion.exact_video_prefix(ov_,lock_v,w_v)
+    if noise_mask is not None and w_a is not None and bool((w_a>0.999).any()):
         sel = w_a > 0.999
         err = float((oa_.float().cpu()[..., sel] - audio.float().cpu()[..., sel]).abs().max())
         log(f"  audio lock check: kept frames reproduced, max |out - kept| = {err:.2e}" + ("" if err < 1e-2 else "  <-- NOT KEPT"))
@@ -2954,6 +3093,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     use_cache = bool(s.get("cache", True))
     requested_operation = (proj.get("run") or {}).get("operation", "full")
     operation = requested_operation
+    from . import h3s_grain
+    export_grain=h3s_grain.normalize((proj.get("run") or {}).get("export_film_grain")) if operation in ("assemble","full") else None
     export_colour = (proj.get("run") or {}).get("export_colour")
     export_stream = (proj.get("run") or {}).get("export_stream")
     if operation in ("assemble", "full") and isinstance(export_stream, bool):
@@ -3429,6 +3570,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                for i, it in enumerate(items)]
                     full = {"video": view_ref(sub, pipe_name), "frames": plan["frames"], "key": pipe_key,
                             "export_colour": bool(studio_mode), "export_encoder": encoder,
+                            **({"export_film_grain":export_grain} if export_grain else {}),
                             "export_pipe": True, "export_pipe_used": True,
                             "export_concat": bool((proj.get("run") or {}).get("export_concat")),
                             "export_concat_used": False, "count": len(items), "partial": False}
@@ -3487,7 +3629,23 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             log(f"segment {i_ + 1}: frames from the take master {key_} (no VAE decode)")
             return fr_
         decode_t0 = time.perf_counter()
-        fr_ = dec() if dec else decode_video(vae, lat_.to(comfy.model_management.intermediate_device()))
+        if dec is not None:
+            fr_=dec()
+        elif s.get("motion_disk_decode"):
+            from . import h3s_motion_disk as motion_disk
+            prior=prev.get("v") if prev is not None else None
+            fr_=motion_disk.decode_disk(os.path.join(d,"cache","motion_decode",key_),
+                    lambda z:decode_video(vae,z.to(comfy.model_management.intermediate_device())),
+                    lat_,prior,items[i_]["overlap"],s.get("motion_decode_context",0),
+                    progress=lambda done,total:notify("phase",seg=i_,phase="decode",fd=done,fn=total),
+                    check_cancel=comfy.model_management.throw_exception_if_processing_interrupted)
+        elif s.get("motion_decode_context") and i_>0 and items[i_]["overlap"]:
+            from . import h3s_motion as motion
+            prior=prev.get("v") if prev is not None else None
+            fr_=motion.decode_context(lambda z:decode_video(vae,z.to(comfy.model_management.intermediate_device())),
+                                      lat_,prior,items[i_]["overlap"],s["motion_decode_context"])
+        else:
+            fr_=decode_video(vae,lat_.to(comfy.model_management.intermediate_device()))
         decode_elapsed = time.perf_counter() - decode_t0
         if save_master:
             master_t0 = time.perf_counter()
@@ -3587,6 +3745,22 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         for old in [x for x in draft_mem if x < j - 1]:
             del draft_mem[old]
         return draft_mem[j]
+
+    # A resumed suffix skips older latents, but the voice reference belongs to
+    # the scene opener, not to the cached clip immediately before the suffix.
+    # Restore at most one additional AV checkpoint; never decode its frames.
+    if first>0 and s.get("self_anchor_voice") and kind=="full":
+        voice_start=voice.scene_voice_start(items,first)
+        if voice_start<first:
+            voice_key=keys[voice_start]
+            voice_pt=seg_pt_path(d,voice_key,frozen[voice_start])
+            if cached[voice_start] and usable_cache_file(voice_pt,frozen=frozen[voice_start]):
+                voice_data=load_av_cache(voice_pt)
+                anchor=voice.first_voice_latent(voice_data)
+                del voice_data
+                if anchor is not None:
+                    prev={"voice_anchor":anchor}
+                    log(f"AV checkpoint: original scene voice restored from clip {voice_start+1}")
 
     def next_handover(v, a, last_frame, previous, link):
         handover = {"v": v, "a": a, "last_frame": last_frame}
@@ -3745,9 +3919,16 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                  "keep_audio": src_i.get("keep_audio", True)}
                     else:
                         init = (fv, fa)  # ordinary vid2vid still starts from the source latent
+                _m0 = time.perf_counter()                       # TEMP: метрики отрезка
+                _peak0 = _mem_peak()
                 v, a = sample_segment(*MC(i), vae, proj, i, items, prev, refs, audio_z, step_cb, pcb, audio_cov, ra, rv, init, kind=kind,
                                       sampling_started=(lambda _i=i: eta_clock.begin_sample(_i, time.perf_counter()))
                                       if eta_clock is not None and i in eta_clock.plan else None, guide=guide)
+                try:
+                    _run_metrics(proj, i, kind, time.perf_counter() - _m0, _peak0[0], _peak0[1], _peak0[2],
+                                 device_used_after_gb=_mem_peak()[2])   # TEMP
+                except Exception:
+                    pass
             if s.get("continuation_method") == "h3studio" and i > 0 and it["link"] == "extend" and it["overlap"]:
                 # Studio-only: post-sampling latent seam calibration and first-clip anchor.
                 # The locked overlap is retained byte-for-byte; other continuation modes never enter here.
@@ -4119,6 +4300,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 sr_ = h3s_seams.rate_video(seg_frames[-2], frames[it["overlap"]:])
                 if sr_:
                     res["seam"] = sr_
+                    res["seam"]["motion_probe"]=h3s_seams.motion_probe(seg_frames[-2],frames,it["overlap"])
+                    # Use already available raw take audio, not the export mix. Bounded diagnostics.
+                    if it["overlap"] and len(run_wave_keys)>=2:
+                        wa,wb=take_wave(len(run_wave_keys)-2),take_wave(len(run_wave_keys)-1)
+                        if wa is not None and wb is not None and wa[1]==wb[1]:
+                            res["seam"]["audio_probe"]=h3s_seams.audio_overlap_probe(wa[0],wb[0],wa[1],it["overlap"],fps)
                     if sr_["verdict"] != "ok":
                         log(f"seam {i}->{i + 1}: {h3s_seams.VERDICTS[sr_['verdict']]} (×{sr_['ratio']}) — «Ещё дубль» may give a smoother join")
             except Exception as e:
@@ -4458,7 +4645,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # hard-cut, unfiltered, same-canvas timelines. In every other case use the
     # frame-exact H3 compositor (overlap, grading, gaps and regions are material).
     export_concat_requested = (proj.get("run") or {}).get("export_concat") is True
-    concat_eligible = bool(export_concat_requested
+    concat_eligible = bool(not export_grain and export_concat_requested
                            and operation == "assemble" and first == 0
                            and len(items) == len(all_items)
                            and not studio_mode and not level_n and not reg_results and not reg_plans
@@ -4480,7 +4667,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 + (f"|studio-colour-v3:{studio_cache_prev or 'uncached'}" if studio_mode else "")
                                + "".join(f"|R{r['key']}" + (f"^{r['up']['key']}" if r.get("up") else "") for r in reg_results)
                                 + ("|ffmpeg-h264-nvenc-p4-v1" if export_encoder == "nvenc" else "")
-                                + audio_norm_tag
+                                + audio_norm_tag + h3s_grain.tag(export_grain)
                                 + ("|noaudio-v1" if (proj.get("run") or {}).get("no_audio") else "")
                                 + ("|ffconcat-v1" if concat_eligible else "")).encode()).hexdigest()[:16]
     full_name = f"full_{full_key}.mp4"
@@ -4496,6 +4683,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 notify("phase", seg=max(0, len(items) - 1), phase="export_encode", fd=done, fn=total,
                        eta=round(spent * (total - done) / max(1, done), 1))
             log(f"final MP4 encoder: {'FFmpeg h264_nvenc (RTX)' if export_encoder == 'nvenc' else 'CPU libx264'}")
+            grain_images=h3s_grain.apply_all(images,export_grain) if export_grain else images
             concat_done = False
             if concat_eligible:
                 try:
@@ -4516,8 +4704,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     grain = max(0.0, min(0.02, float(s.get("export_grain") or 0)))
                     preset = s.get("export_preset") if s.get("export_preset") in (
                         "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow") else "medium"
-                    out_images = images
-                    if grain > 0:
+                    out_images = grain_images
+                    if grain > 0 and not export_grain:
                         out_images = (images + torch.randn_like(images) * grain).clamp(0, 1)
                         log(f"export: film grain {grain:g}")
                     media.write_mp4(full_path, out_images, fps, out_audio["waveform"][0] if out_audio else None,
@@ -4542,6 +4730,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 raise RuntimeError("Потоковая сборка: не удалось сохранить MP4") from e
     full = {"video": view_ref(sub, full_name), "frames": int(images.shape[0]), "key": full_key,
             "export_colour": bool(studio_mode), "export_encoder": export_encoder,
+            **({"export_film_grain":export_grain} if export_grain else {}),
             "export_concat": bool(export_concat_requested), "export_concat_used": bool(concat_used),
             "export_pipe": bool((proj.get("run") or {}).get("export_pipe")),
             "export_pipe_used": False,

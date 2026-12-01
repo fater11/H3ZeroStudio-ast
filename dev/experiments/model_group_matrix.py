@@ -25,7 +25,10 @@ from urllib.request import Request, urlopen
 
 API = os.environ.get("H3LAB_API", "http://127.0.0.1:8188")
 BASE = Path(os.environ.get("COMFYUI_PATH", r"H:\ComfyUI-Easy-Install\ComfyUI"))
-REPORT = Path(__file__).with_name("model_group_status.json")
+from pathlib import Path as _P0
+import os as _o0
+REPORT = _P0(_o0.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI") / "output" / "h3labstudio" / "_exp" / "model_group_status.json"
+REPORT.parent.mkdir(parents=True, exist_ok=True)
 
 # name -> (файл, группа, шаги, сэмплер, piflow, provenance)
 MODELS = {

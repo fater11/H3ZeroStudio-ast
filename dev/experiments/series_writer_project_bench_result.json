@@ -1,0 +1,254 @@
+{
+  "runs": [
+    {
+      "name": "real_project",
+      "model": "hermes",
+      "requested": 26,
+      "director_ok": false,
+      "rows": [
+        {
+          "index": 0,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 32.41,
+          "warnings": 0
+        },
+        {
+          "index": 1,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 29.89,
+          "warnings": 0
+        },
+        {
+          "index": 2,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 25.09,
+          "warnings": 0
+        },
+        {
+          "index": 3,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 31.59,
+          "warnings": 1
+        },
+        {
+          "index": 4,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 51.22,
+          "warnings": 0
+        },
+        {
+          "index": 5,
+          "ok": true,
+          "attempts": 3,
+          "seconds": 54.22,
+          "warnings": 0
+        },
+        {
+          "index": 6,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 26.01,
+          "warnings": 0
+        },
+        {
+          "index": 7,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 18.5,
+          "warnings": 1
+        },
+        {
+          "index": 8,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 20.8,
+          "warnings": 1
+        },
+        {
+          "index": 9,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 30.44,
+          "warnings": 1
+        },
+        {
+          "index": 10,
+          "ok": false,
+          "attempts": 0,
+          "seconds": 100.12,
+          "error": "ValueError"
+        },
+        {
+          "index": 11,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 30.48,
+          "warnings": 0
+        },
+        {
+          "index": 12,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 33.16,
+          "warnings": 0
+        },
+        {
+          "index": 13,
+          "ok": true,
+          "attempts": 3,
+          "seconds": 60.94,
+          "warnings": 1
+        },
+        {
+          "index": 14,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 58.41,
+          "warnings": 0
+        },
+        {
+          "index": 15,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 14.25,
+          "warnings": 1
+        },
+        {
+          "index": 16,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 25.41,
+          "warnings": 0
+        },
+        {
+          "index": 17,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 24.27,
+          "warnings": 1
+        },
+        {
+          "index": 18,
+          "ok": true,
+          "attempts": 3,
+          "seconds": 97.98,
+          "warnings": 0
+        },
+        {
+          "index": 19,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 29.28,
+          "warnings": 1
+        },
+        {
+          "index": 20,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 28.11,
+          "warnings": 0
+        },
+        {
+          "index": 21,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 32.06,
+          "warnings": 1
+        },
+        {
+          "index": 22,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 18.7,
+          "warnings": 0
+        },
+        {
+          "index": 23,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 12.89,
+          "warnings": 0
+        },
+        {
+          "index": 24,
+          "ok": true,
+          "attempts": 3,
+          "seconds": 41.14,
+          "warnings": 0
+        },
+        {
+          "index": 25,
+          "ok": true,
+          "attempts": 2,
+          "seconds": 28.06,
+          "warnings": 1
+        }
+      ],
+      "director_error": "ValueError",
+      "calls": 54,
+      "elapsed": 1893.95,
+      "passed": 25,
+      "first": 13
+    },
+    {
+      "name": "controlled_ru_music",
+      "model": "hermes",
+      "requested": 6,
+      "director_ok": true,
+      "rows": [
+        {
+          "index": 0,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 9.33,
+          "warnings": 0
+        },
+        {
+          "index": 1,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 14.44,
+          "warnings": 0
+        },
+        {
+          "index": 2,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 20.89,
+          "warnings": 0
+        },
+        {
+          "index": 3,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 15.88,
+          "warnings": 0
+        },
+        {
+          "index": 4,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 14.27,
+          "warnings": 0
+        },
+        {
+          "index": 5,
+          "ok": true,
+          "attempts": 1,
+          "seconds": 13.64,
+          "warnings": 0
+        }
+      ],
+      "director_attempts": 3,
+      "calls": 9,
+      "elapsed": 271.23,
+      "passed": 6,
+      "first": 6
+    }
+  ]
+}

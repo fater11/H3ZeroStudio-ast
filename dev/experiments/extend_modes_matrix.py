@@ -25,7 +25,10 @@ from urllib.request import Request, urlopen
 
 API = os.environ.get("H3LAB_API", "http://127.0.0.1:8188")
 BASE = Path(os.environ.get("COMFYUI_PATH", r"H:\ComfyUI-Easy-Install\ComfyUI"))
-REPORT = Path(__file__).with_name("extend_modes_status.json")
+from pathlib import Path as _P0
+import os as _o0
+REPORT = _P0(_o0.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI") / "output" / "h3labstudio" / "_exp" / "extend_modes_status.json"
+REPORT.parent.mkdir(parents=True, exist_ok=True)
 REF_IMAGE = os.environ.get("H3LAB_REF", "ref_person.png")   # лежит в ComfyUI/input
 
 # Три подтверждённых Ref2VA-чекпоинта (плюс варианты, реально лежащие на диске).
