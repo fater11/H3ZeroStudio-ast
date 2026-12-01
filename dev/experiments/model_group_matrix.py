@@ -105,7 +105,9 @@ def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampl
     steps = _steps if steps is None else steps
     sampler = _sampler if sampler is None else sampler
     piflow = _piflow if piflow is None else piflow
-    project_id = f"grp_{key}_{frames}f_{uuid.uuid4().hex[:9]}"
+    # имя каталога само описывает режим: grp_<модель>_<шаги><сэмплер>_<кадры>f_<хеш>
+    _tag = (f"pi{piflow}" if piflow else f"{steps}{sampler[:4]}")
+    project_id = f"grp_{key}_{_tag}_{frames}f_{uuid.uuid4().hex[:9]}"
     settings = {
         "res_mode": "custom", "width": width, "height": height, "aspect": "9:16",
         "quality": "final", "final_mode": "full", "denoise": 1.0,
@@ -126,7 +128,7 @@ def build(key, frames, width, height, seed, ref_image, sparse, steps=None, sampl
               "vae": "minimax_h3_video_vae_fp16.safetensors",
               "audio_vae": "minimax_h3_audio_vae_fp32.safetensors", "loras": []}
     project = {
-        "id": project_id, "name": f"GRP {group} {key} {frames}f {width}x{height}",
+        "id": project_id, "name": f"GRP {group} {key} {_tag} {frames}f {width}x{height}",
         "run": {"only": 0, "upto": 0, "kind": "full", "operation": "generate"},
         "settings": settings, "model_presets": {"main": preset},
         "assets": [{"id": "refperson", "name": "Reference person", "file": ref_image,
