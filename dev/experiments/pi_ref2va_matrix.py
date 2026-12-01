@@ -17,21 +17,20 @@ MODELS = {
     "10eros": r"video\H3\10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
     "b25": r"video\H3\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
 }
-# ВНИМАНИЕ (правило тестового текста, 2026-12-01): реплики пишем так, чтобы ударение было
-# однозначным. Омографы вроде «свя́зи / связи́» ломают проверку речи: модель ставит ударение
-# наугад, и модель-жертва получает ложный вердикт. Ставить «ё» там, где она есть; избегать
-# пар замо́к/за́мок, мука́/му́ка, пи́ли/пили́, сто́ит/стои́т и т. п.
+# Текст реплик и seed зафиксированы решением владельца: не менять, иначе прогоны несравнимы.
+# Известный дефект текста: «Проверка связи!» — омограф (свя́зи / связи́), модель может поставить
+# ударение на «и». Учитывать при вердиктах по речи (handtie дал неверное ударение именно здесь).
 PROMPTS = {
     10: """subject_definitions: <Subject 1> is the adult blonde woman in <Picture 1>, with precisely her recognizable face, blonde hairstyle, black leather jacket, black boots and original body proportions. <Picture 1> is the single identity reference.
 summary: One continuous 10-second photorealistic shot in a softly lit green-walled living room. <Subject 1> speaks clear Russian, moves energetically around a sofa and shows two high-contrast text signs to the camera.
 retention_analysis: Preserve exact facial identity, eyes, nose, lips, jaw, hairstyle, clothing, body proportions, lighting and room through movement and head turns. No cuts, captions or extra people.
-detailed_scene_description: [0-3s] <Subject 1> quickly steps forward and turns around the sofa, looking at the camera. [3-6s] She holds a flat rigid white placard face-on toward the lens; its only large black Cyrillic writing reads exactly 'ТЕСТ 01'. She speaks in Russian with visible natural lip sync: <d>[Russian] Проверка звука! Я двигаюсь быстро.</d> [6-10s] She turns, raises a second flat white sign bearing only the black letters 'H3 LAB', points to it and says: <d>[Russian] Посмотрите на таблички!</d> Clear stable lettering, realistic fingers, convincing head and body movement.
+detailed_scene_description: [0-3s] <Subject 1> quickly steps forward and turns around the sofa, looking at the camera. [3-6s] She holds a flat rigid white placard face-on toward the lens; its only large black Cyrillic writing reads exactly 'ТЕСТ 01'. She speaks in Russian with visible natural lip sync: <d>[Russian] Проверка связи! Я двигаюсь быстро.</d> [6-10s] She turns, raises a second flat white sign bearing only the black letters 'H3 LAB', points to it and says: <d>[Russian] Посмотрите на таблички!</d> Clear stable lettering, realistic fingers, convincing head and body movement.
 overall_soundscape: Clear natural female Russian voice and synchronized mouth movement, footsteps, leather rustle, rigid sign taps, quiet indoor ambience.
 non_diegetic_music: None.""",
     15: """subject_definitions: <Subject 1> is exactly the adult blonde woman in <Picture 1>, preserving her face, eyes, hair, black leather jacket, boots and body proportions.
 summary: One continuous photorealistic 15-second shot in a green-walled living room. <Subject 1> speaks Russian naturally, moves briskly around a sofa and presents two readable text placards.
 retention_analysis: Preserve facial identity, eye shape, mouth, jawline, skin, hairstyle, leather outfit, proportions, lighting and room through every head turn and movement; no cuts or captions.
-detailed_scene_description: [0-4s] She moves rapidly across the room, ducks behind the sofa and returns to face the lens. [4-8s] She raises a rigid white sign and holds it steady for three seconds, facing the camera. The only large bold black Cyrillic text is exactly 'ТЕСТ 01'. She says in synchronized Russian: <d>[Russian] Проверка звука! Первый тест движения. Вот первая табличка.</d> [8-12s] She turns and raises a second rigid white sign, with only large clear black Latin letters 'H3 LAB'. She says: <d>[Russian] А это вторая.</d> [12-15s] She circles back and points at the sign, saying: <d>[Russian] Надписи должны быть чёткими!</d> Smooth realistic full-body action and fingers.
+detailed_scene_description: [0-4s] She moves rapidly across the room, ducks behind the sofa and returns to face the lens. [4-8s] She raises a rigid white sign and holds it steady for three seconds, facing the camera. The only large bold black Cyrillic text is exactly 'ТЕСТ 01'. She says in synchronized Russian: <d>[Russian] Проверка связи! Первый тест движения. Вот первая табличка.</d> [8-12s] She turns and raises a second rigid white sign, with only large clear black Latin letters 'H3 LAB'. She says: <d>[Russian] А это вторая.</d> [12-15s] She circles back and points at the sign, saying: <d>[Russian] Надписи должны быть чёткими!</d> Smooth realistic full-body action and fingers.
 overall_soundscape: Clear female Russian speech with accurate lip sync, footsteps, leather movement, cardboard taps, quiet room tone.
 non_diegetic_music: None.""",
 }
