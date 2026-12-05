@@ -135,7 +135,24 @@ python_embeded\python.exe -m pip install -r ComfyUI\custom_nodes\ComfyUI-H3ZeroS
 
 В обычном venv используйте `python -m pip install -r requirements.txt` из каталога Lab. Модель Whisper (CTranslate2) требуется отдельно; распознавание выполняется на CPU.
 
-### Обновление
+### Установка и обновление одним BAT (Windows)
+
+**[Скачать H3ZeroStudio_Lab_install_update_ru.bat](https://raw.githubusercontent.com/fater11/H3ZeroStudio-ast/main/H3ZeroStudio_Lab_install_update_ru.bat)** ([исходный код BAT](H3ZeroStudio_Lab_install_update_ru.bat)).
+
+1. Установите Git for Windows, если его ещё нет.
+2. Сохраните BAT в корневой каталог portable / Easy-Install (рядом с папками ComfyUI и python_embeded), либо в корень ComfyUI. Можно запускать и из папки уже установленной ноды.
+3. Завершите генерацию, закройте ComfyUI и запустите BAT. При первом запуске он клонирует Lab в custom_nodes/ComfyUI-H3ZeroStudio-Lab; при повторном — обновляет существующий клон. Папка H3ZeroStudio-ast также распознаётся.
+4. BAT устанавливает requirements.txt через Python именно этой установки ComfyUI (python_embeded, .venv или venv). После завершения запустите ComfyUI.
+
+Для нестандартной установки укажите два пути явно:
+
+```bat
+H3ZeroStudio_Lab_install_update_ru.bat "D:\AI\ComfyUI" "D:\AI\.venv\Scripts\python.exe"
+```
+
+Скрипт не обновляет ComfyUI, не скачивает веса моделей, не сбрасывает локальные изменения и не выполняет принудительный merge. Если Git-клон содержит собственные коммиты, изменённые отслеживаемые файлы, другую ветку или неподходящий origin, обновление останавливается; согласуйте изменения вручную. Для автоматизированного запуска без финальной паузы установите H3LAB_NO_PAUSE=1.
+
+### Обновление вручную
 
 ```bash
 cd ComfyUI/custom_nodes/ComfyUI-H3ZeroStudio-Lab
@@ -675,6 +692,8 @@ git clone https://github.com/fater11/H3ZeroStudio-ast.git ComfyUI-H3ZeroStudio-L
 ```
 
 Restart ComfyUI. Add **H3ZeroStudio Lab · Timeline (experiment)** (`ZL_H3ZeroStudioLab`, category `MiniMax H3/H3ZeroStudio Lab`). This fork is separate from the original Comfy Registry package. To update a clean checkout, run `git pull --ff-only` in its folder and restart ComfyUI. Do not interrupt a running generation.
+
+**Windows one-click install/update:** [download the Russian BAT installer](https://raw.githubusercontent.com/fater11/H3ZeroStudio-ast/main/H3ZeroStudio_Lab_install_update_ru.bat) ([source](H3ZeroStudio_Lab_install_update_ru.bat)). Install Git for Windows, place the BAT beside the ComfyUI folder (portable/Easy-Install) or inside ComfyUI, stop active generation, close ComfyUI and run it. It clones the fork if missing, otherwise performs a fast-forward-only update, then installs requirements.txt using the detected embedded Python or venv. For a custom layout, pass the ComfyUI path and python.exe path as the first and second arguments. It refuses incompatible repositories, non-main branches, tracked local modifications or diverged history; it does not reset or delete projects or download models. Restart ComfyUI after success.
 
 Core dependencies are supplied by ComfyUI. For optional CPU speech recognition, install `requirements.txt` in the same Python environment and obtain a CTranslate2 Whisper model. Optional learned upscale requires [the H3 latent upscaler node](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) and `minimax_h3_latent_upscaler_3d_bf16.safetensors` in `models/latent_upscale_models`. Tiny VAE preview uses `taeh3.safetensors` in `models/vae_approx`.
 
