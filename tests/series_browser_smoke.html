@@ -1,0 +1,63 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Series browser smoke</title>
+<body style="margin:0;background:#131417"><div id="root" style="position:absolute;inset:0"></div><pre id="result"></pre>
+<script type="module">
+import {installSeries} from "../web/js/h3s_series.js";
+import * as C from "../web/js/h3s_core.js";
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "style" && typeof v === "object") { for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith("--")) e.style.setProperty(sk, sv); else e.style[sk] = sv; } }
+    else if (k === "html") e.innerHTML = v;
+    else if (k.startsWith("on") && typeof v === "function") e.addEventListener(k.slice(2), v);
+    else if (k === "dataset") Object.assign(e.dataset, v);
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+
+const result=document.getElementById("result");
+try{
+ localStorage.setItem("h3ls.lang","ru");
+ class Editor{}
+ installSeries(Editor,{C,h,ICON:{}});
+ const e=new Editor();
+ e.root=document.getElementById("root");e.$={};e.tool="series";
+ e.p={id:"isolated-series-browser-smoke",settings:{width:960,height:544},assets:[{id:"song",category:"audio",duration:60,file:"mock.wav"}]};
+ e.toast=(message,bad)=>{if(bad)throw new Error(message)};
+ e.srWave=()=>({peaks:Array.from({length:100},(_,i)=>[-.2-.3*Math.abs(Math.sin(i)),.4])});
+ e.openSeries();
+ const st=e.srState;
+ st.songId="song";st.words=[{word:"one",start:1,end:2},{word:"two",start:20,end:21}];
+ st.plan={seconds:60,budget:100000,beats:[
+ {index:0,role:"A",seconds:10,frames:243,start_frame:0,tokens:1000,link:"cut",lyrics:[]},
+ {index:1,role:"B",seconds:10,frames:243,start_frame:238,tokens:1000,link:"extend",lyrics:[],seam:{safe:false,gap:18,before:"one",after:"two"}},
+ {index:2,role:"C",seconds:10,frames:243,start_frame:476,tokens:1000,link:"extend",lyrics:[],seam:{safe:true,gap:.5}}
+ ],song:{split_mode:"vocal",min_pause:.35,warnings:["mock warning"],alignment_weak:[]}};
+ e.srRender();
+ const page=e.$.series;
+ const assert=(ok,why)=>{if(!ok)throw new Error(why)};
+ assert(page.querySelectorAll(".h3l-sr-audio-main").length===1,"primary audio action");
+ assert(page.querySelector("canvas"),"canvas missing");
+ assert(page.querySelectorAll(".pause").length===0,"unverified gap shown safe");
+ assert(page.querySelectorAll(".seam").length===1,"unsafe filter");
+ assert(page.querySelectorAll("tbody tr").length===3,"segments missing");
+ assert(page.querySelector("input[disabled][type=number]")?.value==="60","song duration");
+ const area=page.querySelector("textarea");area.value="original lyrics";area.dispatchEvent(new Event("input",{bubbles:true}));
+ assert(e.srLoadDraft().lyrics==="original lyrics","draft on input");
+ assert(page.querySelector(".h3l-sr-audio-main").textContent===e.srAudioLabel(st),"text action label");
+ e.srWaveFocus(20);
+ assert(st.waveZoom>=4,"zoom state");
+ assert(page.querySelector(".h3l-sr-wave-inner").style.width==="400%","zoom width");
+ assert(page.querySelector(".h3l-sr-wave").getBoundingClientRect().height>=200,"wave height");
+ assert(page.querySelector(".h3l-sr-wave .word").textContent==="one","word labels");
+ e.srWaveZoom(1);
+ assert(page.querySelector(".h3l-sr-wave-inner").style.width==="100%","full track");
+ st.seamsCollapsed=true;e.srRender();
+ assert(page.querySelectorAll(".seam").length===0,"collapse");
+ result.textContent="BROWSER_SMOKE_PASS";
+}catch(err){result.textContent="BROWSER_SMOKE_FAIL "+err.stack;}
+</script></body></html>

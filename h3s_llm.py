@@ -494,7 +494,11 @@ def stream_chat(messages, temperature=0.7, top_p=0.9, max_tokens=32768,
                 raise
 
 
-def collect_chat(messages, reasoning_fallback=True, **kw):
+class WriterResponseTooLong(ValueError):
+    """A bounded service answer exceeded the allowed length."""
+
+
+def collect_chat(messages, reasoning_fallback=True, should_cancel=None, max_output_chars=None, preserve_partial=False, **kw):
     """Полный ответ модели одним куском: удобно для служебных задач (писатель серии, разбор плана).
 
     Токены собираются; служебные замечания отбрасываются, ошибка поднимается исключением.
@@ -502,15 +506,28 @@ def collect_chat(messages, reasoning_fallback=True, **kw):
     и thinking-модели за прокси: content пустой, текст в reasoning), вернуть его, а не пустую строку.
     """
     out, thought = [], []
+    output_size=thought_size=0
+    if should_cancel and should_cancel():raise RuntimeError("Series writer cancelled")
     gen = stream_chat(messages, **kw)
     try:
         for kind, text in gen:
+            if should_cancel and should_cancel():raise RuntimeError("Series writer cancelled")
             if kind == "token":
+                output_size+=len(text or "")
+                if max_output_chars and output_size>max_output_chars:
+                    raise WriterResponseTooLong("LLM output exceeds the single-prompt limit. Return one concise complete prompt.")
                 out.append(text or "")
             elif kind == "reasoning":
-                thought.append(text or "")
+                if reasoning_fallback:
+                    thought_size+=len(text or "")
+                    if not max_output_chars or thought_size<=max_output_chars:
+                        thought.append(text or "")
             elif kind == "error":
                 raise ValueError(str(text))
+    except Exception as exc:
+        if preserve_partial:
+            exc.partial_answer="".join(out)
+        raise
     finally:
         close = getattr(gen, "close", None)
         if close:
@@ -518,6 +535,8 @@ def collect_chat(messages, reasoning_fallback=True, **kw):
     text = "".join(out)
     if text.strip() or not reasoning_fallback:
         return text
+    if max_output_chars and thought_size>max_output_chars:
+        raise WriterResponseTooLong("LLM returned excessive reasoning instead of a finished prompt.")
     return "".join(thought)
 
 

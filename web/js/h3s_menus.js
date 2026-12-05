@@ -215,13 +215,13 @@ export function installMenus(Editor, { C, h, ICON }) {
 
     copySegSpec(i) {
       const s = this.seg(i);
-      this._segClip = { prompt: s.prompt, refs: [...s.refs], overrides: JSON.parse(JSON.stringify(s.overrides || {})), from: s.name || T("Отрезок {0}", i + 1) };
+      this._segClip = { prompt: s.prompt, refs: [...s.refs], refs_manual_order: s.refs_manual_order === true, voice_bindings: {...(s.voice_bindings||{})}, overrides: JSON.parse(JSON.stringify(s.overrides || {})), from: s.name || T("Отрезок {0}", i + 1) };
       this.toast(T("Промпт и референсы скопированы · правый клик по другому отрезку → «Вставить»"));
     },
     pasteSegSpec(i) {
       const c = this._segClip; if (!c) return;
       if (this.seg(i)?.freeze) return this.toast(T("Отрезок зафиксирован — разморозьте, чтобы менять"), true);
-      this.mutate((p) => { const s = p.segments[i]; s.prompt = c.prompt; s.refs = [...c.refs]; s.overrides = JSON.parse(JSON.stringify(c.overrides)); });
+      this.mutate((p) => { const s = p.segments[i]; s.prompt = c.prompt; s.refs = [...c.refs]; s.refs_manual_order = c.refs_manual_order === true; s.voice_bindings={...(c.voice_bindings||{})}; s.overrides = JSON.parse(JSON.stringify(c.overrides)); });
       this.toast(T("Вставлено из «{0}» в отрезок {1}", c.from, i + 1));
     },
     insertAfter(i, link) {
@@ -272,6 +272,7 @@ export function installMenus(Editor, { C, h, ICON }) {
         { label: T("✎ Посмотреть / изменить…"), title: kind === "image" ? T("Обрезка, поворот, зеркало, уменьшение") : kind === "audio" ? T("Обрезка, громкость, нормализация, фейды") : T("Обрезка по времени, уменьшение, кадрирование, кадр/звук в ассеты"), fn: () => this.openAssetEditor(a.id), dis: !!a.virtual, hint: T("2×клик") },
         seg ? { icon: inSeg ? ICON.minus || "" : ICON.plus, label: inSeg ? T("Убрать из референсов отрезка {0}", this.sel + 1) : T("В референсы отрезка {0}", this.sel + 1) + (kind === "video" ? ` (<Video ${C.videoRefs(this.p, seg).length + 1}>)` : kind === "audio" ? ` (<Audio ${C.audioRefs(this.p, seg).length + 1}>)` : " (<Picture>)"),
           title: (seg.name ? `«${seg.name}»: ` : "") + (inSeg ? T("убрать этот ассет из референсов выбранного отрезка") : T("добавить ассет в референсы выбранного отрезка")), fn: () => this.toggleRef(this.sel, a.id) } : null,
+        { icon: ICON.plus, label: T("\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0432 \u0440\u0435\u0444\u0435\u0440\u0435\u043d\u0441\u044b \u0432\u0441\u0435\u0445 \u043e\u0442\u0440\u0435\u0437\u043a\u043e\u0432"), dis: !(this.p.segments||[]).some(s=>!s.refs.includes(a.id)), fn: () => this.addRefAll(a.id) },
         kind === "video" ? { icon: ICON.film || "", label: T("На таймлайн (футаж)"), fn: () => this.addFootage(a.id) } : null,
         kind === "audio" ? { label: T("⊠ На аудиодорожку (фиксация)"), fn: () => this.addAudioClip(a.id, this.playhead / C.FPS, 0) } : null,
         kind === "audio" ? { label: T("♫ На дорожку музыки"), fn: () => this.addAudioClip(a.id, this.playhead / C.FPS, C.MUSIC_LANE) } : null,
@@ -363,6 +364,27 @@ export function installMenus(Editor, { C, h, ICON }) {
         try { localStorage.setItem(colourKey, exportColour ? "1" : "0"); } catch (e) {}
         upd();
       };
+      let grainEnabled=false, exportGrain=null;
+      const grainControls=h("div",{style:{display:"none",gap:"6px"}});
+      const grainFields={};
+      const grainUpdate=()=>{exportGrain=C.normalizeFilmGrain({enabled:grainEnabled,
+        amount:Number(grainFields.amount.value),grain_size:Number(grainFields.grain_size.value),
+        roughness:Number(grainFields.roughness.value),seed:Number(grainFields.seed.value),
+        tone_weighted:grainFields.tone_weighted.checked,temporal_mode:grainFields.temporal_mode.value,
+        grain_scale_mode:grainFields.grain_scale_mode.value});upd();};
+      for(const [key,label,value,min,max,step] of [["amount","Amount",6,0,100,.1],["grain_size","Size",1,.25,4,.05],
+        ["roughness","Roughness",.25,0,1,.05],["seed","Seed",2026100701,0,2147483647,1]]){
+        const el=h("input",{class:"h3l-in sm",type:"number",value,min,max,step});
+        el.onchange=grainUpdate;grainFields[key]=el;grainControls.append(this.field(label,el));
+      }
+      const weighted=h("input",{type:"checkbox",checked:true});weighted.onchange=grainUpdate;grainFields.tone_weighted=weighted;
+      grainControls.append(this.field("Tone weighted",weighted));
+      for(const [key,label,values] of [["temporal_mode","Pattern",["changing","fixed"]],["grain_scale_mode","Scale",["pixels","resolution"]]]){
+        const el=h("select",{class:"h3l-sel"},...values.map(v=>h("option",{value:v},v)));
+        el.onchange=grainUpdate;grainFields[key]=el;grainControls.append(this.field(label,el));
+      }
+      const grainT=this.toggle("Film Grain (DENO, CPU)",false,null,"Final export only");
+      grainT.onclick=()=>{if(saving)return;grainEnabled=!grainEnabled;grainT.classList.toggle("on",grainEnabled);grainControls.style.display=grainEnabled?"grid":"none";grainUpdate();};
       // Save Video now always uses scene-by-scene FFmpeg pipe export.
       // The old disk-backed stitcher stays internal for complex spans/upscales.
       const exportPipe = true;
@@ -432,6 +454,7 @@ export function installMenus(Editor, { C, h, ICON }) {
       const timelineSource = () => this.fullCurrent() && this.p.result?.full?.video
         && this.p.result.full.export_colour === exportColour
         && Boolean(this.p.result.full.export_pipe) === exportPipe
+        && JSON.stringify(C.normalizeFilmGrain(this.p.result.full.export_film_grain))===JSON.stringify(exportGrain)
         ? { video: this.p.result.full.video, frames: this.p.result.full.frames || vEnd, via: "current" } : null;
       const src = () => {
         if (mode === "clip") {
@@ -442,7 +465,7 @@ export function installMenus(Editor, { C, h, ICON }) {
             // Raw clip exports can skip assembly. A coloured clip, or a clip
             // requiring colour, must be assembled from its original take cache.
             const alreadyColoured = String(s.result.video.filename || "").includes("_studio_c3");
-            if (!exportColour && !alreadyColoured)
+            if (!exportGrain && !exportColour && !alreadyColoured)
               return { source: s.result.video, range: null, tl: it?.start || 0, why: "" };
             const prefixReady = its.slice(0, ci + 1).every((_, k) =>
               !!this.p.segments[k]?.result?.video && !this.isStale(k));
@@ -553,6 +576,7 @@ export function installMenus(Editor, { C, h, ICON }) {
             colour: exportColour,
             stream: exportStream,
             pipe: exportPipe,
+            grain: exportGrain,
             upto: x.upto ?? -1,
             finish: async (fullVideo) => {
               try { await saveFile(fullVideo?.video); }
@@ -592,7 +616,7 @@ export function installMenus(Editor, { C, h, ICON }) {
         this.field(T("Что сохранить"), pills), rowR, rowC,
         this.field(T("Папка"), this.folderPicker(folder)), this.field(T("Имя файла (.mp4)"), name),
         modernExport ? pathPreview : null,
-        colourT, music ? mixT : null, info, meter,
+        colourT, grainT, grainControls, music ? mixT : null, info, meter,
         modernExport ? exportSteps : null,
         modernExport ? this.field(T("Последние сохранения · клик — скопировать путь"), historyList) : null,
         h("div", { class: "h3l-row" }, h("i", { class: "grow" }), h("button", { class: "h3l-btn", onclick: () => this.closeSaveDialog() }, T("Закрыть")), go));

@@ -665,7 +665,7 @@ def _project_for_scene(order, brand, scene):
                 "piflow_steps": r["piflow_steps"], "cfg": 1, "sampler": r["sampler"] or "", "scheduler":
                 r["scheduler"] or "", "res_mode": "custom", "width": r["width"], "height": r["height"],
                 "continuation_method": "overlap", "continuity_ref": False, "level_lock": False,
-                "cache": True, "resume_only": False, "preview_suppress": True, "verbose_log": True,
+                "cache": True, "preview_suppress": True, "verbose_log": True,
                 "accel": r.get("accel") or {}}
     preset = {"id": "tv", "name": brand["name"], "base": "unet", "model": r["model"], "dtype": "default",
               "clip": r["clip"], "vae": r["vae"], "audio_vae": r["audio_vae"], "loras": []}

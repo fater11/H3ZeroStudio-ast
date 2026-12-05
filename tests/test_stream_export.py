@@ -344,3 +344,87 @@ def test_export_prewarm_reuses_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(pipe, "_run_clip_encoder", forbidden)
     _, hit = pipe._export_clip(plan,entry,12,"cpu")
     assert hit
+
+
+def test_long_music_timeline_19_segments_frame_and_audio_exact(tmp_path):
+    """Long synthetic masters: real MP4 encoding, overlap and exact audio length."""
+    import av
+    frames=243
+    fps=24
+    rate=48000
+    path=str(tmp_path/"master.mp4")
+    media.write_mp4(path,torch.zeros(frames,32,48,3),fps=fps)
+    sources=[{"path":path,"frames":frames,"overlap":22 if i%3 else 0,
+              "link":"extend" if i%3 else "start","colour_key":None}
+             for i in range(19)]
+    total=sum(s["frames"]-s["overlap"] for s in sources)
+    samples=round(total/fps*rate)
+    audio={"waveform":torch.zeros(1,2,samples),"sample_rate":rate}
+    target=str(tmp_path/"long_song.mp4")
+    plan={"project_dir":str(tmp_path),"sources":sources,"width":48,"height":32,
+          "fps":fps,"frames":total,"studio":False}
+    seen=[]
+    pipe.render(plan,target,audio,encoder="cpu",progress=lambda done,n:seen.append((done,n)))
+    info=media.video_info(target)
+    assert info["frames"]==total and info["has_audio"]
+    assert seen[-1]==(total,total)
+    with av.open(target) as c:
+        a=c.streams.audio[0]
+        assert abs(float(a.duration*a.time_base)-samples/rate)<=1/fps
+    assert not list(tmp_path.glob(".h3zs_pipe_export_*"))
+
+
+def test_locked_audio_series_uses_fast_save_with_classic_sound(patcher, dirs, monkeypatch):
+    from fakes import FakeClip, FakeVAE, FakeAudioVAE
+    from h3s import h3s_gen as gen, h3s_core as core
+    from h3s.h3s_disk_chain import DiskTensorList
+    p = project(id="locked_song_stream", audio={"mode": "locked"}, end=60)
+    p["settings"]["level_lock"] = False
+    sr = 8000
+    audio = {"waveform": (0.15 * torch.sin(torch.arange(sr * 5).float() * 0.13))[None, None].repeat(1,2,1),
+             "sample_rate": sr}
+    clip, vae, avae = FakeClip(), FakeVAE(), FakeAudioVAE()
+    p["run"] = {"operation": "generate"}
+    gen.run_project(patcher, clip, vae, p, avae, audio)
+    p["run"] = {"operation": "assemble", "export_stream": False, "export_colour": False}
+    _, classic_audio, _, classic = gen.run_project(patcher, clip, vae, p, avae, audio)
+    calls = []
+    real_stitch = gen.stitch_audio
+    def stitch(*args, **kwargs):
+        calls.append(kwargs.get("skip"))
+        return real_stitch(*args, **kwargs)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Fast save must not sample or build a full decoded disk chain")
+    monkeypatch.setattr(gen, "stitch_audio", stitch)
+    monkeypatch.setattr(gen, "sample_segment", forbidden)
+    monkeypatch.setattr(DiskTensorList, "append", forbidden)
+    monkeypatch.setattr(pipe, "select_encoder", lambda: "cpu")
+    p["run"] = {"operation": "assemble", "export_stream": True, "export_colour": False}
+    frame, fast_audio, _, fast = gen.run_project(patcher, clip, vae, p, avae, audio, return_latent=False)
+    assert fast["full"]["export_pipe_used"] is True
+    assert frame.shape[0] == 1
+    assert calls == [[False, True]]
+    assert fast["full"]["frames"] == classic["full"]["frames"] == 60
+    assert fast_audio["sample_rate"] == classic_audio["sample_rate"]
+    assert torch.allclose(fast_audio["waveform"], classic_audio["waveform"], atol=1e-6)
+    ref = fast["full"]["video"]
+    info = media.video_info(os.path.join(str(dirs[0]), ref["subfolder"], ref["filename"]))
+    assert info["frames"] == 60 and info["has_audio"]
+    calls.clear()
+    _, _, _, again = gen.run_project(patcher, clip, vae, p, avae, audio, return_latent=False)
+    assert again["full"]["key"] == fast["full"]["key"]
+    assert not calls
+
+
+def test_locked_audio_partial_coverage_and_no_lock_share_policy():
+    from h3s import h3s_gen as gen, h3s_core as core
+    p = core.normalize_project({"segments": [{"frames": 56}, {"frames": 56}, {"frames": 56}]})
+    items = core.plan(p)
+    cov = torch.zeros(core.audio_len(items[-1]["end"]))
+    second = items[1]
+    lo = round(second["start"] / 24 * core.AUDIO_LATENT_FPS)
+    hi = round((second["start"] + second["overlap"]) / 24 * core.AUDIO_LATENT_FPS)
+    assert hi > lo
+    cov[lo:hi] = 1
+    assert gen.assembly_audio_seam(p, items, 24, cov, locked=True)["skip"] == [False, True, False]
+    assert "skip" not in gen.assembly_audio_seam(p, items, 24, cov, locked=False)

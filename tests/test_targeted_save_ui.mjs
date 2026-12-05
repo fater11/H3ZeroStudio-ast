@@ -106,7 +106,7 @@ assert.equal(settings.p.settings.final_mode, "luna",
 settings.applyGenerationMode();
 assert.equal(settings.p.settings.final_mode, "refine");
 assert.equal(settings.p.settings.refine_schedule_mode, "basic", "Two-pass mode preserves the selected schedule");
-assert.equal(settings.p.settings.refine_identity_images, false);
+assert.equal(settings.p.settings.refine_identity_images, true, "Two-pass mode preserves the selected second-pass identity");
 assert.equal(settings.p.settings.settings_scope, "project");
 console.log("Generation mode requires explicit Apply: PASS");
 
@@ -122,3 +122,21 @@ assert.equal(saveEditor.$.saveModal, null);
 assert.equal(saveEditor._pendingVideoSave, requestedExport,
   "Closing Save Video must not cancel an already requested export");
 console.log("Closing Save Video preserves pending export: PASS");
+
+
+const luna = Object.create(H3Editor.prototype);
+luna.p=C.normalizeProject({id:"luna_targeted",settings:{final_mode:"luna"},segments:[{id:"s1",frames:39,prompt:"one"}]});
+luna.segGenState=()=>({ok:true});
+luna.seg=i=>luna.p.segments[i];
+luna.isStale=()=>true;
+luna.toast=()=>{};
+const stageRequests=[];
+luna.generate=opts=>stageRequests.push(opts);
+luna.stageClip(0,"final");
+assert.deepEqual(stageRequests.pop(),{upto:0,only:0,kind:""},"Luna final must inherit two-pass settings");
+luna.stageClip(0,"draft");
+assert.deepEqual(stageRequests.pop(),{upto:0,only:0,kind:"draft"});
+luna.p.settings.final_mode="full";
+luna.stageClip(0,"final");
+assert.deepEqual(stageRequests.pop(),{upto:0,only:0,kind:"full"},"Ordinary one-pass override remains unchanged");
+console.log("Luna targeted final preserves two-pass mode: PASS");

@@ -1,7 +1,196 @@
 """Bounded-memory, disk-backed scene tensor sequence for long H3 projects."""
 import os
 import tempfile
+import contextvars
+import contextlib
+import json
+import re
+import weakref
+import stat
+import time
 import torch
+
+_OWNER = ".h3zs_owner.json"
+_PREFIXES = ("video", "audio", "decoded_frames", "upscaled_video", "stitch_frames",
+             "stitch_video_latents", "stitch_audio_latents")
+_SCRATCH = re.compile(r"h3zs_(?:" + "|".join(_PREFIXES) + r")_[a-z0-9_]{8}")
+_SCOPE = contextvars.ContextVar("h3zs_disk_chains", default=None)
+
+
+def _ordinary(path, directory=False):
+    """Do not follow symlinks or Windows junctions."""
+    try:
+        s = os.lstat(path)
+        return (not stat.S_ISLNK(s.st_mode)
+                and not (getattr(s, "st_file_attributes", 0) & 0x400)
+                and (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode)))
+    except OSError:
+        return False
+
+
+def _owner():
+    import psutil
+    return {"version": 1, "pid": os.getpid(),
+            "created": psutil.Process().create_time()}
+
+
+def _dead_owner(path):
+    """Unknown, inaccessible, malformed or live owner is never reclaimed."""
+    try:
+        import psutil
+        marker = os.path.join(path, _OWNER)
+        if not _ordinary(marker) or os.path.getsize(marker) > 1024:
+            return False
+        with open(marker, encoding="utf-8") as f:
+            owner = json.load(f)
+        pid, created = int(owner["pid"]), float(owner["created"])
+        if owner.get("version") != 1 or pid <= 0 or not 0 < created <= time.time():
+            return False
+        try:
+            return abs(psutil.Process(pid).create_time() - created) > 0.01
+        except psutil.NoSuchProcess:
+            return True
+        except psutil.AccessDenied:
+            return False
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        return False
+
+
+def _scratch_dirs(cache):
+    if not _ordinary(os.path.dirname(cache), directory=True) or not _ordinary(cache, directory=True):
+        return
+    try:
+        for entry in os.scandir(cache):
+            if _SCRATCH.fullmatch(entry.name) and _ordinary(entry.path, directory=True):
+                yield entry.path
+    except OSError:
+        return
+
+
+def sweep_orphan_chains(cache, min_age=0):
+    """Only marked dead-owner scratch, with a known flat file layout."""
+    removed = freed = 0
+    for path in _scratch_dirs(cache):
+        try:
+            if time.time() - os.stat(path).st_mtime < min_age or not _dead_owner(path):
+                continue
+            entries = list(os.scandir(path))
+            if any(not _ordinary(e.path) or not (e.name == _OWNER or re.fullmatch(r"\d{6}\.pt", e.name))
+                   for e in entries):
+                continue
+            # Keep the owner marker until all data is gone, so locked files can
+            # be retried on a later run instead of becoming unmarked legacy files.
+            for e in entries:
+                if e.name == _OWNER:
+                    continue
+                try:
+                    size = e.stat(follow_symlinks=False).st_size
+                    os.unlink(e.path)
+                    freed += size
+                except OSError:
+                    pass
+            if all(e.name == _OWNER for e in os.scandir(path)):
+                os.unlink(os.path.join(path, _OWNER))
+                os.rmdir(path)
+                removed += 1
+        except OSError:
+            continue
+    return {"removed": removed, "freed": freed}
+
+
+def sweep_projects(root):
+    total = {"removed": 0, "freed": 0}
+    if not _ordinary(root, directory=True):
+        return total
+    for entry in os.scandir(root):
+        if not entry.name.startswith("_") and _ordinary(entry.path, directory=True):
+            result = sweep_orphan_chains(os.path.join(entry.path, "cache"))
+            for k in total:
+                total[k] += result[k]
+    return total
+
+
+def _tree_bytes(path):
+    if _ordinary(path):
+        try:
+            return os.stat(path).st_size
+        except OSError:
+            return 0
+    if not _ordinary(path, directory=True):
+        return 0
+    try:
+        return sum(_tree_bytes(e.path) for e in os.scandir(path))
+    except OSError:
+        return 0
+
+
+def cache_usage(project_dir):
+    """Logical file sizes; hard-linked cache/takes may share physical bytes."""
+    cache = os.path.join(project_dir, "cache")
+    valid = _ordinary(project_dir, directory=True)
+    result = {"temporary": 0, "reusable": 0, "takes": _tree_bytes(os.path.join(project_dir, "takes")) if valid else 0,
+              "frozen": _tree_bytes(os.path.join(project_dir, "frozen")) if valid else 0, "legacy": 0}
+    if _ordinary(project_dir, directory=True) and _ordinary(cache, directory=True):
+        for e in os.scandir(cache):
+            n = _tree_bytes(e.path)
+            if _SCRATCH.fullmatch(e.name) and _ordinary(e.path, directory=True):
+                result["temporary"] += n
+                if not _ordinary(os.path.join(e.path, _OWNER)):
+                    result["legacy"] += n
+            else:
+                result["reusable"] += n
+    return result
+
+
+@contextlib.contextmanager
+def scratch_scope():
+    chains = []
+    token = _SCOPE.set(chains)
+    try:
+        yield
+    finally:
+        for chain in reversed(chains):
+            try:
+                chain.close()
+            except OSError:
+                pass  # do not mask cancellation / generation error
+        _SCOPE.reset(token)
+
+
+def _cleanup_owned(path):
+    """Delete data first, owner last. A Windows-locked data file retains its marker."""
+    if not _ordinary(path, directory=True):
+        return
+    try:
+        entries = list(os.scandir(path))
+        if any(not _ordinary(e.path) or not (e.name == _OWNER or re.fullmatch(r"\d{6}\.pt", e.name))
+               for e in entries):
+            return
+        for e in entries:
+            if e.name != _OWNER:
+                try:
+                    os.unlink(e.path)
+                except OSError:
+                    pass
+        if all(e.name == _OWNER for e in os.scandir(path)):
+            marker = os.path.join(path, _OWNER)
+            if _ordinary(marker):
+                os.unlink(marker)
+            os.rmdir(path)
+    except OSError:
+        pass
+
+
+class _OwnedScratch:
+    """Private scratch directory with best-effort finalization, not recursive rmtree."""
+    def __init__(self, directory, prefix):
+        self.name = tempfile.mkdtemp(prefix=prefix, dir=directory)
+        self._finalize = weakref.finalize(self, _cleanup_owned, self.name)
+
+    def cleanup(self):
+        _cleanup_owned(self.name)
+        if not os.path.exists(self.name):
+            self._finalize.detach()
 
 
 class DiskTensorList:
@@ -10,9 +199,19 @@ class DiskTensorList:
         if codec not in ("raw", "rgb8"):
             raise ValueError(f"Unsupported temporary frame codec: {codec}")
         self._codec = codec
-        self._tmp = tempfile.TemporaryDirectory(prefix="h3zs_" + prefix + "_", dir=directory)
+        self._tmp = _OwnedScratch(directory, "h3zs_" + prefix + "_")
         self._paths = []
         self._shapes = []
+        # Never publish an owner marker for a directory before it exists.
+        try:
+            owner = _owner()
+            with open(os.path.join(self._tmp.name, _OWNER), "x", encoding="utf-8") as f:
+                json.dump(owner, f)
+        except (OSError, ImportError):
+            pass  # unmarked scratch is not automatically reclaimed
+        chains = _SCOPE.get()
+        if chains is not None:
+            chains.append(self)
 
     def append(self, tensor):
         path = os.path.join(self._tmp.name, f"{len(self._paths):06d}.pt")

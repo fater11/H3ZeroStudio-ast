@@ -21,11 +21,13 @@ export function buildGenMeta(editor, { segIndex = null, take = null, gallery = n
   const kind = r?.kind || gallery?.kind || "";
   const created = t?.created || r?.created || gallery?.created || null;
   const refs = snap.refs || s?.refs || [];
+  const refs_manual_order = snap.refs != null ? snap.refs_manual_order === true : s?.refs_manual_order === true;
+  const voice_bindings = snap.refs != null ? snap.voice_bindings || {} : s?.voice_bindings || {};
   const cards = snap.cards || s?.cards || [];
   const accel = st.accel || null;
   const ov = snap.overrides || {};
   return {
-    prompt, seed, frames, wh, kind, created, models, mp, up, refs, cards, accel, ov, st,
+    prompt, seed, frames, wh, kind, created, models, mp, up, refs, refs_manual_order, voice_bindings, cards, accel, ov, st,
     sampler: ov.sampler || st.sampler, scheduler: ov.scheduler || st.scheduler,
     steps: ov.steps || st.steps, cfg: ov.cfg || st.cfg, denoise: ov.denoise || st.denoise,
     fps: 24, segIndex, takeId: t?.id || null, galleryId: gallery?.id || null,
@@ -106,7 +108,7 @@ export function installGenMeta(Editor, { C, h, ICON }) {
       this.mutate((p) => {
         const s = p.segments[i];
         if (meta.prompt != null) s.prompt = meta.prompt;
-        if (Array.isArray(meta.refs)) s.refs = [...meta.refs];
+        if (Array.isArray(meta.refs)) { s.refs = [...meta.refs]; s.refs_manual_order = meta.refs_manual_order === true; s.voice_bindings={...(meta.voice_bindings||{})}; }
         if (Array.isArray(meta.cards)) s.cards = JSON.parse(JSON.stringify(meta.cards));
         if (meta.up) s.upscale = JSON.parse(JSON.stringify(meta.up));
         if (meta.ov && typeof meta.ov === "object") s.overrides = JSON.parse(JSON.stringify(meta.ov));

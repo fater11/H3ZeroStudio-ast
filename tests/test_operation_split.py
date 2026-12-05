@@ -414,3 +414,27 @@ def test_save_reuses_existing_editor_previews_in_colour_and_assembly(patcher, di
     assert assembled["full"]["export_colour"] is True
     assert not any(x.startswith("seg_") for x in written), written
     assert any(x.startswith("full_") for x in written), "Only final movie should be encoded"
+
+
+def test_checkpoint_resume_restores_first_scene_voice_without_sampling_prefix(patcher,dirs,monkeypatch):
+    from h3s import h3s_voice as voice
+    import torch
+    p=project(id="resume_original_voice")
+    p["settings"].update({"self_anchor_voice":True,"continuation_method":"h3studio"})
+    p["segments"][1]["link"]="extend"
+    p["run"]={"operation":"generate"}
+    gen.run_project(patcher,FakeClip(),FakeVAE(),p,FakeAudioVAE())
+    p["segments"].append({"id":"s3","frames":39,"prompt":"third","refs":["a1"],"link":"extend"})
+    previous=[]
+    orig=voice.carry_voice_anchor
+    def watch(prev,current,link):
+        if isinstance(prev,dict) and isinstance(prev.get("voice_anchor"),torch.Tensor):
+            previous.append(prev["voice_anchor"].clone())
+        return orig(prev,current,link)
+    monkeypatch.setattr(voice,"carry_voice_anchor",watch)
+    clip=FakeClip()
+    _,_,_,info=gen.run_project(patcher,clip,FakeVAE(),p,FakeAudioVAE())
+    assert [r["index"] for r in info["segments"] if not r["cached"]]==[2]
+    assert len(clip.calls)==1
+    assert len(previous)>=2
+    assert torch.equal(previous[0],previous[1])

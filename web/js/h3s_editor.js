@@ -751,6 +751,94 @@ export class H3Editor {
     this.mutate((p) => { p.segments[i].refs.push(id); });
   }
 
+  // Keep the text of the prompt unchanged: users may be fixing slot numbers.
+  addRefAll(id) {
+    const asset=this.p.assets.find(a=>a.id===id);
+    if(!asset||!C.ASSET_CATEGORIES.includes(asset.category))return 0;
+    const pending=this.p.segments.filter(s=>!s.refs.includes(id));
+    if(!pending.length)return 0;
+    const count=pending.length;
+    this.mutate(p=>{
+      for(const s of p.segments){
+        if(s.refs.includes(id))continue;
+        if(C.CATEGORY_ORDER.includes(asset.category)){
+          const pics=C.orderedRefs(p,s).map(a=>a.id);
+          const picIds=new Set(pics);
+          s.refs=[...pics,...s.refs.filter(r=>!picIds.has(r)),id];
+          s.refs_manual_order=true;
+        }else s.refs=[...s.refs,id];
+      }
+    });
+    this.toast(T("\u0414\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u043e \u0432 \u0440\u0435\u0444\u0435\u0440\u0435\u043d\u0441\u044b \u043e\u0442\u0440\u0435\u0437\u043a\u043e\u0432: {0}",count));
+    return count;
+  }
+
+  moveRef(i,id,target) {
+    const s=this.seg(i);
+    if(!s||id===target||s.freeze)return false;
+    const asset=this.p.assets.find(a=>a.id===id);
+    if(!asset)return false;
+    const group=asset.category==="audio"?C.audioRefs(this.p,s):asset.category==="video"?C.videoRefs(this.p,s):C.orderedRefs(this.p,s);
+    const ids=group.map(a=>a.id),from=ids.indexOf(id),to=ids.indexOf(target);
+    if(from<0||to<0)return false;
+    const set=new Set(ids);
+    ids.splice(from,1);ids.splice(to,0,id);
+    this.mutate(p=>{
+      const seg=p.segments[i];
+      seg.refs=[...ids,...seg.refs.filter(r=>!set.has(r))];
+      if(C.CATEGORY_ORDER.includes(asset.category))seg.refs_manual_order=true;
+    });
+    return true;
+  }
+
+  voiceBindingsPanel(i) {
+    const s=this.seg(i);if(!s)return null;
+    const refs=C.audioRefs(this.p,s).slice(0,C.MAX_REF_AUDIOS);
+    if(!refs.length)return null;
+    const panel=h("div",{class:"h3l-voice-bindings",style:{display:"grid",gap:"4px",marginTop:"6px"}},
+      h("div",{class:"hint"},T("\u0413\u043e\u043b\u043e\u0441\u0430 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0435\u0439")));
+    refs.forEach((a,n)=>{
+      const input=h("input",{type:"text",class:"h3l-in",style:{minWidth:"0",flex:"1"},maxlength:100,
+        placeholder:T("\u0418\u043c\u044f \u0433\u043e\u0432\u043e\u0440\u044f\u0449\u0435\u0433\u043e"),value:s.voice_bindings?.[a.id]||"",disabled:!!s.freeze});
+      input.onchange=()=>{if(s.freeze)return;const value=input.value.trim();
+        this.mutate(p=>{const seg=p.segments[i];seg.voice_bindings=C.normalizeVoiceBindings({...seg.voice_bindings,[a.id]:value},seg.refs);});};
+      panel.append(h("div",{style:{display:"flex",alignItems:"center",gap:"4px"}},h("span",{title:a.name},`<Audio ${n+1}>`),input));
+    });
+    return panel;
+  }
+
+  refOrderPanel(i) {
+    const s=this.seg(i);
+    if(!s)return null;
+    const groups=[["Picture",C.orderedRefs(this.p,s)],["Video",C.videoRefs(this.p,s)],["Audio",C.audioRefs(this.p,s)]].filter(([,a])=>a.length>1);
+    if(!groups.length)return null;
+    const panel=h("div",{class:"h3l-ref-order",style:{display:"grid",gap:"4px",marginTop:"6px"}});
+    panel.append(h("div",{class:"hint"},T("\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u0440\u0435\u0444\u0435\u0440\u0435\u043d\u0441\u043e\u0432 (\u043f\u0440\u043e\u043c\u043f\u0442 \u043d\u0435 \u043c\u0435\u043d\u044f\u0435\u0442\u0441\u044f)")));
+    for(const [kind,assets] of groups){
+      assets.forEach((a,n)=>{
+        const row=h("div",{style:{display:"flex",alignItems:"center",gap:"4px",minWidth:"0"}},
+          h("span",{title:a.name,style:{flex:"1",minWidth:"0",overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis"}},`<${kind} ${n+1}> ${a.name||a.id}`));
+        for(const [delta,label,title] of [[-1,"\u2191",T("\u0412\u044b\u0448\u0435")],[1,"\u2193",T("\u041d\u0438\u0436\u0435")]]){
+          const dst=assets[n+delta];
+          const button=h("button",{type:"button",class:"h3l-btn sm",title,disabled:!dst||!!s.freeze},label);
+          button.onclick=()=>{if(dst)this.moveRef(i,a.id,dst.id);};
+          row.append(button);
+        }
+        if(!s.freeze){
+          row.draggable=true;row.style.cursor="grab";
+          row.ondragstart=e=>{e.stopPropagation();e.dataTransfer.effectAllowed="move";
+            e.dataTransfer.setData("application/x-h3s-ref-order",JSON.stringify({segment:s.id,kind,id:a.id}));};
+          row.ondragover=e=>{if(e.dataTransfer.types.includes("application/x-h3s-ref-order")){e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect="move";}};
+          row.ondrop=e=>{const raw=e.dataTransfer.getData("application/x-h3s-ref-order");if(!raw)return;
+            e.preventDefault();e.stopPropagation();
+            try{const source=JSON.parse(raw);if(source.segment===s.id&&source.kind===kind)this.moveRef(i,source.id,a.id);}catch(_){}};
+        }
+        panel.append(row);
+      });
+    }
+    return panel;
+  }
+
   onPaste(e) {
     if (!this.root) return;
     if (this.pe?.el?.contains(e.target)) return;   // CodeMirror handles its own paste (the modal stops it after)
@@ -880,13 +968,17 @@ export class H3Editor {
       const ovS = h("select", { class: "h3l-sel sm", title: T("Перекрытие этого стыка: сколько кадров (и звука) нового отрезка берётся из хвоста предыдущего. Сетка H3: 17·k + 5 кадров.") },
         h("option", { value: -1, selected: (s.overlap_blocks ?? -1) === -1 }, T("по умолчанию ({0})", this.ovLabel(gO))),
         h("option", { value: -2, selected: s.overlap_blocks === -2 }, "Hard Cut · 0 s"),
+        (["lf_protected","lf_guide"].includes(this.p.settings.continuation_method)||s.overlap_blocks===C.LF_NATIVE_FIVE) ? h("option",{value:C.LF_NATIVE_FIVE,selected:s.overlap_blocks===C.LF_NATIVE_FIVE,disabled:!["lf_protected","lf_guide"].includes(this.p.settings.continuation_method)}, "Нативное · 5 кадров") : null,
+        C.SHOW_PI_EXPERIMENTS ? h("option", { value: C.FIVE_FRAME_ANCHOR, selected: s.overlap_blocks === C.FIVE_FRAME_ANCHOR, disabled: !(this.p.settings.piflow_steps && this.p.settings.piflow_reencode_overlap && this.p.settings.lock_overlap && this.p.settings.context_carry === "latent") && s.overlap_blocks !== C.FIVE_FRAME_ANCHOR }, "Viggle · Five Frame Anchor (5 кадров, эксперимент)") :
+          s.overlap_blocks === C.FIVE_FRAME_ANCHOR ? h("option", { value: C.FIVE_FRAME_ANCHOR, selected: true, disabled: true }, "Legacy · 5 кадров") : null,
         Array.from({ length: C.MAX_OVERLAP_BLOCKS + 1 }, (_, o) => h("option", { value: o, selected: s.overlap_blocks === o }, this.ovLabel(o))));
       ovS.onchange = () => this.setSegOverlap(i, Number(ovS.value));
       const want = C.wantedOverlap(this.p, i), fit = want > 0 && it.overlap < C.overlapFrames(want);
       const longOv = it.overlap > C.overlapFrames(1);   // 39+ frames of overlap measured worse at the seam
       basics.push(h("div", null, h("div", { class: "h3l-lbl" }, T("Перекрытие"), h("em", null, it.overlap ? T("сейчас {0} кадр. ≈ {1} с", it.overlap, (it.overlap / C.FPS).toFixed(2)) : T("нет"))), ovS,
         fit ? h("div", { class: "h3l-note err" }, T("Запрошено {0} кадр., помещается {1}: перекрытие должно быть короче обоих отрезков.", C.overlapFrames(want), it.overlap || 0)) : null,
-        longOv ? h("div", { class: "h3l-note warn" }, T("Перекрытие {0} кадр. даёт просадку на склейке — 22 кадра (1 блок) измерены как лучший вариант.", it.overlap)) : null));
+        longOv ? h("div", { class: "h3l-note warn" }, T("Перекрытие {0} кадр. даёт просадку на склейке — 22 кадра (1 блок) измерены как лучший вариант.", it.overlap)) : null,
+        s.overlap_blocks === C.FIVE_FRAME_ANCHOR ? h("div", { class: "h3l-note" }, C.SHOW_PI_EXPERIMENTS ? T("Эксперимент: 5 RGB-кадров, 2 фиксированных латента. Нужны pi-DWD, RGB Recycle, Latent, Lock Overlap и режим Overlap без других методов контекста. Изменение перекрытия меняет длительность таймлайна.") : T("Legacy: сохранённое перекрытие 5 кадров. Выбор другого перекрытия изменит длительность таймлайна.")) : null));
     }
     if (s.source) basics.push(this.footageBlock(i));
     const kMin = Math.max(1, i > 0 && it.overlap ? (it.overlap - 5) / 17 + 1 : 1), kMax = (C.MAX_FRAMES - 5) / 17;
@@ -945,7 +1037,9 @@ export class H3Editor {
     box.addEventListener("dragleave", () => box.classList.remove("over"));
     box.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("over"); const id = e.dataTransfer.getData("application/x-h3s-asset"); if (id) this.addRef(i, id); });
     const nRefs = refs.length + (cp ? 1 : 0);
-    const refKids = [h("div", null, h("div", { class: "h3l-lbl" }, T("Референсы"), h("em", { style: nRefs > C.MAX_REF_IMAGES ? { color: "var(--err)" } : null }, T("{0} / {1} карт.", nRefs, C.MAX_REF_IMAGES) + (nVid ? T(" · {0} / {1} видео", nVid, C.MAX_REF_VIDEOS) : "") + (arefs.length ? T(" · {0} / {1} аудио", arefs.length, C.MAX_REF_AUDIOS) : "") + T(" · порядок: персонажи, локации, другое"))), box)];
+    const refKids = [h("div", null, h("div", { class: "h3l-lbl" }, T("Референсы"), h("em", { style: nRefs > C.MAX_REF_IMAGES ? { color: "var(--err)" } : null }, T("{0} / {1} карт.", nRefs, C.MAX_REF_IMAGES) + (nVid ? T(" · {0} / {1} видео", nVid, C.MAX_REF_VIDEOS) : "") + (arefs.length ? T(" · {0} / {1} аудио", arefs.length, C.MAX_REF_AUDIOS) : "") + (s.refs_manual_order ? T(" \u00b7 \u0440\u0443\u0447\u043d\u043e\u0439 \u043f\u043e\u0440\u044f\u0434\u043e\u043a") : T(" \u00b7 \u043f\u043e\u0440\u044f\u0434\u043e\u043a: \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0438, \u043b\u043e\u043a\u0430\u0446\u0438\u0438, \u0434\u0440\u0443\u0433\u043e\u0435")))), box)];
+    { const order = this.refOrderPanel(i); if(order)refKids.push(order); }
+    { const voices = this.voiceBindingsPanel(i); if(voices)refKids.push(voices); }
     { const cb = this.charChips({ seg: i }); if (cb) refKids.push(cb); }
     frag.append(this.inspCard(...refKids));
 
@@ -1903,7 +1997,7 @@ export class H3Editor {
   // ------------------------------------------------------------------ segment ops
   newSegment(base) {
     const n = this.p.segments.length;
-    return { ...JSON.parse(JSON.stringify(C.DEFAULT_SEGMENT)), id: C.newId("s"), color: (base ? base.color + 1 : n) % 6, refs: base ? [...base.refs] : [] };
+    return { ...JSON.parse(JSON.stringify(C.DEFAULT_SEGMENT)), id: C.newId("s"), color: (base ? base.color + 1 : n) % 6, refs: base ? [...base.refs] : [], refs_manual_order: base?.refs_manual_order === true, voice_bindings: {...(base?.voice_bindings||{})} };
   }
 
   extend() {
@@ -2033,7 +2127,7 @@ export class H3Editor {
     const clientToken = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : ("ct" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
     try { sessionStorage.setItem("h3ls.inflight", JSON.stringify({ token: clientToken, project: this.p.id, t: Date.now() })); } catch (e) {}
     this._genCtx = { op, upto: region ? -1 : upto >= 0 && upto < this.p.segments.length - 1 ? upto : -1, only: region ? -1 : only >= 0 ? only : -1, region };
-    this.p.run = { upto: region ? -1 : upto >= 0 && upto < this.p.segments.length - 1 ? upto : -1, only: region ? -1 : only >= 0 ? only : -1, kind: C.RUN_KINDS.includes(kind) ? kind : "", region, operation: op, client_token: clientToken, ...(op === "full" && this._pendingVideoSave ? { export_full: true } : {}), ...(typeof colour === "boolean" ? { export_colour: colour } : {}), ...(typeof pipe === "boolean" ? { export_pipe: pipe } : {}), ...(this._pendingVideoSave ? { export_colour: this._pendingVideoSave.colour, export_stream: this._pendingVideoSave.stream, export_pipe: this._pendingVideoSave.pipe } : {}), ...(audio ? { audio } : {}), ...(face ? { face } : {}) };
+    this.p.run = { upto: region ? -1 : upto >= 0 && upto < this.p.segments.length - 1 ? upto : -1, only: region ? -1 : only >= 0 ? only : -1, kind: C.RUN_KINDS.includes(kind) ? kind : "", region, operation: op, client_token: clientToken, ...(op === "full" && this._pendingVideoSave ? { export_full: true } : {}), ...(typeof colour === "boolean" ? { export_colour: colour } : {}), ...(typeof pipe === "boolean" ? { export_pipe: pipe } : {}), ...(this._pendingVideoSave ? { export_colour: this._pendingVideoSave.colour, export_stream: this._pendingVideoSave.stream, export_pipe: this._pendingVideoSave.pipe, ...(this._pendingVideoSave.grain ? {export_film_grain:this._pendingVideoSave.grain}: {}) } : {}), ...(audio ? { audio } : {}), ...(face ? { face } : {}) };
     this.flushSave();
     this.pendingSigs = C.segmentSigs(this.p, this.p.run.kind || null);
     this.pendingRegionSig = Object.fromEntries((this.p.regions || []).map((r) => [r.id, C.regionSig(this.p, r, this.p.run.kind || null)]));

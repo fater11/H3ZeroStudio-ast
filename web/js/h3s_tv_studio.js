@@ -98,7 +98,8 @@ export function installTvStudio(Editor, { C, h, ICON }) {
           field(T("Энкодер"), input((d.render || {}).clip, (v) => { d.render = { ...(d.render || {}), clip: v }; })),
           field(T("VAE"), input((d.render || {}).vae, (v) => { d.render = { ...(d.render || {}), vae: v }; })),
           field(T("Шаги"), num((d.render || {}).steps ?? 8, (v) => { d.render = { ...(d.render || {}), steps: v }; })),
-          field(T("pi-H3 шаги"), num((d.render || {}).piflow_steps ?? 0, (v) => { d.render = { ...(d.render || {}), piflow_steps: v }; })),
+          C.SHOW_PI_EXPERIMENTS ? field(T("pi-H3 шаги"), num((d.render || {}).piflow_steps ?? 0, (v) => { d.render = { ...(d.render || {}), piflow_steps: v }; })) :
+            Number(d.render?.piflow_steps) ? field("Legacy · pi-H3", h("span", null, String(d.render.piflow_steps))) : null,
           field(T("Размер"), h("span", null,
             num((d.render || {}).width ?? 1344, (v) => { d.render = { ...(d.render || {}), width: v }; }), " × ",
             num((d.render || {}).height ?? 768, (v) => { d.render = { ...(d.render || {}), height: v }; }))),

@@ -31,3 +31,27 @@ def test_an_error_event_still_raises(monkeypatch):
     monkeypatch.setattr(h3s_llm, "stream_chat", _fake([("reasoning", "…"), ("error", "Fetch timeout")]))
     with pytest.raises(ValueError, match="Fetch timeout"):
         h3s_llm.collect_chat([{"role": "user", "content": "x"}])
+
+
+def test_service_output_limit_closes_stream(monkeypatch):
+    closed=[]
+    def gen(*a,**kw):
+        try:
+            yield "token","x"*12001
+        finally:
+            closed.append(True)
+    monkeypatch.setattr(h3s_llm,"stream_chat",gen)
+    with pytest.raises(h3s_llm.WriterResponseTooLong):
+        h3s_llm.collect_chat([{"role":"user","content":"x"}],max_output_chars=12000)
+    assert closed
+
+
+def test_director_partial_answer_on_disconnect(monkeypatch):
+    def gen(*a,**kw):
+        yield "reasoning","private thought"
+        yield "token",'{"beats":['
+        raise OSError("disconnected")
+    monkeypatch.setattr(h3s_llm,"stream_chat",gen)
+    with pytest.raises(OSError) as err:
+        h3s_llm.collect_chat([{"role":"user","content":"x"}],preserve_partial=True)
+    assert err.value.partial_answer=='{"beats":['

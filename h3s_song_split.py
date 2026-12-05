@@ -28,23 +28,21 @@ def clean_words(rows, duration):
 
 
 def gap_at(words, at, min_pause=0.35):
-    """Return the real gap between adjacent words around a proposed edit point."""
+    """Use the union of occupied word intervals, not merely the last start."""
     if not words:
-        return {"safe": False, "gap": 0.0, "before": "", "after": "", "reason": "Нет меток слов"}
-    starts = [w["start"] for w in words]
-    i = bisect.bisect_right(starts, at)
-    previous = words[i - 1] if i else None
-    upcoming = words[i] if i < len(words) else None
-    if previous is None or upcoming is None:
-        return {"safe": False, "gap": 0.0, "before": previous["word"] if previous else "",
-                "after": upcoming["word"] if upcoming else "",
-                "reason": "Нет пары слов по обе стороны границы"}
-    gap = max(0.0, upcoming["start"] - previous["end"])
-    safe = previous["end"] + 0.02 <= at <= upcoming["start"] - 0.02 and gap >= min_pause
-    return {"safe": bool(safe), "gap": round(gap, 3),
-            "before": previous["word"], "after": upcoming["word"],
-            "reason": "" if safe else ("Граница задевает слово" if previous["end"] > at
-                                       else "Пауза короче заданной")}
+        return {"safe": False, "gap": 0.0, "before": "", "after": "", "reason": "No word timestamps"}
+    previous = max((w for w in words if w["start"] <= at),
+                   key=lambda w: w["end"], default=None)
+    upcoming = min((w for w in words if w["start"] > at),
+                   key=lambda w: w["start"], default=None)
+    gap = max(0.0, upcoming["start"] - previous["end"]) if previous and upcoming else 0.0
+    safe = bool(previous and upcoming and previous["end"] + 0.02 <= at <= upcoming["start"] - 0.02
+                and min_pause <= gap + 1e-9 <= 4.0)
+    return {"safe": safe, "gap": round(gap, 3),
+            "before": previous["word"] if previous else "",
+            "after": upcoming["word"] if upcoming else "",
+            "reason": "" if safe else ("Inside a word" if previous and previous["end"] >= at
+                       else ("Long unverified gap; possible missed vocals" if gap>4.0 else "No verified pause of sufficient length"))}
 
 
 def _manual_blocks(times, count, total_blocks, fps):
@@ -70,7 +68,7 @@ def _manual_blocks(times, count, total_blocks, fps):
 
 
 def choose_blocks(total_blocks, parts, limit, min_blocks, words, min_pause=0.35,
-                  fps=24, manual=None):
+                  fps=24, manual=None, rhythm=None):
     """Partition 17-frame blocks; prefer edits inside verified vocal pauses.
 
     Dynamic programming over all legal H3 grid positions ensures that fixing one
@@ -78,18 +76,24 @@ def choose_blocks(total_blocks, parts, limit, min_blocks, words, min_pause=0.35,
     """
     total_blocks, parts = int(total_blocks), int(parts)
     manual_at = _manual_blocks(manual, parts, total_blocks, fps)
-    if parts == 1:
+    if parts == 1 and min_blocks <= total_blocks <= limit:
         return [total_blocks]
     ideal = total_blocks / parts
     if parts * min_blocks > total_blocks or parts * limit < total_blocks:
         raise ValueError("Серия: невозможно уложить отрезки в ограничения H3")
+    beat_times = sorted(float(t) for t in (rhythm or {}).get('beats', []) if isinstance(t,(int,float)) and math.isfinite(t))
     seam_penalties = {}
     if words:
         # границы перебираются и на самом конце (pos == total_blocks), иначе KeyError на последней точке
         for pos in range(1, total_blocks + 1):
             gap = gap_at(words, pos * 17 / fps, min_pause)
-            seam_penalties[pos] = (-12.0 - min(3.0, gap["gap"])) if gap["safe"] else 11.0
-    dp = {(0, 0): (0.0, ())}
+            # Lexicographic priority: no rhythmic preference can outweigh a safe seam.
+            at=pos*17/fps
+            j=bisect.bisect_left(beat_times,at)
+            near=min((abs(at-t) for t in beat_times[max(0,j-1):j+1]),default=1.0)
+            bonus=max(0.0,1.0-near/.18) if gap["safe"] else 0.0
+            seam_penalties[pos]=(0 if gap["safe"] else 1, -min(3.0,gap["gap"])*.15-bonus*.3 if gap["safe"] else 0.0)
+    dp = {(0, 0): ((0,0.0), ())}
     for k in range(1, parts + 1):
         for pos in range(k * min_blocks, min(total_blocks, k * limit) + 1):
             best = None
@@ -102,9 +106,13 @@ def choose_blocks(total_blocks, parts, limit, min_blocks, words, min_pause=0.35,
                     continue
                 if k == parts and pos != total_blocks:
                     continue
-                cost = parent[0] + 2.5 * ((size - ideal) / max(ideal, 1)) ** 2
-                if k < parts and words:
-                    cost += seam_penalties[pos]
+                unsafe, secondary=parent[0]
+                secondary += 2.5*((size-ideal)/max(ideal,1))**2
+                if k<parts and words:
+                    bad,penalty=seam_penalties[pos]
+                    unsafe+=bad
+                    secondary+=penalty
+                cost=(unsafe,secondary)
                 if best is None or cost < best[0]:
                     best = (cost, parent[1] + (size,))
             if best is not None:
@@ -122,30 +130,46 @@ def local_time(start, beat, fps=24):
                  beat.get("overlap", 0) / fps, 3)
 
 
+def _model_files(path):
+    """CTranslate2 distributions use vocabulary.txt or vocabulary.json."""
+    required = ("model.bin", "config.json", "tokenizer.json")
+    try:
+        names = required + tuple(n for n in ("vocabulary.json", "vocabulary.txt")
+                                 if os.path.isfile(os.path.join(path, n)) and os.path.getsize(os.path.join(path, n)) > 0)
+        if len(names) == len(required):
+            return ()
+        files = tuple((n, os.stat(os.path.join(path,n)).st_size,
+                       os.stat(os.path.join(path,n)).st_mtime_ns) for n in names)
+        return files if all(size > 0 for _,size,_ in files) else ()
+    except OSError:
+        return ()
+
+
 def local_model_dir():
-    """Look only for an existing CTranslate2 Whisper model; never download one."""
+    """Choose the highest-priority complete local model, including nested roots."""
     from . import h3s_models_dl as models_dl
     roots = models_dl._folder_roots("whisper")
     preferences = ("large-v3-turbo", "large-v3", "medium", "small", "base", "tiny")
-    choices = [os.path.join(home, "faster-whisper-" + key) for key in preferences
-               for home in roots] + list(roots)
+    candidates = {k: [] for k in preferences}
     for home in roots:
-        if os.path.isdir(home):
-            for directory, dirs, _ in os.walk(home):
-                choices.extend(os.path.join(directory, key) for key in dirs if key.lower() in {"faster-whisper-" + p for p in preferences})
-    for path in choices:
-        if all(os.path.isfile(os.path.join(path, name)) for name in ("model.bin", "config.json", "tokenizer.json")):
-            return path
-    for key in ("models--Systran--faster-whisper-small", "models--Systran--faster-whisper-base",
-                "models--Systran--faster-whisper-tiny"):
-        home = os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub", key, "snapshots")
-        if os.path.isdir(home):
-            for snap in os.listdir(home):
-                path = os.path.join(home, snap)
-                if all(os.path.isfile(os.path.join(path, name)) for name in ("model.bin", "config.json", "tokenizer.json")):
-                    return path
-    return None
-
+        if not os.path.isdir(home):
+            continue
+        for directory, dirs, _ in os.walk(home):
+            name = os.path.basename(directory).lower()
+            for key in preferences:
+                if name == "faster-whisper-" + key:
+                    candidates[key].append(directory)
+    hub = os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
+    for key in preferences:
+        for repo in ("models--Systran--faster-whisper-"+key,
+                     "models--mobiuslabsgmbh--faster-whisper-"+key):
+            snapshots = os.path.join(hub, repo, "snapshots")
+            if os.path.isdir(snapshots):
+                candidates[key].extend(os.path.join(snapshots,x) for x in sorted(os.listdir(snapshots)))
+        for path in candidates[key]:
+            if _model_files(path):
+                return path
+    return next((p for p in roots if _model_files(p)), None)
 
 
 _WORD_RE = re.compile(r"[^\w\u0400-\u04FF]+", re.UNICODE)
@@ -198,7 +222,7 @@ def align_lines(lines, words, min_confidence=0.5):
                      "start": round(float(words[first]["start"]), 3),
                      "end": round(float(words[last]["end"]), 3),
                      "confidence": confidence, "ambiguous": confidence < float(min_confidence),
-                     "matched": hits})
+                     "matched": hits, "word_indices": [j for j in range(first,last+1)] if hits==len(tokens) and last-first+1==hits else []})
         cursor = (int(last) if last is not None else cursor) + 1
     return rows
 
@@ -232,15 +256,26 @@ _WORDS_JOBS: dict[str, dict] = {}
 _LAST_RUN: dict[str, object] = {}          # чем закончился последний прогон: устройство, тип, длительность
 
 
-def start_words_job(song, language="ru"):
+def series_cpu_options(options=None):
+    """Series supports only Faster Whisper CPU; ignore obsolete client engine settings."""
+    options=options if isinstance(options,dict) else {}
+    return {"mode":"fast","device":"cpu","batch":False,"force":bool(options.get("force"))}
+
+
+def start_words_job(song, language="auto", options=None):
     """Запустить распознавание и сразу вернуть id задания (слова забираются опросом)."""
     import threading
     import uuid
 
+    if options is not None: options=series_cpu_options(options)
+    # Bound retained finished jobs. Never evict an active analysis.
+    done=sorted((k for k,v in _WORDS_JOBS.items() if v["status"]!="running"),
+                key=lambda k:_WORDS_JOBS[k]["at"],reverse=True)
+    for k in done[63:]:_WORDS_JOBS.pop(k,None)
     jid = uuid.uuid4().hex
     _WORDS_JOBS[jid] = {"status": "running", "words": [], "lyrics": "", "error": "", "progress": 0.0,
                         "at": __import__("time").time(), "model": os.path.basename(local_model_dir() or ""),
-                        "device": os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu", "compute": ""}
+                        "device": "cpu", "compute": ""}
     from . import h3s_gen
 
     def run():
@@ -250,17 +285,24 @@ def start_words_job(song, language="ru"):
                                        "type": song.get("type") or "input"})
             def step(p):
                 job["progress"] = max(0.0, min(1.0, float(p)))
-            words = clean_words(transcribe_words(path, language=str(language or "ru"), on_progress=step),
-                                float(song.get("seconds") or 36000))
+            if options:
+                from . import h3s_vocal
+                analysis = h3s_vocal.analyze(path,str(language or "auto"),options,step)
+                words = clean_words(analysis["words"],float(song.get("seconds") or 36000))
+                job.update({k:v for k,v in analysis.items() if k != "words"})
+            else:
+                words = clean_words(transcribe_words(path, language=str(language or "auto"), on_progress=step, device="cpu"),
+                                    float(song.get("seconds") or 36000))
             job.update({"status": "done", "progress": 1.0, "words": words,
                         "lyrics": lyrics_from_words(words),
-                        "device": _LAST_RUN.get("device") or job.get("device") or "cpu",
-                        "compute": _LAST_RUN.get("compute") or ""})
+                        "device": (job.get("device") if options else _LAST_RUN.get("device")) or "cpu",
+                        "compute": (job.get("compute") if options else _LAST_RUN.get("compute")) or "",
+                        "language": (job.get("language") if options else _LAST_RUN.get("language")) or (language if language!="auto" else None)})
         except Exception as e:                                   # причина остаётся видимой пользователю
             job.update({"status": "error", "error": str(e) or type(e).__name__})
     threading.Thread(target=run, name="h3s-words-" + jid, daemon=True).start()
     return {"job_id": jid, "status": "running", "model": _WORDS_JOBS[jid].get("model") or "",
-            "device": os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu"}
+            "device": "cpu"}
 
 
 def words_job_state(job_id):
@@ -271,14 +313,56 @@ def words_job_state(job_id):
             "error": job["error"], "progress": job.get("progress") or 0.0,
             "model": job.get("model") or "", "device": job.get("device") or job.get("device_hint") or "",
             "compute": job.get("compute") or "",
-            "backend": "faster-whisper " + (job.get("device") or "")}
+            "backend": "faster-whisper " + (job.get("device") or ""),
+            **{k:job[k] for k in ("cached","activity","rhythm","warnings","language","language_probability") if k in job}}
 
 
-def transcribe_words(audio_path, language="ru", on_progress=None, device=None):
+import threading as _threading
+_MODEL_LOCK = _threading.RLock()
+_CPU_MODEL = None
+_CPU_MODEL_KEY = None
+
+
+def _cpu_threads():
+    try:
+        import psutil
+        cores = psutil.cpu_count(logical=False) or os.cpu_count() or 2
+    except ImportError:
+        cores = os.cpu_count() or 2
+    try:
+        allowed = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        allowed = os.cpu_count() or cores
+    default = max(1, min(8, cores, max(1, allowed-2)))
+    try:
+        return max(1, min(allowed, int(os.environ.get("H3LAB_WHISPER_THREADS", default))))
+    except (ValueError, TypeError):
+        return default
+
+
+def _load_whisper(path, dev, compute, device_index=0):
+    global _CPU_MODEL, _CPU_MODEL_KEY
+    from faster_whisper import WhisperModel
+    threads = _cpu_threads() if dev == "cpu" else 0
+    if dev != "cpu":
+        return WhisperModel(path, device=dev, device_index=device_index, compute_type=compute, local_files_only=True,
+                            cpu_threads=threads, num_workers=1)
+    key = (os.path.realpath(path), compute, threads, _model_files(path))
+    if _CPU_MODEL is None or _CPU_MODEL_KEY != key:
+        _CPU_MODEL = None
+        _CPU_MODEL_KEY = None
+        _CPU_MODEL = WhisperModel(path, device=dev, compute_type=compute, local_files_only=True,
+                                  cpu_threads=threads, num_workers=1)
+        _CPU_MODEL_KEY = key
+    return _CPU_MODEL
+
+
+def transcribe_words(audio_path, language="auto", on_progress=None, device=None, batch=False):
     """Распознавание слов; `on_progress(0..1)` — доля обработанного аудио, чтобы UI не висел молча.
 
     Ничего не скачивает и не ходит в сеть: только локальная модель CTranslate2.
     """
+    language=None if str(language or "").lower() in ("","auto") else str(language).lower()
     path = local_model_dir()
     if not path:
         raise FileNotFoundError(
@@ -286,28 +370,21 @@ def transcribe_words(audio_path, language="ru", on_progress=None, device=None):
             "Установите её в ComfyUI/models/whisper/faster-whisper-tiny/model.bin "
             "и нажмите «Анализировать слова». Ничего не скачивается автоматически.")
     from faster_whisper import WhisperModel
-    dev = device or os.environ.get("H3LAB_WHISPER_DEVICE") or "cpu"
-    compute = "float16" if dev == "cuda" else "int8"
-    if dev == "cuda":
-        try:
-            import ctranslate2
-            if not ctranslate2.get_cuda_device_count():
-                dev, compute = "cpu", "int8"
-        except Exception:                       # CUDA-сборки нет — молча остаёмся на CPU
-            dev, compute = "cpu", "int8"
-    model = WhisperModel(path, device=dev, compute_type=compute, local_files_only=True,
-                         cpu_threads=None if dev == "cuda" else 2, num_workers=1)
-    segments, info = model.transcribe(audio_path, language=language or None,
-                                      word_timestamps=True, beam_size=3, vad_filter=False)
-    total = float(getattr(info, "duration", 0) or 0)
-    words, done = [], 0.0
-    for seg in segments:
-        words.extend({"start": float(w.start), "end": float(w.end), "word": w.word}
-                     for w in (seg.words or []) if w.start is not None and w.end is not None)
-        done = float(getattr(seg, "end", 0) or 0)
-        if on_progress and total > 0:
-            on_progress(min(0.99, done / total))
-    if on_progress:
-        on_progress(1.0)
-    _LAST_RUN.update({"device": dev, "compute": compute, "audio_seconds": round(total, 1)})
-    return words
+    dev,compute="cpu","int8"
+    with _MODEL_LOCK:
+        model=_load_whisper(path,dev,compute)
+        from . import h3s_whisper_audio as whisper_audio
+        segments,info=whisper_audio.transcribe(model,audio_path,language=language,word_timestamps=True,beam_size=3,vad_filter=False)
+        total=float(getattr(info,"duration",0) or 0)
+        words=[]
+        for seg in segments:
+            words.extend({"start":float(w.start),"end":float(w.end),"word":w.word}
+                         for w in (seg.words or []) if w.start is not None and w.end is not None)
+            if on_progress and total>0:on_progress(min(.99,float(getattr(seg,"end",0) or 0)/total))
+        if on_progress:on_progress(1.)
+        _LAST_RUN.clear()
+        _LAST_RUN.update({"device":"cpu","compute":"int8","audio_seconds":round(total,1),
+            "cpu_threads":_cpu_threads(),"warnings":[] if words else ["No words recognized; vocal pauses are unverified"],
+            "language":getattr(info,"language",None) or language,
+            "language_probability":getattr(info,"language_probability",None)})
+        return words

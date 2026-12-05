@@ -76,3 +76,13 @@ def test_words_job_reports_progress_and_the_model(monkeypatch):
         time.sleep(0.05)
     assert got["status"] == "done" and got["progress"] == 1.0
     assert got["model"] and got["device"] and got["words"]
+
+
+def test_series_legacy_options_cannot_enable_gpu_or_optional_models():
+    assert ss.series_cpu_options({"mode":"music","device":"cuda:1","batch":True,"force":True})=={"mode":"fast","device":"cpu","batch":False,"force":True}
+    assert ss.series_cpu_options(None)=={"mode":"fast","device":"cpu","batch":False,"force":False}
+
+def test_removed_model_bundles_not_offered():
+    assert md.by_id("whisperx_ru") is None
+    assert md.by_id("bs_roformer_1297") is None
+    assert md.by_id("whisper_small") is not None

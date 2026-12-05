@@ -3,12 +3,12 @@ import { T } from "./h3s_i18n.js";
 // A take = one generated result of a segment + the snapshot of the segment fields that produced it.
 // Choosing a take restores that snapshot, so the backend cache key matches again: the take's latent is
 // reused in the final stitch and as the continuity source of the next segment (no re-sampling).
-const SNAP_KEYS = ["prompt", "refs", "cards", "frames", "overrides", "link", "upscale", "model_preset"];
+const SNAP_KEYS = ["prompt", "refs", "refs_manual_order", "voice_bindings", "cards", "frames", "overrides", "link", "upscale", "model_preset"];
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 export function installTakes(Editor, { C, h, ICON }) {
   Object.assign(Editor.prototype, {
-    snapOf(s) { const o = {}; for (const k of SNAP_KEYS) o[k] = clone(s[k]); return o; },
+    snapOf(s) { const o = {}; for (const k of SNAP_KEYS) o[k] = k === "refs_manual_order" ? s[k] === true : k==="voice_bindings" ? clone(s[k]||{}) : clone(s[k]); return o; },
 
     /** Store a backend result as a take of segment i and make it active (no undo entry: results are not edits). */
     recordTake(i, res, sig) {
@@ -51,6 +51,7 @@ export function installTakes(Editor, { C, h, ICON }) {
       this.mutate((p) => {
         const seg = p.segments[i];
         Object.assign(seg, clone(t.snap || {}));
+        if(t.snap && "refs" in t.snap){seg.refs_manual_order=t.snap.refs_manual_order===true;seg.voice_bindings=clone(t.snap.voice_bindings||{});}
         if (!t.snap || !("upscale" in t.snap)) seg.upscale = null;   // takes from before «Апскейл отрезка»
         if (t.snap && "model_preset" in t.snap) this.mpEmbed?.(p);   // the take's clip preset must travel with the project
         seg.active_take = t.id;

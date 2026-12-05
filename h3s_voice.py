@@ -32,6 +32,16 @@ def first_voice_latent(previous, seconds=MAX_VOICE_SECONDS):
     return source[..., :count].detach().float().cpu().clone()
 
 
+def scene_voice_start(items, index):
+    """The first clip of the current scene, including an isolated new scene."""
+    index=int(index)
+    if not 0<=index<len(items):
+        raise IndexError(index)
+    while index>0 and items[index].get("link")=="extend":
+        index-=1
+    return index
+
+
 def carry_voice_anchor(previous, current_audio, link):
     """Reset the anchor after a cut; keep the first voice across extensions."""
     if link == "extend":

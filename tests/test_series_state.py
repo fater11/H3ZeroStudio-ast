@@ -38,7 +38,7 @@ def test_ui_returns_to_work_after_whisper():
 
 def test_render_failure_keeps_the_working_area():
     js = _js()
-    assert "try { this.srBuild(page); }" in js          # сборка в отдельную функцию
+    assert "try { this.srBuild(page); this.srSaveDraft(); }" in js          # сборка в отдельную функцию
     assert "page.replaceChildren(head, body)" in js     # подмена только после успешной сборки
     assert "if (!page.isConnected && this.root)" in js  # панель возвращается после перестройки окна
 

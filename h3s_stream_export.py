@@ -1,4 +1,4 @@
-"""Opt-in bounded-memory Save Video path inspired by LongForge streaming export.
+"""Opt-in bounded-memory Save Video path inspired by a bounded-memory streaming export.
 
 Use immutable take masters / prepared Studio RGB8 caches; never write a full
 float32 timeline to disk. This is a Save-only, non-sampling fast path.
@@ -173,15 +173,20 @@ def _frozen_path(ref):
         return None
 
 
-def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=False, repair=None):
+def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=False, repair=None, audio_seam=None):
     """Return (plan, reason). Never touch incomplete / visually modified takes."""
     if not items or len(keys) != len(items):
         return None, "неполная цепочка отрезков"
     if any(int(it.get("gap") or 0) for it in items):
         return None, "на таймлайне есть пустые интервалы"
     from . import h3s_core as core
+    # Locked music uses precisely the same skip mask as classic assembly:
+    # never crossfade or loudness-match the overlaps covered by the locked track.
     if core.lock_clips(project):
-        return None, "звуковая дорожка с блокировкой требует совместимой сборки"
+        skip = (audio_seam or {}).get("skip")
+        if not isinstance(skip, (list, tuple)) or len(skip) != len(items):
+            return None, "не рассчитано покрытие заблокированной звуковой дорожки"
+    audio_seam = dict(audio_seam if audio_seam is not None else core.audio_seam_params(project))
     sources, waves, rate, prev_studio, no_colour = [], [], None, None, []
     audio_stamps = []
     for i, it in enumerate(items):
@@ -250,10 +255,13 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
                       os.stat(s["path"]).st_mtime_ns) for s in sources],
          "audio_stamps": audio_stamps,
          "version": "ffmpeg-pipe-v7"}, sort_keys=True).encode()).hexdigest()[:16]
-    return {"sources": sources, "waves": waves, "rate": rate, "frames": total, "fps": fps,
+    from . import h3s_grain
+    grain=h3s_grain.normalize((project.get("run") or {}).get("export_film_grain"))
+    if grain:tag=hashlib.sha256((tag+h3s_grain.tag(grain)).encode()).hexdigest()[:16]
+    return {"export_film_grain":grain,"sources": sources, "waves": waves, "rate": rate, "frames": total, "fps": fps,
             "width": width, "height": height, "studio": bool(studio_mode), "tag": tag,
             "project_dir": project_dir, "no_colour": no_colour,
-            "audio_stamps": audio_stamps, "keys": keys,
+            "audio_stamps": audio_stamps, "keys": keys, "audio_seam": audio_seam,
             "frozen_preview": [i for i, s in enumerate(sources) if s.get("frozen_preview")]}, ""
 
 
@@ -261,7 +269,7 @@ def mixed_audio(plan, project, stitch_audio, normalize_level):
     """Use the existing H3 overlap, declick and loudness rules, not FFmpeg concat audio."""
     from . import h3s_core as core
     items = core.plan(project)
-    seam = core.audio_seam_params(project)
+    seam = plan.get("audio_seam", core.audio_seam_params(project))
     if len(plan["waves"]) > 1:
         sound, _gains = stitch_audio(plan["waves"], plan["rate"], items, plan["fps"],
                                     seam["xfade"], seam["match"], skip=seam.get("skip"),
@@ -609,6 +617,7 @@ def _studio_parts(plan, encoder, progress):
 def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
     """Exact trims and validated stream-copy, including eligible Studio clips."""
     import numpy as np
+    if plan.get("export_film_grain"):return None
     paths = _studio_parts(plan, encoder, progress) if plan.get("studio") else []
     if paths is None:
         return None
@@ -705,7 +714,11 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                             mm.throw_exception_if_processing_interrupted()
                         except ImportError:
                             pass  # standalone tests do not import ComfyUI
-                        block = media.to_uint8(frames[at:at + 8])
+                        block_frames=frames[at:at+8]
+                        if plan.get("export_film_grain"):
+                            from . import h3s_grain
+                            block_frames=h3s_grain.apply(block_frames,plan["export_film_grain"],done)
+                        block = media.to_uint8(block_frames)
                         _pipe_write(process, errors, block.tobytes())
                         done += int(block.shape[0])
                         now = time.perf_counter()

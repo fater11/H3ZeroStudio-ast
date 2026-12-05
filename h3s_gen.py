@@ -39,6 +39,94 @@ from . import h3s_voice as voice
 
 CTL_RUN = {"warn": None, "info": {}}   # v6k ControlNet: per-run warning sink + what each sampled segment got
 PIFLOW_RUN = {"frames": {}}             # DWD pixels from the latest pi-H3 sample; never persisted as a latent
+RUN_LATENT_STATS = {"ref": None}        # статистика латента 1-го отрезка для нормировки перекрытия
+
+def latent_reference_stats(v):
+    import torch
+    if not isinstance(v, torch.Tensor):
+        return None
+    f = v.float()
+    dims = tuple(d for d in range(f.dim()) if d != 1)          # per channel, over time and space
+    out = {"mean": float(f.mean()), "std": float(f.std())}
+    if f.dim() >= 2:            # 0-d/1-d callers have no channel axis: scalars only
+        out["mean_c"] = [float(x) for x in f.mean(dim=dims)]
+        out["std_c"] = [float(x) for x in f.std(dim=dims)]
+    hf = latent_high_freq(f)
+    out["hf"] = float(hf.pow(2).mean().sqrt())
+    if f.dim() >= 2:
+        out["hf_c"] = [float(x) for x in hf.pow(2).mean(dim=dims).sqrt()]
+    return out
+
+
+def latent_high_freq(v):
+    """Высокочастотная составляющая латента: x - локальное среднее по пространству.
+
+    Именно она разгоняется в цепочке продления (кожа покрывается крапом), тогда как mean/std
+    этого не видят: среднее и СКО остаются в норме, а «шумность» растёт."""
+    import torch
+    import torch.nn.functional as F
+    f = v.float()
+    if f.dim() < 3:
+        return f * 0.0
+    h, w = f.shape[-2], f.shape[-1]
+    y = f.reshape(-1, 1, h, w)
+    # Два прохода 3x3 со «replicate» = эффективный блюр 5x5 без нулей на рамке:
+    # на плоском кадре ВЧ ровно ноль, размерность сохраняется.
+    lo = F.avg_pool2d(F.pad(y, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
+    lo = F.avg_pool2d(F.pad(lo, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
+    hi = y - lo
+    # строго нулевое среднее: масштабирование ВЧ не сдвигает яркость и не добавляет пережог
+    return (hi - hi.mean(dim=(-2, -1), keepdim=True)).reshape(f.shape)
+
+
+def normalize_latent_texture(v, ref, alpha=1.0):
+    """Привести высокочастотную составляющую перекрытия к первому отрезку.
+
+    Цветовая нормировка дефект не лечит: он текстурный. Здесь масштабируется только ВЧ-компонента
+    (низкие частоты — композиция и цвет — не трогаются), поэтому ступеньки по яркости не возникает."""
+    import torch
+    if not ref or "hf_c" not in ref or alpha <= 0:
+        return v
+    f = v.float()
+    hi = latent_high_freq(f)
+    lo = f - hi
+    dims = tuple(d for d in range(f.dim()) if d != 1)
+    shape = (1, -1) + (1,) * (f.dim() - 2)
+    tgt = torch.tensor(ref["hf_c"], device=f.device, dtype=torch.float32).view(shape)
+    fixed = f
+    for _ in range(3):      # пара итераций: одна недобирает, т.к. ВЧ пересчитывается от нового результата
+        hi = latent_high_freq(fixed)
+        lo = fixed - hi
+        cur = hi.pow(2).mean(dim=dims).sqrt().view(shape).clamp_min(1e-6)
+        fixed = lo + hi * (tgt / cur)
+    return (f + float(alpha) * (fixed - f)).to(v.dtype)
+
+
+def normalize_latent_channel(v, ref, alpha=1.0):
+    """Per-channel match of the carried overlap to the first segment. The scalar variant cannot fix a
+    hue drift: in the 8x56 chains red creeps up and blue down, which no global mean/std touches.
+    alpha < 1 blends the correction in: the full match fixes colour but puts a step at the seam."""
+    import torch
+    if not ref or "mean_c" not in ref or alpha <= 0:
+        return v
+    dims = tuple(d for d in range(v.dim()) if d != 1)
+    shape = (1, -1) + (1,) * (v.dim() - 2)
+    t = lambda xs: torch.tensor(xs, device=v.device, dtype=torch.float32).view(shape)
+    f = v.float()
+    cur_m, cur_sd = f.mean(dim=dims).view(shape), f.std(dim=dims).view(shape)
+    fixed = (f - cur_m) / cur_sd.clamp_min(1e-6) * t(ref["std_c"]) + t(ref["mean_c"])
+    return (f + float(alpha) * (fixed - f)).to(v.dtype)          # alpha=1 — полная нормировка
+
+
+def normalize_handover_latent(v, ref):
+    """Match the outgoing context only; never modify a cached/master latent."""
+    if not ref:
+        return v
+    stats = latent_reference_stats(v)
+    if not stats or not stats["std"] > 1e-6:
+        return v
+    return ((v.float() - stats["mean"]) / stats["std"] * ref["std"] + ref["mean"]).to(v.dtype)
+
 
 LOG = "[H3ZS]"
 
@@ -716,6 +804,17 @@ def _drift_fix(w, d, q, sr):
     return v
 
 
+def assembly_audio_seam(project, items, fps, audio_cov=None, locked=False, first=0):
+    """Same sample-aligned seam policy for classic and streaming Save Video."""
+    seam = core.audio_seam_params(project)
+    if locked and audio_cov is not None:
+        seam["skip"] = [bool(i and it["overlap"] and audio_cov[
+            round(it["start"] / fps * core.AUDIO_LATENT_FPS):
+            round((it["start"] + it["overlap"]) / fps * core.AUDIO_LATENT_FPS)
+        ].sum() > 0) for i, it in enumerate(items)][first:]
+    return seam
+
+
 def stitch_audio(waves, sr, items, fps=core.FPS, xfade=0.4, match=True, release=core.AUDIO_MATCH_RELEASE, skip=None, info=None, declick=True):
     """Final audio of an extend chain from separately decoded segments.
     waves[i]: [C, N] audio of segment i, sample 0 = the segment's first frame (timeline frame items[i]["start"]).
@@ -1096,7 +1195,17 @@ def _run_metrics(project, index, kind, wall_s, alloc_gb, resv_gb, dev_gb, **extr
                "veda": acc.get("veda"), "spark": acc.get("spark"), "compile": acc.get("compile"),
                "overlap_blocks": s.get("overlap_blocks"), "lock_overlap": s.get("lock_overlap"),
                "level_lock": s.get("level_lock"), "video_ramp_frames": s.get("video_ramp_frames"),
-               "continuity_ref": s.get("continuity_ref"), "width": s.get("width"), "height": s.get("height")}
+               "continuity_ref": s.get("continuity_ref"), "width": s.get("width"), "height": s.get("height"),
+               # hold / контекст: раньше их тут не было, из-за чего по журналу метрик нельзя было проверить
+               # фактическую силу мягкой фиксации и тип подготовки контекста (настройки при этом сохранялись)
+               "pi_masked_hold": s.get("pi_masked_hold"), "motion_masked_hold": s.get("motion_masked_hold"),
+               "pi_hold_denoise": s.get("pi_hold_denoise"), "draft_from_final": s.get("draft_from_final"), "save_drafts": s.get("save_drafts"), "pi_context_prepare": s.get("pi_context_prepare"),
+               "context_carry": s.get("context_carry"), "latent_norm": s.get("latent_norm"),
+               "latent_norm_alpha": s.get("latent_norm_alpha"),
+               "piflow_reencode_overlap": s.get("piflow_reencode_overlap"),
+               "pi_dynamic_mask": s.get("pi_dynamic_mask"), "pi_scene_ref": s.get("pi_scene_ref"),
+               "pi_audio_guide_only": s.get("pi_audio_guide_only"), "pi_nondwd": s.get("pi_nondwd"),
+               "piflow_max_t": s.get("piflow_max_t"), "piflow_final_scale": s.get("piflow_final_scale")}
         rec.update(extra)
         root = _o.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI"
         with open(_o.path.join(root, "output", "h3labstudio", "_run_metrics.jsonl"), "a", encoding="utf-8") as f:
@@ -1172,12 +1281,15 @@ def piflow_patch_and_sigmas(model, steps, settings=None):
     loader = nodes.NODE_CLASS_MAPPINGS.get("Load LakonLab Adapter")
     scheduler = nodes.NODE_CLASS_MAPPINGS.get("pi-Flow Scheduler")
     decoder = nodes.NODE_CLASS_MAPPINGS.get("DWD Decode")
-    if not all((loader, scheduler, decoder)):
+    if not loader or not scheduler or (not (settings or {}).get("pi_nondwd") and not decoder):
         raise ValueError("pi-H3: ноды LakonLab не загружены. Перезапустите ComfyUI после установки ComfyUI-piFlow.")
     model = loader().load_adapter(model, adapter, 1.0)[0]
-    max_t = 0.930 if n == 2 else 0.960
-    sigmas = scheduler().get_sigmas(model, n, 0.0, max_t, 0.6)[0]
-    log(f"  pi-H3 DWD: {n} steps, adapter {adapter}, max_raw_t {max_t:.3f}, final_step_size_scale 0.60; skip video VAE")
+    # Уровень шума, с которого стартует pi-DWD, — аналог phase-2 noise level у WanGP
+    # (у них 0.9035). Вынесен в настройки, чтобы проверять его влияние на пережигание.
+    max_t, fss = core.piflow_schedule(settings, n)
+    sigmas = scheduler().get_sigmas(model, n, 0.0, max_t, fss)[0]
+    label = "Non-DWD (video VAE)" if (settings or {}).get("pi_nondwd") else "DWD (skip video VAE)"
+    log(f"  pi-H3 {label}: {n} steps, adapter {adapter}, max_raw_t {max_t:.4f}, final_step_size_scale {fss:.3f}")
     return model, sigmas
 
 
@@ -1568,6 +1680,17 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     p = core.pass_params(project, index, kind)
     w, h = core.work_resolution(s, kind)
     T, A = it["latent_t"], it["audio_t"]
+    wangp_win = None
+    if kind=="full" and it["link"]=="extend" and it["overlap"] and s.get("pi_context_prepare")=="wangp_history_window":
+        from . import h3s_pi_wangp as wangp, h3s_pi_context as pc
+        pc.validate_settings(s)
+        if prev is None or prev.get("pi_wangp") is None:
+            raise RuntimeError("WanGP window: missing clean predecessor history")
+        if init is not None or guide is not None or refine is not None or audio_z is not None or core.control_window(project,it) or ref_videos or project["segments"][index].get("cards") or core.kf_mode(project,project["segments"][index])!="t2v":
+            raise ValueError("WanGP window pilot: ordinary Ref2VA only, no external audio/footage/control/cards/frame pins")
+        wangp_win=wangp.window(it,items[index-1]["frames"],prev["a"],prev["pi_wangp"])
+        T,A=wangp_win["latent_t"],wangp_win["audio_t"]
+        log(f"  WanGP window: fresh target {wangp_win['frames']} px + retained 17 px history; Lab montage retained")
     dev = comfy.model_management.intermediate_device()
     video = torch.zeros([1, 24, T, h // 16, w // 16], device=dev)
     audio = torch.zeros([1, 32, 2, A], device=dev)
@@ -1598,28 +1721,154 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         log(f"  character swap: guide latent {tuple(gv.shape)} at frame 0"
             + (" + source audio" if ga is not None else ""))
     cont = it["link"] == "extend" and prev is not None
-    hidden_handover = False  # all three modes use a carried latent overlap; none uses LAST FRAME hidden handover
+    lf_pi = bool(cont and it["overlap"] and s.get("continuation_method") in ("lf_pi_protected","lf_pi_guide"))
+    lf_native = lf_pi or bool(cont and it["overlap"] and s.get("continuation_method") in ("lf_protected","lf_guide"))
+    lf_guide = lf_native and s["continuation_method"] in ("lf_guide","lf_pi_guide") and kind!="refine"
+    if lf_native:
+        from . import h3s_native_continue as lf
+        if lf_pi:
+            from . import h3s_lf_pi as lf
+            lf.validate_overlap(it["overlap"],prev)
+        lf.validate(s,kind,init,guide,core.control_window(project,it),core.kf_mode(project,project["segments"][index]))
+        lf.require_native(lf_guide)
+    hidden_handover = False  # ordinary latent continuation; never use hidden RGB handover
     chain_tiled=bool(kind=="refine" and s.get("chain_tiled"))
-    masked=bool((s.get("motion_masked_hold") or chain_tiled) and cont and it["overlap"] and s.get("lock_overlap",True))
-    if masked and (s.get("piflow_steps") or init is not None or guide is not None or core.control_window(project,it)):
-        raise ValueError("Masked Hold is not validated with pi-H3, footage, Swap or ControlNet")
+    masked=bool((s.get("motion_masked_hold") or chain_tiled or lf_native) and cont and it["overlap"] and s.get("lock_overlap",True))
+    # pi_masked_hold разрешает зафиксированные строки перекрытия на pi-пути — это аналог
+    # WanGP «Mask Denoising Mode: Grouped Rows» (fixed rows получают conditioning timestep,
+    # денойзятся только редактируемые). Штатно для pi-H3 путь закрыт, поэтому флаг явный.
+    if masked and kind == "full" and s.get("piflow_steps") in (2, 4) and core.pi_hold_denoise(s) and s.get("context_carry") == "keyframe":
+        raise ValueError("Soft pi Masked Hold requires latent or both context carry")
+    if masked and (init is not None or guide is not None or core.control_window(project,it)
+                   or (s.get("piflow_steps") and not (s.get("pi_masked_hold") or lf_pi))):
+        raise ValueError("Masked Hold is not validated with pi-H3, footage, Swap or ControlNet "
+                         "(для эксперимента с pi включите pi_masked_hold)")
+    pi_extend = bool(kind == "full" and cont and it["overlap"] and s.get("piflow_steps") in (2,4))
+    if it["overlap"] == 5 and project["segments"][index].get("overlap_blocks")==core.LF_NATIVE_FIVE:
+        if not lf_native:raise ValueError("Native 5-frame overlap requires Protected or Guide")
+    elif it["overlap"] == 5:
+        if (not pi_extend or not s.get("piflow_reencode_overlap") or not s.get("lock_overlap")
+                or s.get("context_carry") != "latent" or s.get("pi_nondwd")
+                or s.get("pi_context_prepare", "off") != "off"
+                or s.get("motion_masked_hold") or s.get("pi_masked_hold")
+                or s.get("pi_dynamic_mask") or s.get("video_ramp_frames")
+                or s.get("ld_context", "off") != "off" or s.get("legacy_continuation")
+                or s.get("latent_norm", "off") != "off" or s.get("motion_drop")
+                or s.get("continuation_method") != "overlap"):
+            raise ValueError("Five Frame Anchor requires pi-DWD 2/4, RGB Recycle, latent carry, locked overlap and no other motion mode")
+        log("  Viggle-inspired Five Frame Anchor: 5 RGB frames -> 2 pinned H3 rows; preserve accepted timeline")
+    prepare = s.get("pi_context_prepare","off") if pi_extend else "off"
+    dynamic_pi = bool(pi_extend and s.get("pi_dynamic_mask"))
+    if pi_extend:
+        from . import h3s_pi_context as pc
+        pc.validate_settings(s)
+    if dynamic_pi and (not masked or s.get("context_carry") != "latent"
+                       or s.get("final_mode") != "full" or core.pi_hold_denoise(s)
+                       or s.get("video_ramp_frames") or s.get("latent_norm","off") != "off"
+                       or any(CUSTOM.get(k) is not None for k in ("sampler","sampler_pass2","sigmas","sigmas_pass2"))):
+        raise ValueError("Dynamic pi mask requires single-pass pi2/4, locked latent Masked Hold, no static soft/ramp/norm or external sampler/sigmas")
     if chain_tiled and cont and it["overlap"] and not masked:
         raise ValueError("Chain Tiled Refine requires locked overlap")
-    if cont and it["overlap"]:
+    ld_mode = s.get("ld_context","off")
+    if ld_mode!="off" and it["link"]=="extend" and it["overlap"] and prev is None and not (kind=="refine" and s.get("ld_refine_independent")):
+        raise ValueError("LD Motion Context: missing predecessor checkpoint")
+    if ld_mode != "off" and cont and it["overlap"]:
+        from . import h3s_ld_context as ld
+        if audio_z is not None:
+            raise ValueError("LD Motion Context pilot: external audio timeline not validated")
+        shift = s["ld_shift_blocks"] if ld_mode=="shifted" else 0
+        guides=ld.video_guides(prev["v"],video,it["overlap"],shift,prev.get("ld_reference"),s["ld_anchor_strength"])
+        keyframes.extend(guides)
+        ag=ld.audio_guide(prev["v"],prev["a"],it["overlap"],s["ld_audio_frames"]) if refine is None else None
+        if ag is not None: keyframes.append(ag)
+        log(f"  LD Motion Context: {len(guides)} video rows; shift={shift*17}px; audio={ag is not None}; target untouched; pass={kind}")
+    elif wangp_win is not None:
+        keyframes.extend(wangp_win["keyframes"])
+    elif prepare == "history_first":
+        if init is not None or guide is not None or refine is not None or audio_z is not None or core.control_window(project,it):
+            raise ValueError("History + First pilot supports ordinary Ref2VA without external audio/footage/control")
+        if core.kf_mode(project,project["segments"][index]) != "t2v" or project["segments"][index].get("cards"):
+            raise ValueError("History + First pilot does not support frame pins or cards")
+        data = prev.get("pi_history")
+        if data is None or data.get("history_frames") != 17:
+            raise RuntimeError("History + First: clean predecessor guides missing")
+        keyframes.extend([{"resolved_frame_index":-17,"latent":data["history"].clone()},
+                          {"resolved_frame_index":0,"latent":data["anchor"].clone()}])
+        from . import h3s_pi_context as pc
+        keyframes.extend(pc.history_first_audio(prev["a"],items[index-1]["frames"],it["overlap"]))
+        log("  pi History + First: 17px history + one boundary still, split audio, fresh AV targets; Lab timeline")
+    elif cont and it["overlap"]:
         ov_t = core.latent_t(it["overlap"])                    # 5o+2 latent frames
         pv, pa = prev["v"], prev["a"]
-        tail_v = pv[:, :, pv.shape[2] - ov_t:].to(video.dtype)
+        from . import h3s_pi_recycle as pi_recycle
+        if prepare == "history_anchor":
+            if prev.get("pi_history") is None:
+                raise RuntimeError("pi History Anchor: clean predecessor guides missing")
+            tail_v = None
+        elif pi_recycle.active(s,kind):
+            if prev.get("pi_rgb_tail") is None:
+                raise RuntimeError("pi-H3 RGB overlap: clean predecessor tail missing")
+            tail_v=pi_recycle.validate_tail(prev["pi_rgb_tail"],(1,24,ov_t,h//16,w//16)).to(video.dtype)
+        else:
+            tail_v = pv[:, :, pv.shape[2] - ov_t:].to(video.dtype)
+        # Нормировка переносимого латента: за серию продлений среднее латента уползает вверх
+        # (замеры на 8x56: +0.062 -> +0.089 плюс рост СКО) и кожа светлеет. Приводим перекрытие
+        # к статистике первого отрезка — идея из WanGP (LATENTS_MEAN / LATENTS_STD).
+        _ln = str(s.get("latent_norm") or "off")
+        _ref = RUN_LATENT_STATS.get("ref")
+        if _ln in ("channel_texture",) and _ref:
+            _a = core.latent_norm_alpha(s)
+            tail_v = normalize_latent_channel(tail_v, _ref, 1.0)
+        if _ln in ("texture", "channel_texture") and _ref:
+            _a = core.latent_norm_alpha(s)
+            _before = float(latent_high_freq(tail_v.float()).pow(2).mean().sqrt())
+            tail_v = normalize_latent_texture(tail_v, _ref, _a)
+            _after = float(latent_high_freq(tail_v.float()).pow(2).mean().sqrt())
+            log(f"  latent norm (texture): ВЧ x->{_ref.get('hf', 0.0):.4f}, было {_before:.4f}, стало {_after:.4f}, сила {_a:.2f}")
+        if _ln == "channel" and _ref:
+            _a = core.latent_norm_alpha(s)
+            tail_v = normalize_latent_channel(tail_v, _ref, _a)
+            log(f"  latent norm (channel): поканально к 1-му отрезку, сила {_a:.2f}"
+                + (" (полная)" if _a >= 1 else " (частичная — против ступеньки на стыке)"))
+        if _ln in ("mean", "mean_std") and _ref:
+            _m, _sd = float(tail_v.mean()), float(tail_v.std())
+            _t = tail_v - _m
+            if _ln == "mean_std" and _sd > 1e-6:
+                _t = _t / _sd * _ref["std"]
+            tail_v = (_t + _ref["mean"]).to(video.dtype)
+            log(f"  latent norm ({_ln}): mean {_m:+.4f} -> {_ref['mean']:+.4f}, std {_sd:.4f} -> {_ref['std']:.4f}")
         f_start = items[index - 1]["frames"] - it["overlap"]   # pixel frame inside prev where the overlap starts
         a_ov = pa.shape[-1] - round(f_start / core.FPS * core.AUDIO_LATENT_FPS)
         a_ov = max(0, min(a_ov, A))
+        # Контекст можно передать двумя каналами: заполнить начальный видео-латент и/или
+        # отдать те же кадры через Keyframe. Замеры показали, что пережигание не связано с
+        # фиксацией, поэтому двойную передачу нужно уметь разводить.
+        _cc = str(s.get("context_carry") or "both")
         if not hidden_handover:
-            video[:, :, :ov_t] = tail_v.to(video.device)
-            if not masked:keyframes.append({"resolved_frame_index": 0, "latent": tail_v.clone()})
+            if _cc in ("both", "latent"):
+                video[:, :, :ov_t] = tail_v.to(video.device)
+            if _cc in ("both", "keyframe") and not masked:
+                if prepare == "history_anchor":
+                    guide_data = prev["pi_history"]
+                    keyframes.extend([
+                        {"resolved_frame_index": -guide_data["history_frames"], "latent": guide_data["history"].clone()},
+                        {"resolved_frame_index": 0, "latent": guide_data["anchor"].clone()}])
+                    log(f"  pi History Anchor: clean history {guide_data['history_frames']} px before start + 5 px anchor; fresh target")
+                else:
+                    keyframes.append({"resolved_frame_index": 0, "latent": tail_v.clone()})
+            log(f"  context carry: {_cc} (init latent {'да' if _cc != 'keyframe' else 'нет'}, "
+                f"keyframe {'да' if _cc != 'latent' and not masked else 'нет'})")
         if not hidden_handover and s.get("lock_overlap", True):
             lock_v = video.clone()
             ramp_px = int(s.get("video_ramp_frames") or 0)
             ramp_t = max(0, min(ov_t, round(ramp_px / 4))) if ramp_px else 0
             w_v = video_lock_weights(T, ov_t, ramp_t)
+            if masked and not lf_pi and kind == "full" and s.get("piflow_steps") in (2, 4):
+                from . import h3s_motion as motion
+                soft = core.pi_hold_denoise(s)
+                w_v = motion.soft_hold_weights(w_v, soft)
+                log(f"  pi Masked Hold: denoise={soft:.3f}; overlap rows={ov_t}; "
+                    f"native row-mask={[round(float(x), 4) for x in (1-w_v[:ov_t]).tolist()]}")
             if ramp_t:
                 vlog(f"  video ramp: the last {ramp_t} latent frame(s) of the overlap are released "
                      f"gradually ({ramp_px} px)")
@@ -1628,18 +1877,27 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             s0 = pa.shape[-1] - a_ov                       # audio frame of prev where the overlap starts
             tail_a = pa[..., s0:].float()
             # 1) the overlap audio is copied into the target and protected with H3's audio denoise mask
-            audio[..., :a_ov] = tail_a.to(audio.device, audio.dtype)
-            lock_a = audio.clone()
-            w_a = torch.zeros(A)
-            w_a[:a_ov] = 1.0
-            ramp = core.AUDIO_HANDOFF_TICKS if core.AUDIO_HANDOFF_TICKS and a_ov > 2 * core.AUDIO_HANDOFF_TICKS else 0
-            if ramp:   # the last ticks gradually receive denoising: soft hand-off into the new sound
-                w_a[a_ov - ramp:a_ov] = 1.0 - torch.arange(1, ramp + 1, dtype=torch.float32) / (ramp + 1)
+            audio_guide_only = bool(pi_extend and s.get("pi_audio_guide_only"))
+            ramp = 0
+            if not audio_guide_only:
+                audio[..., :a_ov] = tail_a.to(audio.device, audio.dtype)
+                lock_a = audio.clone()
+                w_a = torch.zeros(A)
+                w_a[:a_ov] = 1.0
+                ramp = core.AUDIO_HANDOFF_TICKS if core.AUDIO_HANDOFF_TICKS and a_ov > 2 * core.AUDIO_HANDOFF_TICKS else 0
+                if ramp:
+                    w_a[a_ov - ramp:a_ov] = 1.0 - torch.arange(1, ramp + 1, dtype=torch.float32) / (ramp + 1)
+            else:
+                log("  pi Audio Guide Only: predecessor audio conditioning retained, no target overlap audio lock")
             # 2) the previous sound as clean cond rows on this clip's timeline, ending where the overlap ends and
             #    reaching back before it (audio_context_sec): the model hears "this clip, earlier", not a reference
             ext = core.audio_context_extra(project, a_ov, s0)   # extra audio frames before the overlap (multiple of 5)
             kf_idx = -(ext * 3 // 5)                              # 5 audio frames = 3 pixel frames (FRAME_RESCALE 5/3)
-            keyframes.append({"resolved_frame_index": kf_idx, "audio_latent": pa[..., s0 - ext:].float().clone()})
+            if not lf_native:
+                keyframes.append({"resolved_frame_index": kf_idx, "audio_latent": pa[..., s0 - ext:].float().clone()})
+            elif ext:
+                # Extra history only: do not duplicate the hard-protected audio head.
+                keyframes.append({"resolved_frame_index": kf_idx, "audio_latent": pa[..., s0-ext:s0].float().clone()})
             vlog(f"  audio context: overlap {a_ov} fr ({a_ov / core.AUDIO_LATENT_FPS:.2f}s, prev frames {s0}-{pa.shape[-1] - 1})"
                  f" + {ext} fr ({ext / core.AUDIO_LATENT_FPS:.2f}s) before it as cond audio at pixel frame {kf_idx}; hand-off ramp {ramp} fr")
     if refine is not None:   # the whole draft sound is kept: continuation and locked track are already in it
@@ -1672,6 +1930,14 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     seg_k = project["segments"][index]
     kmode = core.kf_mode(project, seg_k) if init is None else "t2v"   # vid2vid keeps its own path
     images = list(ref_images)
+    scene_ref_enabled = bool(pi_extend and s.get("pi_scene_ref"))
+    if scene_ref_enabled:
+        if kmode != "t2v" or init is not None or guide is not None or seg_k.get("cards") or core.continuity_picture(project,index):
+            raise ValueError("pi Fixed Scene Ref supports Ref2VA without cards, FLF, footage, or previous-frame Picture")
+        anchor_image = prev.get("pi_scene_ref")
+        if anchor_image is None:
+            raise RuntimeError("pi Fixed Scene Ref: scene opener unavailable")
+        images.append(anchor_image)
     if cont and core.continuity_picture(project, index):
         images.append(prev["last_frame"])
     if len(images) > core.MAX_REF_IMAGES:
@@ -1691,6 +1957,10 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         }
     prompt = core.compose_prompt(project, index, video=(kind != "refine"),
                                  identity_image_ids=identity_image_ids)
+    if scene_ref_enabled:
+        prompt += (f"\n<Picture {len(images)}> is the first frame of the same scene. "
+                   "Preserve the same person, appearance, clothes, setting and light; continue the current action, not the reference pose.")
+        log(f"  pi Fixed Scene Ref: <Picture {len(images)}> from scene opener, not previous segment")
     if kind == "refine" and (s.get("refine_prompt") or "").strip():
         # the second pass can aim at detail instead of re-describing the scene (the reference workflow does this)
         prompt = (s["refine_prompt"]).strip()
@@ -1771,6 +2041,24 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
                 _deno_memory.unload_patchers(clip,"text encoder after conditioning")
     log(f"  preparation timing: characters + conditioning {time.perf_counter() - cond_t0:.1f}s")
     sample_setup_t0 = time.perf_counter()
+    # Native GUIDE uses a clean native guide and freshly generated hidden video head.
+    # Preserve the original protected target before removing the sampling mask.
+    from . import h3s_geiru as geiru
+    geiru_prefix_n=0
+    lf_guard = None
+    if lf_native:
+        lf_guard, video, audio, w_v, w_a, native_keys = lf.prepare(video,audio,lock_v,lock_a,w_v,w_a,lf_guide,a_ov if refine is None and audio_z is None else 0)
+        keyframes = native_keys + keyframes
+        if geiru.active(s) and not s.get("geiru_hybrid"):
+            if lf_guide or (s.get("piflow_steps") and not s.get("pi_nondwd")):
+                raise ValueError("Geiru scene experiments require native Protected / Non-DWD")
+            video,w_v,geiru_prefix_n=geiru.prepare(s,video,w_v,lf_guard,prev.get("geiru_anchor"))
+            log(f"  Geiru: temporary hidden prefix {geiru_prefix_n} latent rows; original AV guard retained")
+        # The existing audio-mask code below rebuilds audio from lock_a. For GUIDE
+        # clear only the guided (non-external) audio prefix in lock_a too.
+        if lf_guide and audio_z is None and refine is None and lock_a is not None:
+            lock_a=audio.clone()
+        log(f"  Native native {s['continuation_method']}: {it['overlap']} px, {ov_t} latent rows, exact prefix guard")
     pos, neg = add_keyframes(pos, keyframes), add_keyframes(neg, keyframes)
     m = apply_shift(model, p["shift_video"], p["shift_audio"]) if p["shift_video"] > 0 else model.clone()
     m, cinfo = control.apply(m, vae, project, it, log=log, warn=CTL_RUN.get("warn"), asset_path_fn=asset_path)   # v6k ControlNet track
@@ -1797,11 +2085,20 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             f"kept latent mean {float(ka.mean()):+.3f} std {float(ka.std()):.3f}; mask zeros {int((amask < 0.5).sum())} of {amask.numel()}; "
             f"cond audio keyframe {'yes ' + str(tuple(cak[0]['audio_latent'].shape)) + ' at frame ' + str(cak[0]['resolved_frame_index']) if cak else 'no'}")
     if masked:
+        if lf_pi and not (w_a is not None and float(w_a.max()) > 0):
+            amask=torch.ones((1,1,2,A),dtype=torch.float32)
         vmask=(1-w_v.float()).view(1,1,T,1,1).expand(1,1,T,video.shape[-2],video.shape[-1]).contiguous()
         noise_mask=comfy.nested_tensor.NestedTensor((vmask,amask))
     if not (masked or chain_tiled) and (lock_v is not None or noise_mask is not None) and (s.get("final_mode") != "luna" or guide is not None):
         m.set_model_unet_function_wrapper(LockWrapper(lock_v, w_v, None, None, probe=int((w_a > 0.5).sum()) if noise_mask is not None else None))
     samples = comfy.nested_tensor.NestedTensor((video, audio))
+    if geiru_prefix_n:
+        if s.get("geiru_late_step",0)>=p["steps"]:raise ValueError("Geiru Late Lock: effective steps must exceed late step")
+        m=geiru.patch_model(m,s,samples,noise_mask,geiru_prefix_n,log)
+    if s.get("geiru_hybrid"):
+        if cont or init is not None or guide is not None or core.control_window(project,it) or kmode!="t2v" or kind!="full":
+            raise ValueError("Geiru Hybrid Windows pilot: independent Ref2VA segment only (no Extend, FLF, footage or ControlNet)")
+        m=geiru.patch_hybrid(m,s,it["frames"],p["steps"],log)
     luna = bool(kind == "full" and s.get("final_mode") == "luna" and init is None and guide is None)
     try:                                  # TEMP: диагностика выбора режима High Res (убрать после разбора)
         from .h3s_luna import luna_two_pass as _ltp
@@ -1979,7 +2276,7 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         return ov_.float().cpu(), oa_.float().cpu()
 
     field_seed = core.noise_seed_for(project, index, kind)
-    noise = None if chain_tiled else position_noise(video, audio, field_seed, it["start"])   # one field for the whole film (see position_noise)
+    noise = None if chain_tiled else position_noise(video, audio, field_seed, wangp_win["noise_start"] if wangp_win is not None else it["start"])   # one field for the whole film (see position_noise)
     vlog(f"  noise: field positioned at pixel frame {it['start']} (field seed {field_seed}, audio tick "
          f"{int(round(it['start'] * core.AUDIO_LATENT_FPS / core.FPS))}) — shared with the neighbouring clips")
     if sampling_started is not None:
@@ -1987,6 +2284,13 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     prefer_stage_sampler = (advanced_hires and bool(s.get(kind + "_sampler")))
     if prefer_stage_sampler and CUSTOM["sampler"] is not None and not (refine is not None and CUSTOM["sampler_pass2"] is not None):
         log(f"  Advanced pass {1 if kind == 'draft' else 2}: project sampler {p['sampler']} overrides shared SAMPLER cable")
+    wangp_hook = None
+    if wangp_win is not None:
+        m,wangp_hook=wangp.install(m,log)
+    dynamic_state = None
+    if dynamic_pi:
+        from . import h3s_pi_dynamic as dynamic
+        m, dynamic_state = dynamic.install(m, video.shape, ov_t, sigmas, log)
     if chain_tiled:
         from . import h3s_motion as motion
         if p["cfg"]!=1.0 or p["sampler"]!="euler" or s.get("piflow_steps") or any(CUSTOM.get(k) is not None for k in ("sampler","sampler_pass2","sigmas","sigmas_pass2")):
@@ -1998,13 +2302,28 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         out = sample_pass(m, noise, p["steps"], p["cfg"], p["sampler"], p["scheduler"], pos, neg, samples, p["denoise"], cb, p["seed"],
                           noise_mask=noise_mask, sigmas=sigmas, fresh=fresh, second=refine is not None,
                           advanced=advanced_hires or pi_sigmas is not None, prefer_stage_sampler=prefer_stage_sampler)
-    if pi_sigmas is not None:
+    if dynamic_state is not None:
+        dynamic_state.verify()
+    if pi_sigmas is not None and not s.get("pi_nondwd"):
         import nodes
         pixels = nodes.NODE_CLASS_MAPPINGS["DWD Decode"]().decode({"samples": out})[0]
+        if wangp_win is not None:
+            wangp_hook.verify()
+            ov_,oa_=out.unbind()
+            pixels,ov_,oa_=wangp.restore(wangp_win,pixels,ov_,oa_,it)
+            PIFLOW_RUN["frames"][index]=pixels
+            log(f"  WanGP window: reconstructed {len(pixels)} px take, no ordinary VAE decode of DWD")
+            return ov_,oa_
+        if lf_pi:
+            pixels=lf.restore_pixels(pixels,prev["lf_pi_rgb_tail"],it["overlap"])
+            log(f"  Native pi: preserved {it['overlap']} RGB prefix frames before master save")
         PIFLOW_RUN["frames"][index] = pixels.float().cpu()
         log(f"  pi-H3 DWD: decoded {pixels.shape[0]} frames directly; video VAE bypassed")
     ov_, oa_ = out.unbind()
-    if masked:
+    if lf_guard is not None:
+        ov_,oa_,report=lf.restore(lf_guard,ov_,oa_)
+        log("  "+report)
+    elif masked:
         from . import h3s_motion as motion
         ov_=motion.exact_video_prefix(ov_,lock_v,w_v)
     if noise_mask is not None and w_a is not None and bool((w_a>0.999).any()):
@@ -2815,7 +3134,8 @@ def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=Non
         except Exception:
             gb = 0.0
         from . import h3s_chars
-        with vram_headroom(gb), h3s_chars.LOCK, _reference_vae_scope():   # characters protected; reference latents reused only for this run
+        from .h3s_disk_chain import scratch_scope
+        with vram_headroom(gb), h3s_chars.LOCK, _reference_vae_scope(), scratch_scope():   # characters protected; reference latents reused only for this run
             out = _run_project(model, clip, vae, project, audio_vae, audio, node_id, preview_factory, stream_output=stream_output, return_latent=return_latent)
         _run_end(rec, "done", out[3] if isinstance(out, tuple) and len(out) > 3 and isinstance(out[3], dict) else None)
         return out
@@ -2839,7 +3159,8 @@ def piflow_adapter_name(settings, steps):
     """The DWD adapter file of a step count: the project's own binding, else the built-in name."""
     n = 4 if int(steps) == 4 else 2
     return (str((settings or {}).get(f"piflow_lora{n}") or "").strip()
-            or f"pi_h3_{n}step_dwd_adapter_int8_convrot.safetensors")
+            or (f"pi_h3_{n}step_adapter.safetensors" if (settings or {}).get("pi_nondwd")
+                else f"pi_h3_{n}step_dwd_adapter_int8_convrot.safetensors"))
 
 
 def video_lock_weights(total, overlap_latent, ramp_latent=0):
@@ -2872,6 +3193,11 @@ def run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=N
 def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, stream_output=False, return_latent=True):
     proj = core.limited_project(core.normalize_project(project))
     PIFLOW_RUN["frames"].clear()
+    RUN_LATENT_STATS["ref"] = None
+    from . import h3s_geiru as geiru
+    geiru.validate_settings(proj["settings"])
+    if geiru.active(proj["settings"]):
+        geiru.nodes_required(proj["settings"])
     core.validate_ref_flf_exclusive(proj)
     cu = custom_info(CUSTOM["sampler"], CUSTOM["sigmas"])   # wired SAMPLER / SIGMAS: steps + cache-key signature
     if cu:
@@ -2902,6 +3228,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     if not proj["segments"]:
         raise ValueError("H3ZeroStudio: на таймлайне нет отрезков. Откройте редактор и добавьте отрезок.")
     pi_n = int(proj["settings"].get("piflow_steps") or 0)
+    if proj["settings"].get("continuation_method") in ("lf_pi_protected","lf_pi_guide"):
+        from . import h3s_lf_pi as lfpi
+        lfpi.validate_settings(proj["settings"])
     if pi_n in (2, 4):
         if model is not None:
             raise ValueError("pi-H3 DWD: отключите вход MODEL у H3ZeroStudio и выберите pruned-модель через пресет моделей — иначе невозможно проверить фактически загруженную модель")
@@ -2922,6 +3251,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         if not adapter_file or not os.path.isfile(adapter_file):
             raise FileNotFoundError(
                 f"pi-H3 DWD: не найден адаптер «{filename}» для {pi_n} шагов — выберите файл в «Настройки → Генерация → pi-H3 · адаптер DWD»")
+        from . import h3s_pi_context as pc
+        pc.validate_settings(proj["settings"])
+        pc.validate_adapter(adapter_file, bool(proj["settings"].get("pi_nondwd")))
         stat = os.stat(adapter_file)
         proj["settings"]["_piflow_env"] = [filename, stat.st_size, stat.st_mtime_ns]
         for i, seg in enumerate(proj["segments"]):
@@ -2940,7 +3272,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 raise ValueError(
                     f"pi-H3 DWD: отрезок {i + 1}: модель «{name}» несовместима с pruned-структурой "
                     "(ожидаются 48 AdaLN блоков 96768×8); выберите pruned-модель перед запуском DWD")
-        log(f"pi-H3 DWD: {pi_n}-step experimental, pruned layout verified, adapter {filename}")
+        log(f"pi-H3: {pi_n}-step experimental, non-DWD={bool(proj['settings'].get('pi_nondwd'))}, pruned layout verified, adapter {filename}")
     # model & LoRA presets: wired inputs win per part; the preset (project / clip override) gives the rest
     from . import h3s_models
     wired_sig = model_signature(model, clip, vae, audio_vae)
@@ -3021,6 +3353,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 f"segments {_rightmost + 2}-{len(items)} remain untouched (outside bridge window)")
             items = items[:_rightmost + 1]
     s = proj["settings"]
+    from . import h3s_ld_context as ld
+    ld.validate_project(proj, items)
+    if (s.get("ld_context","off")!="off" or s.get("ld_refine_independent")) and proj.get("run",{}).get("operation")=="bridge":
+        raise ValueError("LD pilot: Bridge not validated")
     VERBOSE[0] = bool(s.get("verbose_log", True))
     UG = core.upscale_gen(s)   # «Настройки → Апскейл»: the refine's own model + LoRA (None = the presets)
 
@@ -3050,6 +3386,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     fsigs[rid] = {"sha": sha, "sig": ref_sigs[rid]}
     audio_z = None
     d, sub = project_dir(proj)
+    from .h3s_disk_chain import sweep_orphan_chains
+    swept = sweep_orphan_chains(os.path.join(d, "cache"))
+    if swept["freed"]:
+        log(f"Scratch recovery: reclaimed {swept['freed']/1024**3:.2f} GiB")
     src_info = source_audio_info(d, sub, audio) if audio is not None else None
     sources = audio_sources(proj, audio)
     for aid, src in sources.items():
@@ -3242,29 +3582,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 first = j + 1
         if first:
             log(f"only segment {only + 1}: segments 1-{first} are not touched (out of date ones stay as they are)")
-    # v27: fast AV checkpoint resume. The existing per-segment .pt is an exact
-    # joint video/audio latent checkpoint; no RGB re-encoding or history replay.
-    # Keep the immediately preceding cached segment as the continuity anchor.
-    resume_only = (bool(s.get("resume_only", False)) and operation == "full"
-                   and not (proj.get("run") or {}).get("export_full"))  # Save always assembles the whole timeline
-    if resume_only:
-        if not use_cache:
-            raise ValueError("H3ZeroStudio Resume Only: включите кэш готовых отрезков")
-        if (proj.get("run") or {}).get("region") or (proj.get("run") or {}).get("audio") or (proj.get("run") or {}).get("face"):
-            raise ValueError("H3ZeroStudio Resume Only: Bridge/Audio/Face выполняйте в обычном режиме")
-        if kind == "refine":
-            raise ValueError("H3ZeroStudio Resume Only: Draft → Upscale → Refine пока не поддерживается; используйте 1 этап или Low Res → High Res")
-        prefix = 0
-        while prefix < len(items) and cached[prefix]:
-            prefix += 1
-        if prefix:
-            anchor = min(prefix - 1, len(items) - 1)
-            if only >= 0 and only < anchor:
-                raise ValueError("H3ZeroStudio Resume Only: выбранный сегмент находится до checkpoint; выключите Resume Only")
-            first = max(first, anchor)
-            log(f"Latent Checkpoint Resume: cached AV prefix 1-{prefix}; load anchor #{anchor + 1}; skip 1-{anchor}; render suffix only")
-        else:
-            log("Latent Checkpoint Resume: no contiguous AV checkpoint found; start from first segment")
     if operation == "generate":
         prefix = 0
         while prefix < len(items) and cached[prefix]:
@@ -3337,6 +3654,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             return base_steps
         n = core.effective_params(proj, i)["steps"]
         have_draft = use_cache and usable_cache_file(seg_pt_path(d, dkeys[i]))
+        if s.get("segmented_refine"):
+            return core.pass_params(proj,i,"refine")["steps"]*core.segmented_window_count(s,items[i]["frames"]) + (0 if have_draft else core.pass_params(proj,i,"draft")["steps"])
         return core.pass_steps(s, n, "refine") + (0 if have_draft else core.pass_steps(s, n, "draft"))
     todo_steps = sum(_steps(i) for i, c in enumerate(cached) if not c and i >= first)
     for j in range(first, len(items)):
@@ -3444,7 +3763,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         else:
             from . import h3s_stream_export as pipe_export
             def restore_export_media(i, key, need_video, need_audio):
-                if need_video and s.get("piflow_steps") in (2, 4):
+                if need_video and s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd"):
                     raise RuntimeError("pi-H3: missing DWD master; regenerate the affected take")
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 notify("phase", seg=i, phase="decode" if need_video else "audio_mix")
@@ -3467,7 +3786,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 log(f"Streaming export: restored media for segment {i+1} from AV checkpoint")
             repair = restore_export_media if not return_latent else None
             try:
-                plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode, repair=repair)
+                seam_pipe = assembly_audio_seam(proj, items, fps, audio_cov, locked=audio_z is not None)
+                plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode,
+                                                   repair=repair, audio_seam=seam_pipe)
             except Exception as exc:
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 plan, reason = None, f"media repair failed: {exc}"
@@ -3480,7 +3801,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             if plan is not None:
                 try:
                     notify("phase", seg=max(0, len(items) - 1), phase="audio_mix")
-                    seam_pipe = core.audio_seam_params(proj)
                     norm_tag = audio_cache_tag(s)
                     out_audio = pipe_export.cached_audio(plan, seam_pipe, norm_tag, lambda: polish_final_audio(
                         pipe_export.mixed_audio(plan, proj, stitch_audio, normalize_level), s))
@@ -3612,9 +3932,53 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 extra["eta"] = seconds
         notify("phase", seg=i_, phase=phase_, **extra)
 
+    palette_refs = {}
+    def apply_scene_palette(frames, index, stage, stage_keys, key, fresh=False):
+        segmented_palette = (s.get("final_mode")=="refine" and s.get("segmented_refine")
+                             and s.get("segmented_palette_anchor") and s.get("segmented_palette_strength",0)>0)
+        strength=s["segmented_palette_strength"] if segmented_palette else core.scene_palette_strength(s)
+        sg=proj["segments"][index]
+        if strength<=0 or (not segmented_palette and (sg.get("source") or core.kf_mode(proj,sg)!="t2v")):
+            return frames
+        from . import h3s_palette_anchor as palette
+        opener=palette.scene_start(items,index)
+        ak=stage_keys[opener]
+        # Distinct reference for each resolution/pass, independent of previous corrected take.
+        token=(stage,ak)
+        def restore_opener():
+            ap=seg_pt_path(d,ak,frozen[opener])
+            if not usable_cache_file(ap,frozen=frozen[opener]):
+                store.restore(d,ak,ap)
+            if not usable_cache_file(ap,frozen=frozen[opener]):
+                raise RuntimeError("Scene palette: original scene opener checkpoint missing; restore its take")
+            z=load_av_cache(ap)["v"]
+            if stage!="draft" and not segmented_palette:
+                # A pinned/frozen opener's actual master is authoritative, if available.
+                cached_frames=store.load_master(d,ak,z)
+                if cached_frames is not None:return cached_frames
+            if stage=="refine" and segmented_palette:
+                from . import h3s_segmented as segmented
+                return segmented.decode(vae,z,s,None,0)
+            return decode_video(vae,z.to(comfy.model_management.intermediate_device()))
+        path=palette.cache_path(d,stage,ak)
+        if index==opener:
+            if fresh or token not in palette_refs:
+                palette_refs[token]=palette.capture(frames)
+                palette.save(path,palette_refs[token])
+                log(f"  Fixed palette {stage}: scene opener {opener+1}, key {ak}")
+            return frames
+        if token not in palette_refs:
+            palette_refs[token]=palette.load(path)
+            if palette_refs[token] is None:
+                palette_refs[token]=palette.capture(restore_opener())
+                palette.save(path,palette_refs[token])
+            log(f"  Fixed palette {stage}: restored opener {opener+1}, key {ak}")
+        log(f"  Fixed palette {stage}: clip {index+1} -> opener {opener+1}, strength {strength:.2f}")
+        return palette.correct(frames,palette_refs[token],strength)
+
     def take_frames(key_, lat_, fresh_, i_, dec=None, save_master=True):
         """Frames of a finished take: from its saved master (no VAE call) unless it was sampled just now."""
-        if s.get("piflow_steps") in (2, 4) and dec is None:
+        if s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd") and dec is None:
             if fresh_:
                 fr_pi = PIFLOW_RUN["frames"].pop(i_, None)
                 if fr_pi is None:
@@ -3631,6 +3995,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         decode_t0 = time.perf_counter()
         if dec is not None:
             fr_=dec()
+        elif kind=="refine" and s.get("segmented_refine"):
+            from . import h3s_segmented as segmented
+            prior=prev.get("v") if prev is not None else None
+            fr_=segmented.decode(vae,lat_,s,prior,items[i_]["overlap"])
         elif s.get("motion_disk_decode"):
             from . import h3s_motion_disk as motion_disk
             prior=prev.get("v") if prev is not None else None
@@ -3646,6 +4014,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                       lat_,prior,items[i_]["overlap"],s["motion_decode_context"])
         else:
             fr_=decode_video(vae,lat_.to(comfy.model_management.intermediate_device()))
+        if kind in ("full","draft","refine") and not frozen[i_] and not core.is_footage(proj["segments"][i_]):
+            fr_=apply_scene_palette(fr_,i_,kind,keys,key_,fresh=fresh_)
         decode_elapsed = time.perf_counter() - decode_t0
         if save_master:
             master_t0 = time.perf_counter()
@@ -3706,9 +4076,13 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             return upscale_video_latent(vae, v, w_, h_, s.get("upscale_method", "learned"), model=s.get("upscale_model") or None)
         return v
 
+    draft_latent_ref = None
+
+    ld_refs = {}
     def get_draft(j, step_cb=None, pcb=None):
         """Draft of segment j for the refine pass: from the cache (a «Черновик» run made it) or sampled now; an
         extension's draft continues the previous draft, exactly like in a draft run."""
+        nonlocal draft_latent_ref
         if j in draft_mem:
             return draft_mem[j]
         seg_j, it_j, kd = proj["segments"][j], items[j], dkeys[j]
@@ -3722,6 +4096,24 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             dv, da, _px = footage_latents(vae, audio_vae, by_id[seg_j["source"]["asset"]], seg_j["source"], it_j["frames"], dw, dh, it_j["audio_t"])
         else:
             pd = get_draft(j - 1) if j > 0 and it_j["link"] == "extend" else None
+            if pd is not None and s.get("draft_from_final"):
+                # Композицию двухпроходного режима решает черновик. Если он продолжает предыдущий
+                # черновик, низкое разрешение тянет сцену за собой и комната уезжает; берём финал.
+                _pj = j - 1
+                _fz = bool(proj["segments"][_pj].get("freeze"))
+                _ppt = seg_pt_path(d, dkeys[_pj], _fz)
+                if usable_cache_file(_ppt, frozen=_fz):
+                    _pv = load_av_cache(_ppt)
+                    pd = {"v": fit_canvas(_pv["v"], dw, dh, f"segment {j} final for draft"), "a": _pv["a"]}
+                    log(f"segment {j + 1}: draft continues the final latent of segment {j}")
+                else:
+                    log(f"segment {j + 1}: draft_from_final skipped — segment {j} final is not cached")
+            if pd is not None and s.get("ld_context","off")!="off" and s.get("ld_anchor_strength") and it_j["overlap"]:
+                opener=core.pi_scene_start(items,j-1)
+                ak=dkeys[opener]
+                if ak not in ld_refs:
+                    ld_refs[ak]=ld.stats(pd["v"] if opener==j-1 else get_draft(opener)["v"])
+                pd=dict(pd,ld_reference=ld_refs[ak])
             refs_j = [load_asset_image(a) for a in core.ordered_refs(proj, seg_j)]
             ra_j = ref_audio_latents(audio_vae, proj, seg_j, sources)
             rv_j = [ref_video_frames(x, it_j["frames"]) for x in core.video_refs(proj, seg_j)[:core.MAX_REF_VIDEOS]]
@@ -3737,10 +4129,33 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     init_j = (fv, fa)
             notify("phase", seg=j, phase="draft")
             log(f"segment {j + 1}: sampling its draft first ({dw}x{dh})")
-            dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j)
+            mode = s.get("latent_norm", "off")
+            if mode != "off" and j > 0 and draft_latent_ref is None:
+                get_draft(0)
+            if pd is not None and mode == "full_mean_std" and j > 1:
+                pd = dict(pd, v=normalize_handover_latent(pd["v"], draft_latent_ref))
+            saved_ref = RUN_LATENT_STATS["ref"]
+            RUN_LATENT_STATS["ref"] = draft_latent_ref
+            try:
+                dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j)
+            finally:
+                RUN_LATENT_STATS["ref"] = saved_ref
             if use_cache:
                 atomic.save_torch({"v": dv, "a": da}, ptd)
+        if j == 0 and s.get("latent_norm", "off") != "off":
+            draft_latent_ref = latent_reference_stats(dv)
         fr = decode_video(vae, dv.to(dev0))
+        if not frozen[j] and not core.is_footage(seg_j):
+            fr=apply_scene_palette(fr,j,"draft",dkeys,kd)
+        if s.get("save_drafts"):
+            # Черновик — отдельный артефакт: по нему видно, на каком проходе впервые уезжает обстановка.
+            try:
+                # write_mp4 ждёт тензор [F,H,W,3] (не numpy): конвертация сломала бы кодирование.
+                _fr = fr.detach().cpu() if hasattr(fr, "detach") else fr
+                media.write_mp4(os.path.join(d, f"draft_{kd}.mp4"), _fr, fps=24)
+                log(f"segment {j + 1}: draft video saved draft_{kd}.mp4")
+            except Exception as exc:
+                log(f"segment {j + 1}: draft video not saved: {exc}")
         draft_mem[j] = {"v": dv, "a": da, "last_frame": fr[-1:].clone(), "frames": fr}
         for old in [x for x in draft_mem if x < j - 1]:
             del draft_mem[old]
@@ -3762,8 +4177,103 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     prev={"voice_anchor":anchor}
                     log(f"AV checkpoint: original scene voice restored from clip {voice_start+1}")
 
-    def next_handover(v, a, last_frame, previous, link):
+    if first > 0 and s.get("latent_norm", "off") != "off":
+        ref_pt = seg_pt_path(d, keys[0], frozen[0])
+        if usable_cache_file(ref_pt, frozen=frozen[0]):
+            ref_data = load_av_cache(ref_pt)
+            ref_v = fit_canvas(ref_data["v"], run_w, run_h, "latent normalization reference")
+            RUN_LATENT_STATS["ref"] = latent_reference_stats(ref_v)
+            del ref_v, ref_data
+            log("latent normalization: restored clip 1 reference from AV checkpoint")
+        elif any(not cached[j] and items[j]["link"] == "extend" and items[j]["overlap"]
+                 for j in range(first, len(items))):
+            raise ValueError("Latent normalization requires the first clip checkpoint; generate clip 1 first")
+
+    from . import h3s_pi_recycle as pi_recycle, h3s_pi_context as pi_context
+    pi_scene_stats = {}
+    pi_scene_images = {}
+    geiru_scene_frames = {}
+    def scene_pixels(j,index,key,v,raw_frames):
+        if j == index:
+            return raw_frames if raw_frames is not None else store.load_master(d,key,v)
+        ref_data = load_av_cache(seg_pt_path(d,keys[j],frozen[j]))
+        try:
+            return store.load_master(d,keys[j],ref_data["v"])
+        finally:
+            del ref_data
+
+    def next_handover(v, a, last_frame, previous, link, index, key, raw_frames=None):
         handover = {"v": v, "a": a, "last_frame": last_frame}
+        if s.get("geiru_anchor") and not s.get("geiru_hybrid") and kind=="full" and index+1<len(items) and items[index+1]["link"]=="extend" and items[index+1]["overlap"] and not cached[index+1]:
+            j=core.pi_scene_start(items,index);ak=keys[j]
+            if ak not in geiru_scene_frames:
+                if j==index:geiru_scene_frames[ak]=geiru.anchor_frame(v)
+                else:
+                    ap=seg_pt_path(d,ak,frozen[j])
+                    if not usable_cache_file(ap,frozen=frozen[j]):raise ValueError("Geiru scene opener checkpoint missing")
+                    geiru_scene_frames[ak]=geiru.anchor_frame(load_av_cache(ap)["v"])
+            handover["geiru_anchor"]=geiru_scene_frames[ak]
+            log(f"  Geiru: fixed scene opener {j+1}, key {ak}")
+        if s.get("ld_context","off")!="off" and s.get("ld_anchor_strength") and not (kind=="refine" and s.get("ld_refine_independent")) and index+1<len(items) and items[index+1]["overlap"] and items[index+1]["link"]=="extend" and not cached[index+1]:
+            opener=core.pi_scene_start(items,index)
+            ak=keys[opener]
+            if ak not in ld_refs:
+                if opener==index: ld_refs[ak]=ld.stats(v)
+                else:
+                    ap=seg_pt_path(d,ak,frozen[opener])
+                    if not usable_cache_file(ap,frozen=frozen[opener]):
+                        raise ValueError("LD scene anchor checkpoint missing")
+                    ld_refs[ak]=ld.stats(load_av_cache(ap)["v"])
+            handover["ld_reference"]=ld_refs[ak]
+        _ln = str(s.get("latent_norm") or "off")
+        if index == 0 and _ln != "off":
+            RUN_LATENT_STATS["ref"] = latent_reference_stats(v)
+        elif _ln == "full_mean_std":
+            handover["v"] = normalize_handover_latent(v, RUN_LATENT_STATS["ref"])
+        # Only prepare the outgoing context if the following clip actually needs
+        # sampling. Saved masters are raw DWD pixels, not Studio colour frames.
+        if (pi_recycle.active(s,kind) and operation in ("generate","full")
+                and index+1<len(items) and items[index+1]["link"]=="extend"
+                and items[index+1]["overlap"] and not cached[index+1]):
+            mode = s.get("pi_context_prepare","off")
+            count = items[index+1]["overlap"]
+            load_frames = lambda:store.load_master(d,key,v)
+            if mode == "off":
+                if s.get("continuation_method") in ("lf_pi_protected","lf_pi_guide"):
+                    from . import h3s_lf_pi as lfpi
+                    rgb = raw_frames if raw_frames is not None else load_frames()
+                    handover["lf_pi_rgb_tail"] = lfpi.rgb_tail(rgb,count)
+                    # Pass the same accepted RGB source to the existing VAE encoder/cache.
+                    handover["pi_rgb_tail"] = pi_recycle.cached_tail(d,key,vae,v,count,frames=rgb,load_frames=load_frames,log=log)
+                else:
+                    handover["pi_rgb_tail"] = pi_recycle.cached_tail(d,key,vae,v,count,frames=raw_frames,load_frames=load_frames,log=log)
+            else:
+                anchor_key, anchor_stats = "", None
+                if pi_context.needs_scene_stats(mode):
+                    j = core.pi_scene_start(items,index)
+                    anchor_key = keys[j]
+                    if anchor_key not in pi_scene_stats:
+                        anchor_pixels = scene_pixels(j,index,key,v,raw_frames)
+                        if anchor_pixels is None:
+                            raise RuntimeError("pi Color Anchor: scene opener master is missing")
+                        pi_scene_stats[anchor_key] = pi_context.scene_stats(anchor_pixels,mode)
+                        del anchor_pixels
+                    anchor_stats = pi_scene_stats[anchor_key]
+                handover.update(pi_context.cached_context(d,key,vae,v,count,items[index]["frames"],mode,
+                    frames=raw_frames,load_frames=load_frames,anchor_key=anchor_key,anchor_stats=anchor_stats,log=log))
+        if (s.get("pi_scene_ref") and kind == "full" and s.get("piflow_steps") in (2,4)
+                and operation in ("generate","full") and index+1<len(items)
+                and items[index+1]["link"]=="extend" and items[index+1]["overlap"] and not cached[index+1]):
+            j = core.pi_scene_start(items,index)
+            anchor_key = keys[j]
+            if anchor_key not in pi_scene_images:
+                pixels = scene_pixels(j,index,key,v,raw_frames)
+                if pixels is None:
+                    raise RuntimeError("pi Fixed Scene Ref: scene opener master missing")
+                pi_scene_images[anchor_key] = pi_context.scene_ref_frame(pixels)
+                del pixels
+            handover["pi_scene_ref"] = pi_scene_images[anchor_key]
+            log(f"  pi Fixed Scene Ref: scene opener {j+1}, key {anchor_key}")
         if s.get("self_anchor_voice") and kind == "full":
             handover["voice_anchor"] = voice.carry_voice_anchor(previous, a, link)
         return handover
@@ -3795,11 +4305,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 # A cached clip is only the AV handover checkpoint. RGB processing,
                 # Lab colour and stitching happen later, not on every continuation.
                 handover_rgb = None
-                if s.get("continuation_method") not in ("protected", "h3studio"):
+                if s.get("continuation_method") not in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
                     anchor_frames = take_frames(k, v, False, i)
                     handover_rgb = anchor_frames[-1:].clone()
                     del anchor_frames
-                prev = next_handover(v, a, handover_rgb, prev, it["link"])
+                prev = next_handover(v, a, handover_rgb, prev, it["link"], i, k)
                 seg_v.append(v)
                 seg_a.append(a)
                 log(f"generation-only: clip {i + 1} AV checkpoint loaded (RGB skipped)")
@@ -3838,17 +4348,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             asset = by_id[seg_i["source"]["asset"]]
             v, a, _px = footage_latents(vae, audio_vae, asset, seg_i["source"], it["frames"], w_, h_, it["audio_t"])
             atomic.save_torch({"v": v, "a": a}, pt)
-            if resume_only:
-                # .pt is the authoritative AV checkpoint; a marker is diagnostic only.
-                marker = os.path.join(d, "cache", "resume_latest.json")
-                import json as _json
-                marker_tmp = marker + f".{os.getpid()}.tmp"
-                with open(marker_tmp, "w", encoding="utf-8") as fh:
-                    _json.dump({"version": 1, "segment_index": i, "segment_id": seg_i["id"],
-                                "key": keys[i], "latent_file": os.path.basename(pt),
-                                "video_shape": list(v.shape), "audio_shape": list(a.shape)}, fh)
-                os.replace(marker_tmp, marker)
-
             log(f"segment {i + 1}: footage «{asset.get('name')}» from frame {seg_i['source']['in']}, {it['frames']} fr (as is)")
         else:
             refs = [load_asset_image(a) for a in core.ordered_refs(proj, proj["segments"][i])]
@@ -3898,17 +4397,29 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             refs_sec = time.perf_counter() - refs_t0
             init = guide = None
             if kind == "refine":
+                if s.get("segmented_refine"):
+                    from . import h3s_segmented as segmented
+                    segmented.validate(proj,i,items)
                 dr = get_draft(i, step_cb, pcb)
-                um = s.get("upscale_method", "learned")
-                notify("phase", seg=i, phase="up_input", input=upscale.effective_input(um) or um)
-                t_in = time.perf_counter()
-                log(f"segment {i + 1}: final from its draft — upscale input {upscale.effective_input(um) or um} {tuple(dr['v'].shape[-2:])} latent -> {run_w}x{run_h} …")
-                up = upscale_video_latent(vae, dr["v"], run_w, run_h, um, frames=dr["frames"], model=s.get("upscale_model") or None)
-                log(f"segment {i + 1}: upscale input done in {time.perf_counter() - t_in:.1f}s")
-                notify("phase", seg=i, phase="refine")
-                log(f"segment {i + 1}: final from its draft: {tuple(dr['v'].shape[-2:])} -> {tuple(up.shape[-2:])} latent ({um}), refine")
-                v, a = sample_segment(CUSTOM["model_pass2"] or MC(i)[0], MC(i)[1], vae, proj, i, items, prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
-                                      kind="refine", refine=(up, dr["a"]))
+                if s.get("segmented_refine"):
+                    from . import h3s_segmented as segmented
+                    notify("phase",seg=i,phase="refine")
+                    previous_draft=get_draft(i-1) if i and core.continuity_picture(proj,i) else None
+                    v,a=segmented.run(CUSTOM["model_pass2"] or MC(i)[0],MC(i)[1],vae,proj,i,items,dr,prev,refs,ra,previous_draft,step_cb,pcb)
+                else:
+                    um = s.get("upscale_method", "learned")
+                    notify("phase", seg=i, phase="up_input", input=upscale.effective_input(um) or um)
+                    t_in = time.perf_counter()
+                    log(f"segment {i + 1}: final from its draft — upscale input {upscale.effective_input(um) or um} {tuple(dr['v'].shape[-2:])} latent -> {run_w}x{run_h} …")
+                    up = upscale_video_latent(vae, dr["v"], run_w, run_h, um, frames=dr["frames"], model=s.get("upscale_model") or None)
+                    log(f"segment {i + 1}: upscale input done in {time.perf_counter() - t_in:.1f}s")
+                    notify("phase", seg=i, phase="refine")
+                    log(f"segment {i + 1}: final from its draft: {tuple(dr['v'].shape[-2:])} -> {tuple(up.shape[-2:])} latent ({um}), refine")
+                    refine_prev = ld.refine_predecessor(s,prev)
+                    if s.get("ld_refine_independent"):
+                        log("  LD independent Pass 2: upscaled current draft only; no previous final context; draft audio locked")
+                    v, a = sample_segment(CUSTOM["model_pass2"] or MC(i)[0], MC(i)[1], vae, proj, i, items, refine_prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
+                                          kind="refine", refine=(up, dr["a"]))
             else:
                 if seg_i.get("source"):
                     src_i = seg_i["source"]
@@ -3929,7 +4440,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                  device_used_after_gb=_mem_peak()[2])   # TEMP
                 except Exception:
                     pass
-            if s.get("continuation_method") == "h3studio" and i > 0 and it["link"] == "extend" and it["overlap"]:
+            if not (kind=="refine" and s.get("segmented_refine")) and s.get("continuation_method") == "h3studio" and i > 0 and it["link"] == "extend" and it["overlap"]:
                 # Studio-only: post-sampling latent seam calibration and first-clip anchor.
                 # The locked overlap is retained byte-for-byte; other continuation modes never enter here.
                 from . import h3s_studio_color as studio
@@ -3945,7 +4456,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 else:
                     log(f"segment {i + 1}: first-clip latent anchor unavailable (first take not cached)")
             anchor_strength = float(s.get("anchor") or 0.0)
-            if anchor_strength > 0 and i > 0 and it["link"] == "extend" and it["overlap"] \
+            if not (kind=="refine" and s.get("segmented_refine")) and anchor_strength > 0 and i > 0 and it["link"] == "extend" and it["overlap"] \
                     and s.get("continuation_method") != "h3studio":
                 # Якорь низкого разрешения: латент продолжения возвращается к отрезку-основанию цепочки
                 # (не к предыдущему!). Без него ошибка копится сорок отрезков подряд и картинка уезжает.
@@ -4014,8 +4525,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     f"latent re-encoded in {time.perf_counter() - t_mask:.1f}s")
             decode_done_t = time.perf_counter()
             prev = next_handover(v, a,
-                                 None if s.get("continuation_method") in ("protected", "h3studio")
-                                 else frames[-1:].clone(), prev, it["link"])
+                                 None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide")
+                                 else frames[-1:].clone(), prev, it["link"], i, k, raw_frames=frames)
             seg_v.append(v)
             seg_a.append(a)
             # No full export in generate mode: the full take is already
@@ -4164,8 +4675,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 fr_used = fr_i
         # PROTECTED continues exclusively through the latent tail, never an RGB last-frame handover.
         prev = next_handover(v, a,
-                             None if s.get("continuation_method") in ("protected", "h3studio")
-                             else frames[-1:].clone(), prev, it["link"])
+                             None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide")
+                             else frames[-1:].clone(), prev, it["link"], i, k,
+                             raw_frames=frames if fresh and studio_cached is None else None)
         seg_v.append(v)
         seg_a.append(a)
         uk, rk, rwh, uinfo = ukeys[i], k, [run_w, run_h], None
@@ -4397,7 +4909,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         seg_v = seg_up
     elif any(seg_up.shape(j) is not None for j in range(len(seg_up))) or span_wh:
         log(f"stitch: mixed canvases -> frames resized to {cw_}x{ch_}; the latent output keeps the base latents ({run_w}x{run_h})")
-    out_frames = DiskTensorList(chain_dir, 'stitch_frames')
+    out_frames = DiskTensorList(chain_dir, 'stitch_frames', codec='rgb8' if not return_latent and export_colour is False and not reg_plans else 'raw')
     out_v = DiskTensorList(chain_dir, 'stitch_video_latents') if return_latent else None
     out_a = DiskTensorList(chain_dir, 'stitch_audio_latents')
     gap_parts = []   # (index into out_frames) of the black gap fillers: not clips (level lock / seam rating skip them)
@@ -4467,11 +4979,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         out_v.close()
     out_a.close()
     latent = {"samples": comfy.nested_tensor.NestedTensor((lat_v, lat_a))} if return_latent else None
-    seam = core.audio_seam_params(proj)
-    if audio_cov is not None and audio_z is not None:   # seams covered by the locked track are left as they are
-        seam["skip"] = [bool(i and it["overlap"] and audio_cov[round(it["start"] / fps * core.AUDIO_LATENT_FPS):
-                                                          round((it["start"] + it["overlap"]) / fps * core.AUDIO_LATENT_FPS)].sum() > 0)
-                        for i, it in enumerate(items)][first:]
+    seam = assembly_audio_seam(proj, items, fps, audio_cov, locked=audio_z is not None, first=first)
     vlog(f"stitch: {len(run_items)} segment(s) -> {images.shape[0]} frames; audio seams: crossfade "
          f"{seam.get('xfade') or 'hard cut'} s, loudness match {'on' if seam.get('match') else 'off'}"
          + (f", skipped under track: {[i for i, x in enumerate(seam['skip']) if x]}" if seam.get("skip") else ""))
@@ -4770,7 +5278,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         images = preview_frame
     return images, out_audio, latent, {"segments": results, "full": full, "keys": keys, "estimate": est,
                                        "audio_source": src_info, "regions": reg_results, "fsigs": fsigs,
-                                       "operation": operation, "resume_only": resume_only, "resume_start": first}
+                                       "operation": operation, "resume_only": False, "resume_start": first}
 
 
 def segment_media(d, sub, key, frames, a, audio_vae, audio, proj, it, fps, wave=None, skip_mp4=False):

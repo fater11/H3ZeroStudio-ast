@@ -480,12 +480,12 @@ def register():
 
             def fetch(messages):
                 return h3s_llm.collect_chat(messages, temperature=float(b.get("temperature") or 0.6),
-                                            max_tokens=min(32000, int(b.get("max_tokens") or 16000)),
+                                            max_tokens=max(2048, min(8192, int(b.get("max_tokens") or 4096))),
                                             api_base_url=str(b.get("api_base") or ""),
                                             api_key=str(b.get("api_key") or ""),
                                             api_model=str(b.get("api_model") or ""),
                                             thinking=False,
-                                            stream_timeout=float(b.get("stream_timeout") or 600))
+                                            stream_timeout=max(15, min(180, float(b.get("stream_timeout") or 120))))
         only = b.get("only")
 
         def work():
@@ -616,10 +616,15 @@ def register():
                                         min_pause=float(b.get("min_pause") or 0.35),
                                         word_timestamps=b.get("word_timestamps") or [],
                                         manual_breaks=b.get("manual_breaks"),
-                                        link_mode=str(b.get("link_mode") or "mixed"), **kw)
+                                        link_mode=str(b.get("link_mode") or "mixed"), adaptive=bool(b.get("adaptive")), activity=b.get("activity") or [], rhythm=b.get("rhythm") or {}, protect_seam_face=b.get("protect_seam_face") is not False, **kw)
             return series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
                                      w=int(b.get("width") or 1344), h=int(b.get("height") or 768), **kw)
         return await _json_call(work)
+
+    @routes.get("/h3lab/series/audio/capabilities")
+    async def series_audio_capabilities(request):
+        from . import h3s_vocal
+        return await _json_call(h3s_vocal.capabilities)
 
     @routes.post("/h3lab/series/words")
     async def series_words(request):
@@ -632,7 +637,7 @@ def register():
                                      status=400)
 
         def work():
-            return h3s_song_split.start_words_job(song, str(b.get("language") or "ru"))
+            return h3s_song_split.start_words_job(song, str(b.get("language") or "auto"), h3s_song_split.series_cpu_options(b.get("options")))
         return await _json_call(work)
 
     @routes.get("/h3lab/series/words/state")
@@ -670,7 +675,7 @@ def register():
                 raise ValueError("Серия: сначала выберите аудиотрек проекта")
             path = h3s_gen.asset_path({"file": song["file"], "subfolder": song.get("subfolder") or "",
                                        "type": song.get("type") or "input"})
-            return h3s_media.audio_peaks(path, int(b.get("buckets") or 900))
+            return h3s_media.audio_peaks(path, max(1,min(16000,int(b.get("buckets") or 900))))
 
         return await _json_call(work)
 
@@ -687,7 +692,9 @@ def register():
                 if song.get("asset"):
                     plan = series.plan_song(b.get("idea") or "", float(song.get("seconds") or 0) or 30,
                                             lyrics=str(song.get("lyrics") or ""),
-                                            w=int(b.get("width") or 1344), h=int(b.get("height") or 768))
+                                            w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
+                                            protect_seam_face=b.get("protect_seam_face") is not False,
+                                            word_timestamps=b.get("word_timestamps") or [])
                 else:
                     plan = series.plan_beats(b.get("idea") or "", b.get("seconds") or 30,
                                              w=int(b.get("width") or 1344), h=int(b.get("height") or 768),
@@ -697,19 +704,51 @@ def register():
                                              if b.get("overlap_blocks") is not None else 1,
                                              cut_every=int(b.get("cut_every"))
                                              if b.get("cut_every") is not None else 3)
+            song=b.get("song") or {}
+            if b.get("writer_mode")!="review" and song.get("asset") and plan.get("song",{}).get("timing_version")!=2:
+                plan=series.refresh_song_timing(plan,str(song.get("lyrics") or ""),b.get("word_timestamps") or [])
+            from . import h3s_series_jobs as jobs
             fetch = None
+            if b.get("use_llm", True) and not str(b.get("api_model") or "").strip() and b.get("allow_fallback") is False:
+                raise ValueError("\u0412 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 \u0410\u0441\u0441\u0438\u0441\u0442\u0435\u043d\u0442\u0430 \u043d\u0435 \u0432\u044b\u0431\u0440\u0430\u043d\u0430 LLM. \u0423\u043a\u0430\u0436\u0438\u0442\u0435 \u043c\u043e\u0434\u0435\u043b\u044c \u0438 \u0430\u0434\u0440\u0435\u0441 API.")
             if b.get("api_model") and b.get("use_llm", True):
                 def fetch(messages):
+                    director_mode=b.get("writer_mode")=="director"
+                    review_mode=b.get("writer_mode")=="review"
                     # thinking off and a modest cap: a single segment prompt is short, and a long answer
                     # is what makes the connection die before the text arrives
-                    return h3s_llm.collect_chat(messages, temperature=float(b.get("temperature") or 0.6),
+                    # Same connected images as the editor's assistant. A text-only endpoint
+                    # must not silently hallucinate visual details from asset titles.
+                    attachments=b.get("attachments") or []
+                    return h3s_llm.collect_chat(messages, attachments=attachments, temperature=0.2 if review_mode else float(b.get("temperature") or 0.6),
                                                 # thinking-модели тратят токены и на размышления, поэтому потолок выше
-                                                max_tokens=min(32000, int(b.get("max_tokens") or 16000)),
+                                                max_tokens=8192 if review_mode else series.director_token_budget(messages) if director_mode else min(6144 if b.get("only") is not None else 32000, int(b.get("max_tokens") or (4096 if b.get("only") is not None else 16000))),
+                                                max_output_chars=48000 if review_mode else 24000 if director_mode else 12000 if b.get("only") is not None else None,
+                                                preserve_partial=director_mode,
                                                 api_base_url=str(b.get("api_base") or ""),
                                                 api_key=str(b.get("api_key") or ""),
                                                 api_model=str(b.get("api_model") or ""),
+                                                should_cancel=lambda:jobs.cancelled(b.get("request_id")),
                                                 thinking=False,
                                                 stream_timeout=float(b.get("stream_timeout") or 600))
+            if b.get("writer_mode")=="review":
+                from . import h3s_review
+                if b.get("review_model") and fetch:
+                    # Same configured endpoint; optional independent model.
+                    b["api_model"]=str(b["review_model"]).strip()
+                result=h3s_review.review(plan,b.get("written") or {},b.get("review_refs") or [],fetch,
+                    song=dict(b.get("song") or {}) or None,director=b.get("director"),
+                    style=str(b.get("style") or ""),extra=str(b.get("extra") or ""),
+                    auto_fix=b.get("review_fix") is not False,max_cycles=b.get("review_cycles",2),
+                    progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))),
+                    cancelled=lambda:jobs.cancelled(b.get("request_id")))
+                result["review"]["model"]=str(b.get("api_model") or "") if fetch else ""
+                h3s_review.save_report(result["review"])
+                return result
+            if b.get("writer_mode")=="director":
+                return series.write_director(plan,fetch,style=str(b.get("style") or ""),extra=str(b.get("extra") or ""),
+                    profile=str(b.get("profile") or "auto"),song=dict(b.get("song") or {}) or None,prior=b.get("prior") or [],refs=b.get("ref_notes") or [],
+                    resume=b.get("director_resume"),progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))))
             only = b.get("only")
             # ref_notes — строки для писателя («<Picture 1> — героиня»), refs — id ассетов для проекта
             notes = b.get("ref_notes")
@@ -721,8 +760,25 @@ def register():
                                        previous_prompt=str(b.get("previous_prompt") or ""),
                                        allow_fallback=b.get("allow_fallback", True),
                                        only=int(only) if only is not None else None,
-                                       song=dict(b.get("song") or {}) or None)
+                                       song=dict(b.get("song") or {}) or None,
+                                       structured=b.get("writer_mode","structured")!="legacy",
+                                       director=b.get("director"),state=b.get("scene_state"),profile=str(b.get("profile") or "auto"),
+                                       hints=series.adaptive_writer_hints(b.get("writer_history") or []),scene_history=b.get("scene_history") or [])
+        if b.get("request_id"):
+            from . import h3s_series_jobs as jobs
+            return await _json_call(jobs.start,b["request_id"],work)
         return await _json_call(work)
+
+    @routes.get("/h3lab/series/write/state")
+    async def series_write_state(request):
+        from . import h3s_series_jobs as jobs
+        return await _json_call(jobs.status,request.query.get("id",""))
+
+    @routes.post("/h3lab/series/write/cancel")
+    async def series_write_cancel(request):
+        from . import h3s_series_jobs as jobs
+        b=await request.json()
+        return await _json_call(jobs.cancel,str(b.get("id") or ""))
 
     @routes.post("/h3lab/series/project")
     async def series_project(request):
@@ -745,7 +801,8 @@ def register():
                                            assets=list(b.get("assets") or []),
                                            cards=list(b.get("cards") or []),
                                            card_snaps=dict(b.get("card_snaps") or {}),
-                                           song=dict(b.get("song") or {}) or None)
+                                           song=dict(b.get("song") or {}) or None,
+                                               model_presets=dict(b.get("model_presets") or {}))
             saved = None
             if b.get("save"):
                 if pid:
@@ -935,6 +992,12 @@ def register():
             return res
         return await _json_call(work)
 
+    @routes.post("/h3lab/lf_auto_resolve")
+    async def lf_auto_resolve(request):
+        from . import h3s_lf_auto as auto
+        b=await request.json()
+        return await _json_call(auto.resolve_saved,b.get("project") or {},b.get("index"),b.get("profile"))
+
     @routes.get("/h3lab/status")
     async def status(request):
         try:
@@ -964,6 +1027,15 @@ def register():
     async def monitor(request):
         from . import h3s_monitor
         return await _json_call(h3s_monitor.payload, request.query.get("after", "0"))
+
+    @routes.get("/h3lab/cache_usage")
+    async def cache_usage(request):
+        from . import h3s_library, h3s_disk_chain
+        try:
+            d = h3s_library.project_root(request.query.get("id", ""))
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        return await _json_call(h3s_disk_chain.cache_usage, d)
 
     @routes.post("/h3lab/clear_cache")
     async def clear_cache(request):

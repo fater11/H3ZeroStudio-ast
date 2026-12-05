@@ -179,3 +179,115 @@ def test_built_project_cuts_the_film_exactly_to_the_song():
     proj = S.build_project(plan, written, name="song_length")
     assert proj["end"] == 720 and proj["end_mode"] == "fixed"
     assert sum(int(s["frames"]) for s in proj["segments"]) >= 720
+
+
+def test_overlapping_word_cannot_create_false_pause():
+    words = _word_rows([("long", 0, 5), ("short", 1, 2), ("next", 6, 7)])
+    assert not W.gap_at(words, 3, .35)["safe"]
+    assert W.gap_at(words, 5.5, .35)["safe"]
+    assert W.gap_at(words, 5.5, .35)["gap"] == 1.0
+
+
+def test_complete_model_priority_and_vocabulary(tmp_path, monkeypatch):
+    from h3s import h3s_models_dl
+    monkeypatch.setattr(h3s_models_dl, "_folder_roots", lambda kind: [str(tmp_path)])
+    monkeypatch.setattr(W.os.path, "expanduser", lambda _: str(tmp_path))
+    small = tmp_path / "faster-whisper-small"
+    turbo = tmp_path / "nested" / "faster-whisper-large-v3-turbo"
+    for d in (small, turbo):
+        d.mkdir(parents=True)
+        for n in ("model.bin","config.json","tokenizer.json"):
+            (d/n).write_bytes(b"x")
+    (small/"vocabulary.txt").write_bytes(b"x")
+    assert W.local_model_dir() == str(small)
+    (turbo/"vocabulary.json").write_bytes(b"x")
+    assert W.local_model_dir() == str(turbo)
+
+
+def test_cpu_model_cache_reuses_and_invalidates(tmp_path, monkeypatch):
+    import faster_whisper
+    calls = []
+    monkeypatch.setattr(faster_whisper, "WhisperModel", lambda *a, **k: calls.append(k) or object())
+    monkeypatch.setattr(W, "_CPU_MODEL", None)
+    monkeypatch.setattr(W, "_CPU_MODEL_KEY", None)
+    monkeypatch.setattr(W, "_cpu_threads", lambda: 4)
+    for n in ("model.bin","config.json","tokenizer.json","vocabulary.json"):
+        (tmp_path/n).write_bytes(b"x")
+    first = W._load_whisper(str(tmp_path),"cpu","int8")
+    assert W._load_whisper(str(tmp_path),"cpu","int8") is first
+    assert len(calls) == 1 and calls[0]["cpu_threads"] == 4
+    (tmp_path/"model.bin").write_bytes(b"xx")
+    assert W._load_whisper(str(tmp_path),"cpu","int8") is not first
+    assert len(calls) == 2
+
+
+def test_legacy_gpu_and_batch_settings_cannot_enable_cuda(monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(W,"local_model_dir",lambda:"mock")
+    class Model:
+        def transcribe(self,*a,**kw):
+            return iter([NS(words=[NS(start=0,end=1,word="a")],end=1)]),NS(duration=1)
+    def load(path,dev,compute):
+        assert dev=="cpu" and compute=="int8"
+        return Model()
+    monkeypatch.setattr(W,"_load_whisper",load)
+    assert W.transcribe_words("mock.wav",device="cuda:0",batch=True)
+    assert W._LAST_RUN["device"]=="cpu"
+
+def test_one_part_cannot_exceed_limit():
+    with pytest.raises(ValueError):
+        W.choose_blocks(20,1,10,3,[])
+
+def test_adaptive_can_reduce_requested_count():
+    words=_word_rows([("a",0,4.9),("b",6.1,10.5)])
+    fixed=S.plan_song("test",11,w=960,h=544,budget=200000,beats=3,split_mode="vocal",word_timestamps=words)
+    auto=S.plan_song("test",11,w=960,h=544,budget=200000,beats=3,split_mode="vocal",word_timestamps=words,adaptive=True)
+    assert len(auto["beats"])<len(fixed["beats"])
+    assert auto["film_frames"]==fixed["film_frames"]
+    assert not auto["over_budget"]
+
+def test_rhythm_never_overrides_safe_pause():
+    words=_word_rows([("a",0,3),("b",4,9)])
+    blocks=W.choose_blocks(13,2,10,3,words,rhythm={"beats":[5.666,6.375]})
+    assert W.gap_at(words,blocks[0]*17/24)["safe"]
+
+
+def test_auto_language_passes_none_and_reports_detection(monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(W,"local_model_dir",lambda:"mock")
+    class Model:
+        def transcribe(self,*a,**kw):
+            assert kw["language"] is None
+            return iter([NS(words=[NS(start=0,end=1,word="hello")],end=1)]),NS(duration=1,language="en",language_probability=.95)
+    monkeypatch.setattr(W,"_load_whisper",lambda *a:Model())
+    assert W.transcribe_words("mock.wav",language="auto",device="cpu")
+    assert W._LAST_RUN["language"]=="en"
+    assert W._LAST_RUN["language_probability"]==.95
+
+
+def test_long_unverified_recognition_gap_is_not_safe():
+    words=[{"word":"a","start":0,"end":1},{"word":"b","start":20,"end":21}]
+    assert not W.gap_at(words,10,.35)["safe"]
+
+
+def test_whisper_pyav19_compatibility_uses_ndarray_only_on_exact_error(tmp_path):
+    import wave
+    import numpy as np
+    from h3s import h3s_whisper_audio as A
+    wav=tmp_path/"test.wav"
+    with wave.open(str(wav),"wb") as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000)
+        w.writeframes(np.full(8000,1000,dtype=np.int16).tobytes())
+    class Model:
+        def transcribe(self,audio,**kw):
+            if isinstance(audio,str):raise TypeError("open() got an unexpected keyword argument 'metadata_errors'")
+            assert audio.dtype==np.float32 and audio.ndim==1
+            assert 15990<=len(audio)<=16010
+            return audio,kw
+    audio,kw=A.transcribe(Model(),str(wav),word_timestamps=True)
+    assert kw["word_timestamps"]
+    class OtherError:
+        def transcribe(self,*a,**kw):raise TypeError("unrelated error")
+    import pytest
+    with pytest.raises(TypeError,match="unrelated error"):
+        A.transcribe(OtherError(),str(wav))

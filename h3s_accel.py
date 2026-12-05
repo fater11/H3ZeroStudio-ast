@@ -48,6 +48,11 @@ DEFAULT_ACCEL = {
     "sparse_start": 0.0,       # share of the schedule that stays dense before sparsity starts
     "veda": False,
     "veda_predictor": "",     # "" = first models/veda/*.safetensors
+    "veda_generated_sparsity": "32",
+    "veda_reference_sparsity": "32",
+    "veda_full_attention_layers": "0,1,49",
+    "veda_full_attention_steps": "",
+    "veda_verbose": False,
     "teacache": False,
     "teacache_thresh": 0.15,
     "compile": False,
@@ -366,6 +371,10 @@ def normalize_accel(raw):
     out["sparse_start"] = round(max(0.0, min(1.0, start)), 3)
     out["veda"] = bool(raw.get("veda", False))
     out["veda_predictor"] = str(raw.get("veda_predictor") or "")[:300]
+    for k in ("veda_generated_sparsity","veda_reference_sparsity","veda_full_attention_layers","veda_full_attention_steps"):
+        value=raw.get(k)
+        out[k]=str(DEFAULT_ACCEL[k] if value is None else value).strip()[:300]
+    out["veda_verbose"]=bool(raw.get("veda_verbose",False))
     out["teacache"] = bool(raw.get("teacache", False))
     try:
         thr = float(raw.get("teacache_thresh", 0.15))
@@ -392,13 +401,33 @@ def normalize_accel(raw):
     return out
 
 
+def accel_key(settings):
+    """Requested patches that can affect a take; empty tuple means Kitchen-only."""
+    s = settings or {}
+    a = normalize_accel(s.get("accel"))
+    key = []
+    if a["attention"] != "kitchen":
+        key.append(("attention", a["attention"]))
+    if a["spark"]:
+        mode = a["spark_mode"]
+        key.append(("spark", mode, a["spark_topk"], SPARK_WARMUP.get(mode, a["spark_warmup"]),
+                    a["spark_scope"], a["spark_dense_backend"], a["spark_strict"],
+                    max(1, int(s.get("steps") or 20))))
+    else:
+        if a["sparse"]:
+            key.append(("sparse", a["sparse_method"], a["sparse_keep"], a["sparse_start"]))
+        if a["veda"]:
+            key.append(("veda", a["veda_predictor"], a["veda_generated_sparsity"], a["veda_reference_sparsity"], a["veda_full_attention_layers"], a["veda_full_attention_steps"], a["veda_verbose"]))
+    if a["teacache"]:
+        key.append(("teacache", a["teacache_thresh"]))
+    if a["compile"]:
+        key.append(("compile", a["compile_backend"]))
+    return tuple(key)
+
+
 def accel_sig(settings):
-    """Cache-key fragment so a settings change busts the patched-model cache."""
-    a = normalize_accel((settings or {}).get("accel"))
-    return (a["attention"], a["veda"], a["veda_predictor"], a["teacache"],
-            a["teacache_thresh"], a["compile"], a["compile_backend"],
-            a["spark"], a["spark_mode"], a["spark_topk"], a["spark_warmup"], a["spark_scope"],
-            a["spark_dense_backend"], a["spark_strict"], int((settings or {}).get("steps") or 20))
+    """Identity of the patched model used by Resolver."""
+    return (int((settings or {}).get("steps") or 20), *accel_key(settings))
 
 
 # ---------------------------------------------------------------- apply
@@ -551,17 +580,25 @@ def _apply_veda(model, accel):
         import folder_paths
         path = folder_paths.get_full_path("veda", name)
     bundle = veda_nodes._bundle(path)
+    original_accel=accel
+    accel=normalize_accel(accel)
+    def indices(key,maximum):
+        import re
+        value=accel[key]
+        if any(int(n)>maximum for n in re.findall(r"\d+",value)):
+            raise ValueError(f"{key}: index exceeds {maximum}")
+        return veda_settings.parse_index_list(value,key)
     settings = veda_settings.VedaSettings(
         generated=veda_settings.parse_sparsity(
-            veda_settings.DEFAULT_BUDGET, "generated_sparsity", bundle.generated),
+            accel["veda_generated_sparsity"], "generated_sparsity", bundle.generated),
         reference=veda_settings.parse_sparsity(
-            veda_settings.DEFAULT_BUDGET, "reference_sparsity", bundle.reference),
-        dense_layers=frozenset(),
-        dense_steps=frozenset(),
-        verbose=False)
+            accel["veda_reference_sparsity"], "reference_sparsity", bundle.reference),
+        dense_layers=indices("veda_full_attention_layers",49),
+        dense_steps=indices("veda_full_attention_steps",999),
+        verbose=accel["veda_verbose"])
     patched, _patch = comfy_patch.apply(model, bundle, settings, None)
     # outer dense-fallback guard (min_tokens / dtype / kernel errors)
-    min_tok = int(accel.get("veda_min_tokens") or VEDA_MIN_TOKENS)
+    min_tok = int(original_accel.get("veda_min_tokens") or VEDA_MIN_TOKENS)
     return _wrap_veda_dense_fallback(patched, min_tokens=min_tok)
 
 
@@ -620,7 +657,7 @@ def apply(model, settings):
         else:
             try:
                 model = _apply_sparse(model, accel)
-                used.append(f"sparse(vsa {accel['sparse_keep']}%)")
+                used.append(f"sparse({accel['sparse_method']} {accel['sparse_keep']}%)")
             except Exception as e:
                 log(f"sparse attention failed: {e}")
     # 2) Veda (sparse override on top of the dense backend)

@@ -433,6 +433,8 @@ def card_parts(project, entries, vae, kind="full", log_fn=None):
             continue
         mem = load(e["id"])
         vis, aud = mem.get("visual"), mem.get("audio")
+        if e.get("voice",True) and bool(snaps[e["id"]].get("audio")) != (aud is not None):
+            raise ValueError(f"Character card {e['id']!r} audio differs from project snapshot; refusing to shift Audio slots. Refresh the card.")
         if vis is not None and e.get("look", True):
             vk = "image" if vis["meta"].get("kind") == "image" else "video"
             # Several photographs are stored as a temporal video-like stack for RefMod compatibility,

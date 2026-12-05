@@ -24,7 +24,7 @@ export const DEFAULT_SETTINGS = {
   model_preset: "", kf_preset: "", prompt: "", negative: "", aspect: "16:9", res_mode: "mp", ratio: "2.39:1", image_ratio: 0, kf_fit: "crop", kf_pad: "blur", megapixels: 0.5, width: 960, height: 544,
   steps: 20, cfg: 1.0, sampler: "res_multistep", scheduler: "simple", shift_video: 12.0, shift_audio: 3.0,
   seed: 0, fps: FPS, denoise: 1.0, overlap_blocks: 1, audio_context_sec: 1.0, self_anchor_voice: false, lock_overlap: true, anchor: 0, continuation_method: "h3studio", continuity_ref: true,
-  continuity_phrase: DEFAULT_CONTINUITY, ref_size: "match", cache: true, resume_only: false,
+  continuity_phrase: DEFAULT_CONTINUITY, ref_size: "match", cache: true,
   audio_seam_lock: true, audio_xfade: true, audio_xfade_sec: 0.4, audio_match: true, audio_declick: true, audio_normalize: "off", audio_gate: false, audio_gate_threshold: -45, audio_gate_depth: 20, audio_limiter: true, audio_denoise: "off", level_lock: true, level_lock_frames: 12, magnet: false, vram_headroom_gb: 0,
   preview_tiny_vae: "auto", preview_max_res: 512, preview_quality: 80, preview_frames: 48,
   swap_expand: 16, swap_feather: 12, swap_fill_holes: true, swap_temporal_expand: 2,
@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
   preview_fps: 0, preview_suppress: true, preview_audio: true,
   verbose_log: true,
   // draft mode (see h3s_core.py): quality "final" | "draft"; final_mode "full" | "refine" (final from the draft)
-  quality: "final", final_mode: "full", piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", video_ramp_frames: 0, draft_scale: 0.5, draft_steps: 0, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
+  quality: "final", final_mode: "full", piflow_reencode_overlap: false, context_carry: "both", legacy_continuation: false, ld_context:"off", ld_audio_frames:96, ld_shift_blocks:1, ld_anchor_strength:0, ld_refine_independent:false, latent_norm: "off", pi_masked_hold: false, pi_hold_denoise: 0, pi_dynamic_mask: false, pi_context_prepare: "off", pi_audio_guide_only: false, pi_nondwd: false, pi_scene_ref: false, piflow_max_t: 0, piflow_final_scale: 0, piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", motion_drop:false, motion_masked_hold:false, motion_decode_context:0, chain_tiled:false, motion_tile_vram:0, motion_sparse_after:0, motion_disk_decode:false, video_ramp_frames: 0, segmented_refine:false, segmented_draft_mp:.25, segmented_window_sec:5, segmented_overlap_frames:5, geiru_anchor:false, geiru_balance:1, geiru_noise:0, geiru_late_step:0, geiru_hybrid:false, geiru_window:124, geiru_window_overlap:39, geiru_switch_step:2, scene_palette_anchor:true, scene_palette_strength:.5, segmented_palette_anchor:true, segmented_palette_strength:.5, segmented_tone_strength:.25, segmented_vram_gb:16, segmented_vae_tiled:false, segmented_vae_overlap:8, draft_scale: 0.5, draft_steps: 0, draft_from_final: false, save_drafts: false, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", high_mode:"split", tile_width:896, tile_height:704, tile_overlap_x:256, tile_overlap_y:320, unload_text_encoder:false, refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
   draft_sampler: "", draft_scheduler: "", draft_cfg: 0, refine_sampler: "", refine_scheduler: "", refine_cfg: 0, settings_scope: "project",
   // «custom SIGMAS» schedules (with the scheduler of the same level): "1.0, 0.5, 0.0" — the exact list
   // replaces the model's curve, the step count is len − 1
@@ -43,7 +43,7 @@ export const DEFAULT_SETTINGS = {
   // the learned H3 latent upscaler model (models/latent_upscale_models); "" = the first found (auto)
   upscale_model: "",
   accel: { attention: "kitchen", sparse: false, sparse_keep: 10, sparse_method: "vsa", sparse_start: 0.0,
-           veda: false, veda_predictor: "", teacache: false, teacache_thresh: 0.15,
+           veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, teacache: false, teacache_thresh: 0.15,
            compile: false, compile_backend: "inductor" },
   memsave: { mode: "auto", chunks: 2, threshold: 4096 },   // v6m «Экономия памяти» (h3s_memory)
 };
@@ -73,17 +73,19 @@ export function normalizeMemsave(v) {
 }
 export function normalizeAccel(raw) {
   const d = { attention: "kitchen", sparse: false, sparse_keep: 10, sparse_method: "vsa", sparse_start: 0.0,
-              veda: false, veda_predictor: "", teacache: false, teacache_thresh: 0.15, compile: false, compile_backend: "inductor" };
+              veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, teacache: false, teacache_thresh: 0.15, compile: false, compile_backend: "inductor" };
   raw = raw && typeof raw === "object" ? raw : {};
   const att = String(raw.attention || d.attention).toLowerCase();
   d.attention = ["kitchen", "sage", "flash", "pytorch"].includes(att) ? att : "kitchen";
   d.sparse = !!raw.sparse;
   const keep = Math.trunc(Number(raw.sparse_keep));
   d.sparse_keep = Math.max(2, Math.min(50, Number.isFinite(keep) ? keep : 10));
-  d.sparse_method = String(raw.sparse_method || "vsa").toLowerCase() === "sla" ? "sla" : "vsa";
+  d.sparse_method = String(raw.sparse_method || "vsa").trim().toLowerCase() === "sla" ? "sla" : "vsa";
   const sstart = Number(raw.sparse_start);
   d.sparse_start = Math.round(Math.max(0, Math.min(1, Number.isFinite(sstart) ? sstart : 0)) * 1000) / 1000;
   d.veda = !!raw.veda; d.veda_predictor = String(raw.veda_predictor || "").slice(0, 300);
+  for(const k of ["veda_generated_sparsity","veda_reference_sparsity","veda_full_attention_layers","veda_full_attention_steps"])d[k]=String(raw[k]??d[k]).trim().slice(0,300);
+  d.veda_verbose=!!raw.veda_verbose;
   d.teacache = !!raw.teacache;
   const thr = Number(raw.teacache_thresh); d.teacache_thresh = Math.round(Math.min(0.5, Math.max(0.05, Number.isFinite(thr) ? thr : 0.15)) * 1000) / 1000;
   d.compile = !!raw.compile; d.compile_backend = raw.compile_backend === "cudagraphs" ? "cudagraphs" : "inductor";
@@ -267,12 +269,16 @@ export const upscalable = (seg) => !!seg.upscale && !(seg.freeze && seg.freeze.u
 export const STAGE_KEYS = ["draft_sampler", "draft_scheduler", "draft_cfg", "refine_sampler", "refine_scheduler", "refine_cfg"];
 export const RUN_KINDS = ["draft", "refine", "full"];
 /** «Настройки»: set-once settings shared by all projects (mirror of h3s_core.GLOBAL_KEYS). */
-export const GLOBAL_KEYS = ["final_mode", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
+export const GLOBAL_KEYS = ["final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
-               "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg",
+               "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
+               "motion_drop", "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
+               "geiru_anchor", "geiru_balance", "geiru_noise", "geiru_late_step", "geiru_hybrid", "geiru_window", "geiru_window_overlap", "geiru_switch_step", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
+               "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg", "draft_from_final", "save_drafts",
                "refine_sigma", "refine_schedule_mode", "refine_denoise", "refine_identity_images", "refine_steps", "refine_seed", "refine_sampler", "refine_scheduler", "refine_cfg",
                "sigmas", "draft_sigmas", "refine_sigmas",
                "upscale_method", "upscale_rev", "seg_upscale", "upscale_profiles", "upscale_chunk_sec", "upscale_chunk_overlap", "upscale_gen", "upscale_model", "overlap_blocks", "audio_context_sec", "self_anchor_voice", "lock_overlap", "continuation_method", "continuity_ref",
+               "ld_context","ld_audio_frames","ld_shift_blocks","ld_anchor_strength","ld_refine_independent", "latent_norm", "latent_norm_alpha", "context_carry", "legacy_continuation", "piflow_max_t", "piflow_final_scale", "pi_masked_hold", "pi_hold_denoise", "pi_dynamic_mask", "pi_context_prepare", "pi_audio_guide_only", "pi_nondwd", "pi_scene_ref",
                "continuity_phrase", "ref_size", "cache", "audio_seam_lock", "audio_xfade", "audio_xfade_sec", "audio_match", "audio_declick", "audio_normalize", "audio_gate", "audio_gate_threshold",
                "audio_gate_depth", "audio_limiter", "audio_denoise", "level_lock", "level_lock_frames", "magnet", "vram_headroom_gb",
                "preview_tiny_vae", "preview_max_res", "preview_quality", "preview_frames", "preview_fps", "preview_suppress",
@@ -285,7 +291,7 @@ export const runKind = (s) => (s.quality === "draft" ? "draft" : s.final_mode ==
 export function workResolution(s, kind = null) {
   const [w, h] = resolution(s);
   if ((kind || runKind(s)) !== "draft") return [w, h];
-  const k = Number(s.draft_scale || 0.5);
+  const k = s.segmented_refine && s.final_mode === "refine" ? Math.min(1,Math.sqrt(Number(s.segmented_draft_mp ?? .25)*1e6/(w*h))) : Number(s.draft_scale || 0.5);
   return [snap32(w * k), snap32(h * k)];
 }
 export function passSteps(s, steps, kind) {
@@ -305,7 +311,7 @@ export function lowhighParams(s, totalSteps) {
 }
 export const AUDIO_XFADE_RANGE = [0.1, 1.0];
 export const DEFAULT_SEGMENT = {
-  id: "", name: "", color: 0, frames: 124, prompt: "", refs: [], cards: [], link: "extend", gap: 0, overlap_blocks: -1, overrides: {},
+  id: "", name: "", color: 0, frames: 124, prompt: "", refs: [], refs_manual_order: false, voice_bindings: {}, cards: [], link: "extend", gap: 0, overlap_blocks: -1, overrides: {},
   upscale: null, approved: false,
   takes: [], active_take: null, locked: false, freeze: null, pin: null, model_preset: "",
   kf: null,   // v6h «Кадры»: {on, first, last} — image-to-video / first+last frame (fl2va)
@@ -461,13 +467,17 @@ export const latentT = (f) => (f <= 5 ? 2 : Math.floor((f - 5) / 17) * 5 + 2);
 export const audioLen = (f) => Math.round(f / FPS * AUDIO_LATENT_FPS);
 export const overlapFrames = (o) => 17 * (o | 0) + 5;
 export const MAX_OVERLAP_BLOCKS = 8;
+export const LF_NATIVE_FIVE = -4;
+export const FIVE_FRAME_ANCHOR = -3;
+// UI visibility only. Retain the Python backend, timeline math and serialized fields.
+export const SHOW_PI_EXPERIMENTS = false;
 export const MAX_GAP = 24 * 600;   // mirror of h3s_core.MAX_GAP
 export const AUDIO_CONTEXT_MAX = 4.0;
 /** Requested overlap blocks of a segment: own override or the global setting. */
 export function wantedOverlap(project, index) {
   const s = project.settings, seg = project.segments[index];
   let o = seg.overlap_blocks ?? -1;
-  if (o === -2) return 0; // hard cut: no overlapping frames, last-frame reference remains
+  if (o === LF_NATIVE_FIVE || o === FIVE_FRAME_ANCHOR || o === -2) return 0; // explicit five-frame case is handled by plan
   if (o < 0) o = s.overlap_blocks | 0;
   return Math.max(0, Math.min(MAX_OVERLAP_BLOCKS, o | 0));
 }
@@ -627,6 +637,16 @@ export function normalizePin(v) {
 }
 export const assetKf = (a) => (Array.isArray(a?.kf) && a.kf.length === 2 && a.kf.every((x) => typeof x === "string") ? a.kf : [a?.file, a?.subfolder]);
 
+export function normalizeFilmGrain(value){
+  if(!value||typeof value!=="object"||value.enabled!==true)return null;
+  const n=(k,d,lo,hi)=>{const x=value[k]==null?d:Number(value[k]);return Math.max(lo,Math.min(hi,Number.isFinite(x)?x:d));};
+  const r=x=>Math.round(x*1000)/1000,amount=r(n("amount",6,0,100));
+  if(!amount)return null;
+  return {enabled:true,amount,grain_size:r(n("grain_size",1,.25,4)),roughness:r(n("roughness",.25,0,1)),
+    tone_weighted:value.tone_weighted!==false,temporal_mode:value.temporal_mode==="fixed"?"fixed":"changing",
+    seed:Math.trunc(n("seed",2026100701,0,2147483647)),grain_scale_mode:value.grain_scale_mode==="resolution"?"resolution":"pixels"};
+}
+
 export function normalizeProject(p) {
   if (typeof p === "string") { try { p = p.trim() ? JSON.parse(p) : {}; } catch (e) { p = {}; } }
   if (!p || typeof p !== "object" || Array.isArray(p)) p = {};
@@ -662,10 +682,37 @@ export function normalizeProject(p) {
     st.kf_fit = KF_FITS.includes(st.kf_fit) ? st.kf_fit : "crop";
     st.kf_pad = KF_PADS.includes(st.kf_pad) ? st.kf_pad : "blur"; }
   { const st = out.settings;
+    delete st.resume_only; // discard retired setting on load
     st.quality = st.quality === "draft" ? "draft" : "final";
     st.final_mode = ["full", "refine", "luna"].includes(st.final_mode) ? st.final_mode : "full";
     st.piflow_steps = st.final_mode === "full" && [2, 4].includes(Math.trunc(num(st.piflow_steps, 0))) ? Math.trunc(num(st.piflow_steps, 0)) : 0;
-    st.piflow_lora2 = String(st.piflow_lora2 || "").trim().slice(0, 200);
+    st.piflow_reencode_overlap = st.piflow_reencode_overlap === true;
+    st.context_carry = ["both", "latent", "keyframe"].includes(st.context_carry) ? st.context_carry : "both";
+    st.ld_context=["native","shifted"].includes(st.ld_context)?st.ld_context:"off";
+    st.ld_audio_frames=Math.max(0,Math.min(192,Math.trunc(num(st.ld_audio_frames,96))));
+    st.ld_shift_blocks=Math.max(1,Math.min(4,Math.trunc(num(st.ld_shift_blocks,1))));
+    st.ld_anchor_strength=Math.max(0,Math.min(1,num(st.ld_anchor_strength,0)));
+    st.ld_refine_independent=st.ld_refine_independent===true;
+    st.geiru_anchor=st.geiru_anchor===true;st.geiru_hybrid=st.geiru_hybrid===true;
+    st.geiru_balance=Math.round(Math.max(1,Math.min(30,num(st.geiru_balance,1)))*100)/100;
+    st.geiru_noise=Math.round(Math.max(0,Math.min(1,num(st.geiru_noise,0)))*100)/100;
+    st.geiru_late_step=Math.max(0,Math.min(199,Math.trunc(num(st.geiru_late_step,0))));
+    st.geiru_window=Math.max(22,Math.min(684,Math.trunc(num(st.geiru_window,124))));
+    st.geiru_window_overlap=Math.max(5,Math.min(667,Math.trunc(num(st.geiru_window_overlap,39))));
+    st.geiru_switch_step=Math.max(1,Math.min(199,Math.trunc(num(st.geiru_switch_step,2))));
+    st.latent_norm = ["off", "mean", "mean_std", "full_mean_std", "channel"].includes(st.latent_norm) ? st.latent_norm : "off";
+    st.pi_masked_hold = st.pi_masked_hold === true;
+    st.pi_hold_denoise = piHoldDenoise(st);
+    st.pi_dynamic_mask = st.pi_dynamic_mask === true;
+    st.pi_context_prepare = ["taper_noise","color_anchor","history_anchor","history_first","freq_anchor_h25","freq_anchor_h50","freq_anchor_midhigh","freq_anchor_midhigh_color","local_anchor_luma","local_anchor_chroma","local_anchor_hotspot","local_anchor_protect","wangp_history_window"].includes(st.pi_context_prepare) ? st.pi_context_prepare : "off";
+    st.pi_audio_guide_only = st.pi_audio_guide_only === true;
+    st.pi_nondwd = st.pi_nondwd === true;
+    st.pi_scene_ref = st.pi_scene_ref === true && [2,4].includes(st.piflow_steps);
+    if(st.pi_scene_ref)st.continuity_ref=false;
+    const mt = num(st.piflow_max_t, 0), fs = num(st.piflow_final_scale, 0);
+    st.piflow_max_t = mt > 0 && mt <= 1 ? mt : 0;
+    st.piflow_final_scale = fs >= 0.01 && fs <= 10 ? fs : 0;
+  st.piflow_lora2 = String(st.piflow_lora2 || "").trim().slice(0, 200);
     st.piflow_lora4 = String(st.piflow_lora4 || "").trim().slice(0, 200);
     // one-off: the former single field became the binding of the step count it was picked for
     const legacyLora = String(st.piflow_lora || "").trim().slice(0, 200);
@@ -678,8 +725,29 @@ export function normalizeProject(p) {
     st.lowhigh_scale = Math.round(Math.max(0.25, Math.min(1, num(st.lowhigh_scale, 0.60))) * 1000) / 1000;
     st.lowhigh_denoise = Math.round(Math.max(0.10, Math.min(1, num(st.lowhigh_denoise, 0.65))) * 1000) / 1000;
     st.high_sigma_schedule = st.high_sigma_schedule === "karras7" ? "karras7" : "default";
-    st.continuation_method = ["protected", "overlap", "h3studio"].includes(st.continuation_method) ? st.continuation_method : "h3studio";
-    if (["protected", "h3studio"].includes(st.continuation_method)) st.lock_overlap = true;
+    st.high_mode=["clean","tiled"].includes(st.high_mode)?st.high_mode:"split";
+    for(const [key,d] of [["tile_width",896],["tile_height",704]])st[key]=Math.max(256,Math.min(8192,Math.floor(num(st[key],d)/32)*32));
+    for(const [key,dim,d] of [["tile_overlap_x","tile_width",256],["tile_overlap_y","tile_height",320]])st[key]=Math.max(32,Math.min(4096,st[dim]-32,Math.floor(num(st[key],d)/32)*32));
+    st.unload_text_encoder=st.unload_text_encoder===true;
+    for(const k of ["motion_drop","motion_masked_hold","chain_tiled"])st[k]=st[k]===true;
+    st.motion_decode_context=Math.max(0,Math.min(2,Math.trunc(num(st.motion_decode_context,0))));
+    st.motion_tile_vram=[16,24,32].includes(Math.trunc(num(st.motion_tile_vram,0)))?Math.trunc(num(st.motion_tile_vram,0)):0;
+    st.motion_sparse_after=Math.max(0,Math.min(120,Math.trunc(num(st.motion_sparse_after,0))));
+    st.motion_disk_decode=st.motion_disk_decode===true;
+    st.continuation_method = ["protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method) ? st.continuation_method : "h3studio";
+    if (["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method)) st.lock_overlap = true;
+    if (["lf_protected","lf_guide","lf_pi_protected","lf_pi_guide"].includes(st.continuation_method)) st.context_carry="latent";
+    st.scene_palette_anchor=st.scene_palette_anchor!==false;
+    st.scene_palette_strength=roundHalf(Math.max(0,Math.min(1,num(st.scene_palette_strength,.5))),2);
+    st.segmented_palette_anchor=st.segmented_palette_anchor!==false;
+    st.segmented_palette_strength=roundHalf(Math.max(0,Math.min(1,num(st.segmented_palette_strength,.5))),2);
+    st.segmented_refine=st.segmented_refine===true;
+    st.segmented_draft_mp=roundHalf(Math.max(.05,Math.min(4,num(st.segmented_draft_mp,.25))),2);
+    for(const [k,options,d] of [["segmented_window_sec",[2,3,5],5],["segmented_overlap_frames",[5,22],5],["segmented_vram_gb",[8,12,16,24,32,48],16],["segmented_vae_overlap",[4,8,16],8]]) {
+      const v=Math.trunc(num(st[k],d));st[k]=options.includes(v)?v:d;
+    }
+    st.segmented_tone_strength=roundHalf(Math.max(0,Math.min(1,num(st.segmented_tone_strength,.25))),2);
+    st.segmented_vae_tiled=st.segmented_vae_tiled===true;
     const ds = num(st.draft_scale, 0.5); st.draft_scale = DRAFT_SCALES.reduce((b, x) => (Math.abs(x - ds) < Math.abs(b - ds) ? x : b), DRAFT_SCALES[0]);
     st.draft_steps = Math.max(0, Math.min(200, Math.trunc(num(st.draft_steps, 0))));
     st.refine_steps = Math.max(0, Math.min(200, Math.trunc(num(st.refine_steps, 0))));
@@ -714,6 +782,7 @@ export function normalizeProject(p) {
   { const u = Math.trunc(num(p.run?.upto, -1)); out.run.upto = u; out.run.only = Math.trunc(num(p.run?.only, -1)); out.run.kind = RUN_KINDS.includes(p.run?.kind) ? p.run.kind : "";
     if (["generate", "colour", "assemble", "full"].includes(p.run?.operation)) out.run.operation = p.run.operation;
     if (p.run?.operation === "full" && p.run?.export_full === true) out.run.export_full = true;
+    if(["colour","assemble","full"].includes(p.run?.operation)){const gr=normalizeFilmGrain(p.run?.export_film_grain);if(gr)out.run.export_film_grain=gr;}
     if (["colour", "assemble", "full"].includes(p.run?.operation) && typeof p.run?.export_colour === "boolean") out.run.export_colour = p.run.export_colour;
     if (["colour", "assemble", "full"].includes(p.run?.operation) && typeof p.run?.export_stream === "boolean") out.run.export_stream = p.run.export_stream;
     if (["colour", "assemble", "full"].includes(p.run?.operation) && ["cpu", "nvenc"].includes(p.run?.export_encoder)) out.run.export_encoder = p.run.export_encoder;
@@ -774,9 +843,11 @@ export function normalizeProject(p) {
     seg.frames = snapFrames(seg.frames || 124);
     seg.link = seg.link === "cut" ? "cut" : "extend";
     seg.gap = Math.max(0, Math.min(MAX_GAP, Math.round(Number(seg.gap) || 0)));
-    { const o = seg.overlap_blocks == null ? NaN : Math.trunc(Number(seg.overlap_blocks)); seg.overlap_blocks = Number.isFinite(o) ? Math.max(-2, Math.min(MAX_OVERLAP_BLOCKS, o)) : -1; }
+    { const o = seg.overlap_blocks == null ? NaN : Math.trunc(Number(seg.overlap_blocks)); seg.overlap_blocks = Number.isFinite(o) ? Math.max(LF_NATIVE_FIVE, Math.min(MAX_OVERLAP_BLOCKS, o)) : -1; }
     seg.color = Math.max(0, Math.trunc(Number(seg.color)) || 0);
     seg.refs = (seg.refs || []).map(String);
+    seg.refs_manual_order = seg.refs_manual_order === true;
+    seg.voice_bindings = normalizeVoiceBindings(seg.voice_bindings,seg.refs);
     seg.cards = normalizeCardRefs(seg.cards);
     const ov = {};
     for (const [k, v] of Object.entries(seg.overrides || {})) if (OVERRIDE_KEYS.includes(k) && v !== null && v !== "" && v !== undefined) ov[k] = v;
@@ -876,13 +947,37 @@ export function videoRefs(project, seg) {
   return out;
 }
 
+export function accelKey(settings) {
+  const s=settings||{}, a=normalizeAccel(s.accel), key=[];
+  if(a.attention!=="kitchen")key.push(["attention",a.attention]);
+  if(a.spark){
+    const warm=a.spark_mode==="fidelity"?0.2:a.spark_mode==="speed"?0:a.spark_warmup;
+    key.push(["spark",a.spark_mode,a.spark_topk,warm,a.spark_scope,a.spark_dense_backend,a.spark_strict,Math.max(1,Math.trunc(Number(s.steps)||20))]);
+  }else{
+    if(a.sparse)key.push(["sparse",a.sparse_method,a.sparse_keep,a.sparse_start]);
+    if(a.veda)key.push(["veda",a.veda_predictor,a.veda_generated_sparsity,a.veda_reference_sparsity,a.veda_full_attention_layers,a.veda_full_attention_steps,a.veda_verbose]);
+  }
+  if(a.teacache)key.push(["teacache",a.teacache_thresh]);
+  if(a.compile)key.push(["compile",a.compile_backend]);
+  return key;
+}
+
+export function piHoldDenoise(s) {
+  const v=num(s?.pi_hold_denoise,0);
+  return v>=0.01&&v<=0.95?Math.round(v*1000)/1000:0;
+}
+export function piflowSchedule(s, steps) {
+  const mt = num(s?.piflow_max_t, 0), fs = num(s?.piflow_final_scale, 0);
+  return [mt > 0 && mt <= 1 ? mt : (steps === 2 ? 0.93 : 0.96), fs >= 0.01 && fs <= 10 ? fs : 0.6];
+}
+
 export function passParams(project, index, kind = null) {
   const s = project.settings; kind = kind || runKind(s);
   const p = effectiveParams(project, index);
   p.steps = passSteps(s, p.steps, kind);
   if (kind === "full" && [2, 4].includes(s.piflow_steps)) {
     const n = s.piflow_steps;
-    Object.assign(p, { steps: n, cfg: 1, denoise: 1, sampler: "euler", scheduler: "simple", piflow: [n, n === 2 ? 0.93 : 0.96, 0.6] });
+    Object.assign(p, { steps: n, cfg: 1, denoise: 1, sampler: "euler", scheduler: "simple", piflow: [n, ...piflowSchedule(s, n), ...(s.pi_nondwd ? ["nondwd"] : [])] });
   }
   if (kind === "draft" || kind === "refine") {   // stage parameters (empty = the main ones)
     if (s[kind + "_sampler"]) p.sampler = s[kind + "_sampler"];
@@ -906,10 +1001,15 @@ export function passParams(project, index, kind = null) {
   }
   return p;
 }
+export function segmentedWindowCount(s,frames) {
+  const k=Math.max(0,Math.floor((frames-5)/17)),m=Math.min(k,({2:3,3:4,5:7})[s.segmented_window_sec||5]),o=s.segmented_overlap_frames===22?1:0;
+  return 1+Math.ceil(Math.max(0,k-m)/Math.max(1,m-o));
+}
 export function segSteps(project, index) {
   if (isFootage(project.segments[index])) return 0;
   const s = project.settings, kind = runKind(s), n = effectiveParams(project, index).steps;
   if (kind === "full" && [2, 4].includes(s.piflow_steps)) return s.piflow_steps;
+  if(kind==="refine"&&s.segmented_refine)return passParams(project,index,"draft").steps+passParams(project,index,"refine").steps*segmentedWindowCount(s,project.segments[index].frames);
   return kind === "refine" ? passSteps(s, n, "draft") + passSteps(s, n, "refine") : passSteps(s, n, kind);
 }
 
@@ -988,7 +1088,7 @@ export function orderedRefs(project, seg) {
   const seen = new Set(), uniq = [];
   for (const r of seg.refs || []) { const a = byId[r]; if (a && !seen.has(a.id)) { seen.add(a.id); uniq.push(a); } }
   // stable sort by category (Array.prototype.sort is stable)
-  return uniq.slice().sort((x, y) => CATEGORY_ORDER.indexOf(x.category) - CATEGORY_ORDER.indexOf(y.category));
+  return seg.refs_manual_order === true ? uniq : uniq.slice().sort((x, y) => CATEGORY_ORDER.indexOf(x.category) - CATEGORY_ORDER.indexOf(y.category));
 }
 
 // an explicit first frame («Кадры») starts the clip from that picture: it replaces the continuation (a last frame
@@ -997,7 +1097,7 @@ export const usesContinuity = (project, index) => index > 0 && project.segments[
   && !kfAssets(project, project.segments[index])[0];
 
 export function continuityPicture(project, index) {
-  if (!usesContinuity(project, index) || ["protected", "h3studio"].includes(project.settings.continuation_method) || project.settings.continuity_ref === false) return 0;
+  if (!usesContinuity(project, index) || ["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(project.settings.continuation_method) || project.settings.continuity_ref === false) return 0;
   if (kfMode(project, project.segments[index]) !== "t2v") return 0;   // fl2va: the tail keyframe carries it
   return orderedRefs(project, project.segments[index]).length + 1;
 }
@@ -1118,6 +1218,20 @@ export function runItems(project, items = null) {
   return u < 0 || u >= items.length - 1 ? items : items.slice(0, u + 1);
 }
 
+export function normalizeVoiceBindings(value,refs) {
+  if(!value||typeof value!=="object"||Array.isArray(value))return {};
+  return Object.fromEntries(Object.entries(value).filter(([k,v])=>refs.includes(k)&&typeof v==="string"&&v.trim()&&!/[<>]/.test(v))
+    .map(([k,v])=>[k,Array.from(v.trim().split(/\s+/).join(" ")).slice(0,100).join("")]));
+}
+
+export function voiceReferencePhrases(project,seg) {
+  const bindings=normalizeVoiceBindings(seg.voice_bindings,seg.refs||[]);
+  return audioRefs(project,seg).slice(0,MAX_REF_AUDIOS).flatMap((a,i)=>{
+    const name=bindings[a.id];
+    return name?[`<Audio ${i+1}> is the voice reference exclusively for the speaker "${name}". Preserve this speaker's vocal identity, timbre and accent. Do not copy the reference words or assign this voice to another speaker.`]:[];
+  });
+}
+
 export function composePrompt(project, index) {
   const s = project.settings, seg = project.segments[index];
   const parts = [s.prompt || "", seg.prompt || ""].map((t) => t.trim()).filter(Boolean);
@@ -1143,7 +1257,9 @@ export function composePrompt(project, index) {
   const nv = kfm ? 0 : Math.min(MAX_REF_VIDEOS, videoRefs(project, seg).length);
   if (nv && !text.includes("<Video")) text = (text ? text + "\n" : "") + VIDEO_REF_PHRASE.split("{tags}").join(Array.from({ length: nv }, (_, k) => `<Video ${k + 1}>`).join(", "));
   const na = kfm ? 0 : Math.min(MAX_REF_AUDIOS, audioRefs(project, seg).length);
-  if (na && !text.includes("<Audio")) text = (text ? text + "\n" : "") + AUDIO_REF_PHRASE.split("{tags}").join(Array.from({ length: na }, (_, j) => `<Audio ${j + 1}>`).join(", "));
+  const voiceRows=na?voiceReferencePhrases(project,seg):[];
+  if(voiceRows.length) text=(text?text+"\n":"")+voiceRows.join("\n");
+  else if (na && !text.includes("<Audio")) text = (text ? text + "\n" : "") + AUDIO_REF_PHRASE.split("{tags}").join(Array.from({ length: na }, (_, j) => `<Audio ${j + 1}>`).join(", "));
   const cl = kfm ? [] : cardPhrases(cardLabels(project, seg, index), text);
   if (cl.length) text = (text ? text + "\n" : "") + cl.join("\n");
   // A swap on footage: name who changes and what is kept (the source clip drives pose/camera/lighting).
@@ -1284,6 +1400,61 @@ export function cardKey(project, holder) {
   return out;
 }
 
+export function motionTiles(s){
+  if(s.motion_tile_vram===16)return [640,640,192,192];
+  if(s.motion_tile_vram===24)return [896,704,256,320];
+  if(s.motion_tile_vram===32)return [1024,896,256,256];
+  return [s.tile_width,s.tile_height,s.tile_overlap_x,s.tile_overlap_y];
+}
+export function motionTail(project,items,i){
+  if(!project.settings.motion_drop||i+1>=items.length)return 0;
+  const seg=project.segments[i],next=project.segments[i+1];
+  if(seg.source||seg.freeze||next.freeze||kfMode(project,seg)!=="t2v")return 0;
+  return items[i+1].link==="extend"&&items[i+1].overlap?17:0;
+}
+export function piSceneStart(items,i){
+  while(i>0&&items[i].link==="extend"&&items[i].overlap)i--;
+  return i;
+}
+export function motionKey(project,items,i,kind){
+  const s=project.settings,it=items[i],out=[],tail=motionTail(project,items,i);
+  if(kind==="full"){
+    const g=[s.geiru_anchor===true,s.geiru_balance??1,s.geiru_noise??0,s.geiru_late_step??0];
+    if(s.geiru_hybrid)out.push(["geiru_hybrid_v1",...g,s.geiru_window,s.geiru_window_overlap,s.geiru_switch_step]);
+    else if(i>0&&it.link==="extend"&&it.overlap&&(g[0]||g[2]>0))out.push(["geiru_scene_v1",...g]);
+  }
+  if(tail&&kind!=="refine")out.push(["tail_v1",tail]);
+  if(s.motion_masked_hold&&it.overlap&&s.lock_overlap!==false)out.push(["masked_v1"]);
+  if(s.motion_decode_context&&it.overlap)out.push(["decode_preroll_v1",s.motion_decode_context]);
+  if(s.motion_sparse_after&&it.overlap)out.push(["sparse_hold_v1",s.motion_sparse_after]);
+  if(s.motion_disk_decode)out.push(["disk_decode_v1"]);
+  if(kind==="full"&&[2,4].includes(s.piflow_steps)&&s.piflow_reencode_overlap&&it.overlap)out.push(["pi_rgb_overlap_v1"]);
+  if(i>0&&it.link==="extend"&&it.overlap){
+    const ld=s.ld_context||"off";
+    if(ld!=="off"&&!(kind==="refine"&&s.ld_refine_independent)){
+      out.push(["ld_motion_v1",ld,kind!=="refine"?s.ld_audio_frames:0,ld==="shifted"?s.ld_shift_blocks:0,s.ld_anchor_strength]);return out;
+    }
+    const carry=s.context_carry||"both", norm=s.latent_norm||"off";
+    if(carry!=="both")out.push(["context_carry_v1",carry]);
+    if(norm!=="off"&&(norm!=="full_mean_std"||i>1)){
+      out.push(["latent_norm_v1",norm]);
+      if(norm==="channel")out.push(["latent_norm_alpha_v1",Math.min(1,Math.max(0,num(s.latent_norm_alpha,1)))]);
+    }
+    if(kind==="full"&&[2,4].includes(s.piflow_steps)){
+      if(s.pi_context_prepare&&s.pi_context_prepare!=="off"&&s.piflow_reencode_overlap)out.push(["pi_context_prepare_v1",s.pi_context_prepare]);
+      if(s.pi_audio_guide_only&&audioLockOverlap(project))out.push(["pi_audio_guide_v1"]);
+      if(s.pi_scene_ref)out.push(["pi_scene_ref_v1"]);
+    }
+    if(kind==="full"&&[2,4].includes(s.piflow_steps)&&s.motion_masked_hold&&s.lock_overlap!==false&&s.pi_masked_hold){
+      out.push(["pi_masked_hold_v1"]);
+      const strength=piHoldDenoise(s);
+      if(strength)out.push(["pi_soft_hold_v1",strength]);
+      if(s.pi_dynamic_mask)out.push(["pi_dynamic_mask_v1",4]);
+    }
+  }
+  return out;
+}
+
 export function plan(project) {
   const items = [];
   let cursor = 0;
@@ -1295,6 +1466,7 @@ export function plan(project) {
       let o = wantedOverlap(project, i);
       while (o > 0 && !(overlapFrames(o) < f && overlapFrames(o) < prev)) o--;   // shrink to the largest that fits
       ov = o > 0 ? overlapFrames(o) : 0;
+      if ([FIVE_FRAME_ANCHOR,LF_NATIVE_FIVE].includes(seg.overlap_blocks) && Math.min(f, prev) > 5) ov = 5;
     }
     const gap = seg.gap || 0, start = cursor - ov + gap;
     items.push({ index: i, id: seg.id, frames: f, start, end: start + f, overlap: ov, overlap_blocks: ov ? (ov - 5) / 17 : 0, gap,
@@ -1465,7 +1637,7 @@ export function upscaleSigList(project, base, kind) {
     const pr = upscaleProfile(project.settings, up.method), smp = [pr.sampler || "", pr.scheduler || ""];
     const ug = upscaleGen(project.settings), upm = project.settings.upscale_model || "";
     const sig = fnv(JSON.stringify(["up", base[j], upscaleKeyForm(up, w, h), wh, upscalePassParams(project, it.index, up.method).steps, chain]
-      .concat(refineExtra(project.settings), ug ? [["ug", ug.model, ug.loras.map((l) => [l.file, l.on === false ? 0 : 1, l.sm, l.sc])]] : [], upm ? [["upm", upm]] : [], nch > 1 ? [["ch", cf, co]] : [], smp.some(Boolean) ? [["smp", ...smp]] : [])));
+      .concat([["accel_v1",accelKey(project.settings)]],refineExtra(project.settings), ug ? [["ug", ug.model, ug.loras.map((l) => [l.file, l.on === false ? 0 : 1, l.sm, l.sc])]] : [], upm ? [["upm", upm]] : [], nch > 1 ? [["ch", cf, co]] : [], smp.some(Boolean) ? [["smp", ...smp]] : [])));
     out.push(sig); prev = [sig, whs];
   });
   return out;
@@ -1478,7 +1650,7 @@ export function regionUpSig(project, region, items = null) {
   const smp = [pr.sampler || "", pr.scheduler || ""];
   const ug = upscaleGen(project.settings), upm = project.settings.upscale_model || "";
   return fnv(JSON.stringify(["rup", upscaleKeyForm(up, w, h), upscaleCanvas(w, h, up), upscalePassParams(project, Math.max(0, win.seg ?? 0), up.method).steps, cf, co]
-    .concat(refineExtra(project.settings), ug ? [["ug", ug.model, ug.loras.map((l) => [l.file, l.on === false ? 0 : 1, l.sm, l.sc])]] : [], upm ? [["upm", upm]] : [], smp.some(Boolean) ? [["smp", ...smp]] : [])));
+    .concat([["accel_v1",accelKey(project.settings)]],refineExtra(project.settings), ug ? [["ug", ug.model, ug.loras.map((l) => [l.file, l.on === false ? 0 : 1, l.sm, l.sc])]] : [], upm ? [["upm", upm]] : [], smp.some(Boolean) ? [["smp", ...smp]] : [])));
 }
 function upscaleSigs(project, base, kind) {
   const up = upscaleSigList(project, base, kind);
@@ -1578,6 +1750,10 @@ function ctlSig(project, it) {
   return [["ctl", cw.mode, cw.strength, cw.start, cw.end, controlParamsKey(cw.mode, cw.params), cw.asset, ...assetKf(a), rel, cin, cln, ...(cw.parts ? [cw.parts.map((p) => ctlKeyWindow(p[0], p[1], p[2], (it.end - it.start) / FPS))] : [])]];
 }
 
+function scenePaletteStrength(s) {
+  if(s.segmented_refine||s.piflow_steps||s.continuation_method==="h3studio"||s.final_mode==="luna")return 0;
+  return s.scene_palette_anchor!==false?Number(s.scene_palette_strength??.5):0;
+}
 export function baseSigs(project, kind = null) {
   project = limitedProject(project);
   kind = kind || runKind(project.settings);
@@ -1600,10 +1776,14 @@ export function baseSigs(project, kind = null) {
     const lhAuto = lh ? Math.max(1, Math.min(lhTotal - 1, Math.floor(lhTotal * 2 / 3 + 0.5))) : null;
     const lhSig = lh && (lh[0] !== lhAuto || lh[1] !== 0.60 || lh[2] !== 0.65) ? [["lowhigh", ...lh]] : [];
     if (lh && s.high_sigma_schedule === "karras7") lhSig.push(["high_sigma_ab", "karras7"]);
+    if(kind==="draft"&&s.final_mode==="refine"&&s.segmented_refine&&s.segmented_palette_anchor&&s.segmented_palette_strength>0)lhSig.push(["segmented_palette_v1",s.segmented_palette_strength]);
+    if(scenePaletteStrength(s)>0&&!seg.source&&km==="t2v")lhSig.push(["scene_palette_v1",scenePaletteStrength(s)]);
+    if(lh&&["clean","tiled"].includes(s.high_mode))lhSig.push(["high_refine_v1",s.high_mode,...(s.high_mode==="tiled"?motionTiles(s):[])]);
+    if(it.overlap&&["lf_protected","lf_guide"].includes(s.continuation_method)&&["balanced","safe"].includes(seg.lf_auto_profile))lhSig.push(["lf_auto_v1",seg.lf_auto_profile,it.overlap]);
     const sig = isFootage(seg) ? fnv(JSON.stringify(["footage", w, h, it.frames, sd])) : fnv(JSON.stringify([w, h, it.frames, it.overlap, composePrompt(project, i), s.negative || "",
       (km !== "t2v" ? [] : orderedRefs(project, seg)).map((a) => [a.id, ...assetKf(a)]), passParams(project, i, kind), !!s.lock_overlap,
       continuityPicture(project, i), s.ref_size, segmentTrack(project, it), audioRefs(project, seg).map((a) => [a.id, assetKf(a)[0] || ""]).slice(0, MAX_REF_AUDIOS),
-      it.link === "extend" && i > 0 ? prev : "", it.link === "extend" && i > 0 && it.overlap ? [audioLockOverlap(project), audioLockOverlap(project) ? 4 : 3, Math.round(Math.min(Number(s.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100] : segmentTrack(project, it).length ? [false, 3] : 0].concat(["protected", "h3studio"].includes(s.continuation_method) && it.link === "extend" && i > 0 && it.overlap ? [["handover", s.continuation_method === "protected" ? "protected_v1" : "h3studio_lab_tone_bridge_v3"]] : [], it.link === "extend" && i > 0 && it.overlap && Number(s.video_ramp_frames) ? [["vramp", Number(s.video_ramp_frames)]] : [], sd ? [["src", sd]] : [], vr.length ? [["vrefs", vr]] : [], km === "t2v" && cardKey(project, seg).length ? [["cards", cardKey(project, seg)]] : [], km !== "t2v" ? [["kf", km, ...kfa.map((a) => (a ? [a.id, ...assetKf(a)] : null)), ...kfFitKey(project)]] : [], presetFingerprint(segmentPreset(project, i)) ? [["mp", presetFingerprint(segmentPreset(project, i))]] : [], lhSig, s.piflow_steps ? [["piflow", s.piflow_steps, s.piflow_steps === 4 ? (s.piflow_lora4 || "") : (s.piflow_lora2 || "")]] : [], s.self_anchor_voice === true && kind === "full" && km === "t2v" && it.link === "extend" && i > 0 ? [["self_voice", "first_voice_ref_v1"]] : [], ctlSig(project, it), swapSig)));
+      it.link === "extend" && i > 0 ? prev : "", it.link === "extend" && i > 0 && it.overlap ? [audioLockOverlap(project), audioLockOverlap(project) ? 4 : 3, Math.round(Math.min(Number(s.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100] : segmentTrack(project, it).length ? [false, 3] : 0].concat(["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(s.continuation_method) && it.link === "extend" && i > 0 && it.overlap ? [["handover", ({protected:"protected_v1",h3studio:"h3studio_lab_tone_bridge_v3",lf_protected:"lf_native_protected_v1",lf_guide:"lf_native_guide_v1",lf_pi_protected:"lf_pi_protected_v1",lf_pi_guide:"lf_pi_guide_v1"})[s.continuation_method]]] : [], it.link === "extend" && i > 0 && it.overlap && Number(s.video_ramp_frames) ? [["vramp", Number(s.video_ramp_frames)]] : [], sd ? [["src", sd]] : [], vr.length ? [["vrefs", vr]] : [], km === "t2v" && cardKey(project, seg).length ? [["cards", cardKey(project, seg)]] : [], km !== "t2v" ? [["kf", km, ...kfa.map((a) => (a ? [a.id, ...assetKf(a)] : null)), ...kfFitKey(project)]] : [], presetFingerprint(segmentPreset(project, i)) ? [["mp", presetFingerprint(segmentPreset(project, i))]] : [], lhSig, s.piflow_steps ? [["piflow", s.piflow_steps, s.piflow_steps === 4 ? (s.piflow_lora4 || "") : (s.piflow_lora2 || "")]] : [], s.self_anchor_voice === true && kind === "full" && km === "t2v" && it.link === "extend" && i > 0 ? [["self_voice", "first_voice_ref_v1"]] : [], ctlSig(project, it), swapSig, motionKey(project,items,i,kind).length?[["motion_v1",motionKey(project,items,i,kind)]]:[], [["accel_v1",accelKey(s)]], motionKey(project,items,i,kind).some(x=>x[0]==="latent_norm_v1")?[["norm_ref_v1",out[0]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="pi_scene_ref_v1"||(x[0]==="pi_context_prepare_v1"&&(x[1]==="color_anchor"||(x[1].startsWith("freq_anchor_")||x[1].startsWith("local_anchor_")))))?[["pi_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="ld_motion_v1"&&x[x.length-1])?[["ld_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[])));
     const fsig = seg.freeze ? (seg.freeze.sig || "F" + seg.freeze.key) : chainPin(seg, kind, sig);   // frozen: fixed, so what follows stays valid
     out.push(fsig); prev = fsig;
   }
@@ -1613,6 +1793,13 @@ export function baseSigs(project, kind = null) {
 /** Final from the draft: draft sig + refine settings + previous final (footage as is / frozen: one-pass sig). */
 function refineSigs(project, draft, full) {
   const s = project.settings, items = plan(project), rp = [s.refine_sigma, s.upscale_method, resolution(s)].concat(refineExtra(s));
+  rp.push(["accel_v1",accelKey(s)]);
+  if(s.ld_refine_independent)rp.push(["ld_independent_refine_v1"]);
+  if(s.chain_tiled)rp.push(["chain_tiled_v1",...motionTiles(s)]);
+  if(s.segmented_refine){
+    rp.push(["segmented_hires_v1",s.segmented_window_sec,s.segmented_overlap_frames,s.segmented_tone_strength,s.segmented_vae_tiled,s.segmented_vae_overlap]);
+    if(s.segmented_palette_anchor&&s.segmented_palette_strength>0)rp.push(["segmented_palette_v1",s.segmented_palette_strength]);
+  }
   if (s.refine_schedule_mode === "basic") rp.push(["basic_scheduler", Number(s.refine_denoise ?? 0.30), "sample_custom_v1"]);
   if (s.refine_identity_images) rp.push(["refine_identity_picture_v1"]);
   // mirror of h3s_core._refine_keys: a non-empty refine prompt is part of the refine result
@@ -1622,7 +1809,13 @@ function refineSigs(project, draft, full) {
   items.forEach((it, j) => {
     const seg = project.segments[it.index];
     const refineSeed = seg.overrides && Object.prototype.hasOwnProperty.call(seg.overrides, "refine_seed") ? [["refine_seed_override", Number(seg.overrides.refine_seed)]] : [];
-    const sig = seg.freeze || isFootage(seg) ? full[j] : chainPin(seg, "refine", fnv(JSON.stringify(["refine", draft[j], rp, passParams(project, it.index, "refine").steps, it.link === "extend" && it.index > 0 ? prev : "", ...refineSeed])));
+    const ck=s.ld_refine_independent?[]:motionKey(project,items,it.index,"refine").filter(x=>["context_carry_v1","latent_norm_v1","ld_motion_v1"].includes(x[0]));
+    const extra=ck.length?[["context_refine_v1",ck]]:[];
+    if(scenePaletteStrength(s)>0&&!seg.source&&kfMode(project,seg)==="t2v")extra.push(["scene_palette_v1",scenePaletteStrength(s)]);
+    if(s.segmented_refine)extra.push(["window_pass_params_v1",passParams(project,it.index,"refine")]);
+    if(ck.some(x=>x[0]==="latent_norm_v1"))extra.push(["norm_ref_v1",out[0]]);
+    if(ck.some(x=>x[0]==="ld_motion_v1"&&x[x.length-1]))extra.push(["ld_anchor_ref_v1",out[piSceneStart(items,it.index-1)]]);
+    const sig = seg.freeze || isFootage(seg) ? full[j] : chainPin(seg, "refine", fnv(JSON.stringify(["refine", draft[j], rp, passParams(project, it.index, "refine").steps, it.link === "extend" && it.index > 0 && !s.ld_refine_independent ? prev : "", ...refineSeed,...extra])));
     out.push(sig); prev = sig;
   });
   return out;

@@ -4,12 +4,64 @@ import { allThemes, themeSetting, applyTheme, loadPluginThemes, themeWarnings, D
 import { uiBlurEnabled, applyUiBlur, DEFAULT_UI_BLUR } from "./h3s_ui_blur.js";
 import { DEFAULT_UI_SCALE } from "./h3s_ui_scale.js";
 // Generation-only snapshots: checkpoints, LoRA stacks, characters and project content are never overwritten.
-const GENERATION_PRESET_FIELDS = ("piflow_steps piflow_lora2 piflow_lora4 aspect res_mode ratio image_ratio megapixels width height " +
+// PI4 working mode intentionally leaves model selection, acceleration and canvas untouched.
+const PI4_WORKING = {
+  "quality": "final",
+  "final_mode": "full",
+  "piflow_steps": 4,
+  "steps": 4,
+  "cfg": 1,
+  "denoise": 1,
+  "sampler": "euler",
+  "scheduler": "simple",
+  "sigmas": "",
+  "shift_video": 12,
+  "shift_audio": 3,
+  "piflow_max_t": 0.96,
+  "piflow_final_scale": 0.6,
+  "piflow_lora4": "pi_h3_4step_dwd_adapter_int8_convrot.safetensors",
+  "continuation_method": "overlap",
+  "context_carry": "latent",
+  "lock_overlap": false,
+  "overlap_blocks": 1,
+  "continuity_ref": false,
+  "level_lock": true,
+  "audio_seam_lock": true,
+  "audio_context_sec": 1,
+  "self_anchor_voice": false,
+  "latent_norm": "off",
+  "latent_norm_alpha": 1,
+  "anchor": 0,
+  "piflow_reencode_overlap": true,
+  "legacy_continuation": false,
+  "pi_masked_hold": false,
+  "pi_hold_denoise": 0,
+  "pi_dynamic_mask": false,
+  "pi_context_prepare": "off",
+  "pi_audio_guide_only": false,
+  "pi_nondwd": false,
+  "pi_scene_ref": true,
+  "ld_context": "off",
+  "ld_audio_frames": 96,
+  "ld_shift_blocks": 1,
+  "ld_anchor_strength": 0,
+  "ld_refine_independent": false,
+  "motion_masked_hold": false,
+  "motion_drop": false,
+  "motion_sparse_after": 0,
+  "motion_decode_context": 0,
+  "motion_disk_decode": false,
+  "chain_tiled": false,
+  "video_ramp_frames": 0,
+  "draft_from_final": false
+};
+const GENERATION_PRESET_FIELDS = ("quality piflow_max_t piflow_final_scale continuation_method context_carry lock_overlap overlap_blocks continuity_ref level_lock audio_seam_lock audio_context_sec self_anchor_voice latent_norm latent_norm_alpha anchor legacy_continuation pi_masked_hold pi_hold_denoise pi_dynamic_mask pi_context_prepare pi_audio_guide_only pi_nondwd pi_scene_ref motion_masked_hold motion_drop motion_sparse_after motion_decode_context motion_disk_decode chain_tiled video_ramp_frames draft_from_final ld_context ld_audio_frames ld_shift_blocks ld_anchor_strength ld_refine_independent piflow_steps piflow_lora2 piflow_lora4 piflow_reencode_overlap aspect res_mode ratio image_ratio megapixels width height " +
   "steps cfg denoise sampler scheduler sigmas shift_video shift_audio final_mode " +
+  "geiru_anchor geiru_balance geiru_noise geiru_late_step geiru_hybrid geiru_window geiru_window_overlap geiru_switch_step scene_palette_anchor scene_palette_strength segmented_palette_anchor segmented_palette_strength segmented_refine segmented_draft_mp segmented_window_sec segmented_overlap_frames segmented_tone_strength segmented_vram_gb segmented_vae_tiled segmented_vae_overlap " +
   "draft_scale draft_steps draft_cfg draft_sampler draft_scheduler draft_sigmas " +
   "refine_steps refine_cfg refine_sampler refine_scheduler refine_sigmas refine_seed refine_sigma " +
   "refine_schedule_mode refine_denoise refine_identity_images upscale_method upscale_model " +
-  "lowhigh_low_steps lowhigh_scale lowhigh_denoise high_sigma_schedule accel memsave vram_headroom_gb").split(" ");
+  "lowhigh_low_steps lowhigh_scale lowhigh_denoise high_sigma_schedule high_mode tile_width tile_height tile_overlap_x tile_overlap_y unload_text_encoder chain_tiled motion_tile_vram accel memsave vram_headroom_gb").split(" ");
 // «Настройки»: the rarely changed, set-once settings in their own rail tab — generation stages (1 / 2) with the
 // parameters of each stage, upscale, extension and audio seams, cache, live preview, logging and the status of
 // the models. They are global (stored by the server in output/h3labstudio/_settings.json and shared by all
@@ -135,9 +187,21 @@ export function installSettings(Editor, { C, h, ICON }) {
       const vals = {};
       for (const k of GENERATION_PRESET_FIELDS) if (k in item.settings) vals[k] = JSON.parse(JSON.stringify(item.settings[k]));
       this._pendingGenerationMode = null;
-      this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, vals); });
+      this.mutate((p) => {
+        p.settings.settings_scope = "project";
+        if (!Number(item.settings.piflow_steps)) this.leaveLegacyPi(p);
+        Object.assign(p.settings, vals);
+      });
       this.toast(T("Применён пресет «{0}» · только для этого проекта", item.name));
       this.refreshGenerationPresetPanel();
+    },
+    /** Explicitly leaving the legacy mode, never on project open/normalization. */
+    leaveLegacyPi(p) {
+      if (C.SHOW_PI_EXPERIMENTS) return;
+      p.settings.piflow_steps = 0;
+      for (const seg of p.segments || []) {
+        if (seg.overlap_blocks === -3) seg.overlap_blocks = -1;
+      }
     },
     /** Mode pills are a preview. The project is changed only by the Apply button. */
     pendingGenerationMode() {
@@ -145,7 +209,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       return choice?.project === this.p.id ? choice.mode : null;
     },
     chooseGenerationMode(mode) {
-      if (!["full", "two", "luna", "pi2", "pi4"].includes(mode)) return;
+      if (!["full", "two", "eros", "luna", "pi2", "pi4"].includes(mode)) return;
       this._pendingGenerationMode = { project: this.p.id, mode };
       this.refreshGenerationPresetPanel();
     },
@@ -158,12 +222,33 @@ export function installSettings(Editor, { C, h, ICON }) {
       if (!mode) return;
       this._pendingGenerationMode = null;
       this._setTab = "gen";
+      if (mode === "eros") {
+        this.applyErosMain();
+        this.refreshGenerationPresetPanel();
+        return;
+      }
+      if (mode === "full" && this.p.settings.segmented_refine) {
+        this.mutate(p=>{p.settings.settings_scope="project";this.leaveLegacyPi(p);Object.assign(p.settings,{final_mode:"full",quality:"final",segmented_refine:false});});
+        this.toast(T("Режим генерации применён: {0}",T("1 этап")));
+        this.refreshGenerationPresetPanel();
+        return;
+      }
       if (mode === "pi2" || mode === "pi4") {
         const n = mode === "pi2" ? 2 : 4;
         this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, {
+          ...(n === 4 ? JSON.parse(JSON.stringify(PI4_WORKING)) : { piflow_max_t: 0, piflow_final_scale: 0 }),
           final_mode: "full", quality: "final", piflow_steps: n, steps: n,
           cfg: 1, denoise: 1, sampler: "euler", scheduler: "simple", sigmas: "",
         }); });
+      } else if (!C.SHOW_PI_EXPERIMENTS && (this.p.settings.piflow_steps || this.p.segments.some(s => s.overlap_blocks === -3))) {
+        // Explicit conversion of the current project; never overwrite global or old saved presets.
+        this.mutate((p) => {
+          p.settings.settings_scope = "project";
+          this.leaveLegacyPi(p);
+          p.settings.final_mode = mode === "two" ? "refine" : mode;
+          p.settings.quality = "final";
+          if (mode === "two") p.settings.upscale_method = "learned";
+        });
       } else if (mode === "two") {
         this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, {
           final_mode: "refine", quality: "final", piflow_steps: 0,
@@ -184,7 +269,8 @@ export function installSettings(Editor, { C, h, ICON }) {
     /** pi-H3: the step switch inside the merged DWD mode (pi-Flow schedule, Euler, CFG 1). */
     setPiSteps(n) {
       const steps = n === 4 ? 4 : 2;
-      this.mutate((p) => { Object.assign(p.settings, {
+      this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, {
+        ...(steps === 4 ? JSON.parse(JSON.stringify(PI4_WORKING)) : { piflow_max_t: 0, piflow_final_scale: 0 }),
         final_mode: "full", quality: "final", piflow_steps: steps, steps,
         cfg: 1, denoise: 1, sampler: "euler", scheduler: "simple", sigmas: "",
       }); });
@@ -203,7 +289,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       this._pendingGenerationMode = null;
       const preferred3d = this.preferredHiRes3D();
       this.mutate((p) => {
-        p.settings.settings_scope = "project";
+        p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false;
         Object.assign(p.settings, {
           final_mode: "luna", quality: "final", steps: 8, denoise: 1,
           lowhigh_low_steps: 4, lowhigh_scale: 0.65,
@@ -217,7 +303,7 @@ export function installSettings(Editor, { C, h, ICON }) {
     /** Activate the cached independent Draft -> Latent HiRes Refine path without altering stage dials. */
     activateHiRes() {
       this._pendingGenerationMode = null;
-      this.mutate((p) => { p.settings.settings_scope = "project"; p.settings.quality = "final"; p.settings.final_mode = "refine"; });
+      this.mutate((p) => { p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false; p.settings.quality = "final"; p.settings.final_mode = "refine"; });
       this.toast(T("HiRes включён только для текущего проекта. Настройки каждого прохода — в этой вкладке."));
     },
     /** Practical independent HiRes 8+3 recipe. Never changes other projects or the H3 checkpoint. */
@@ -232,7 +318,7 @@ export function installSettings(Editor, { C, h, ICON }) {
         refine_sampler: "er_sde", refine_scheduler: "simple",
       };
       if (preferred3d) vals.upscale_model = preferred3d;
-      this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, vals); });
+      this.mutate((p) => { p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false; Object.assign(p.settings, vals); });
       const [lw, lh] = C.workResolution(this.p.settings, "draft");
       const [fw, fh] = C.resolution(this.p.settings);
       this.toast(T("HiRes 8+3: {0}×{1} → {2}×{3}, σ 0,30. Только этот проект. Внешний KSAMPLER имеет приоритет по шагам/сэмплеру.", lw, lh, fw, fh));
@@ -249,7 +335,7 @@ export function installSettings(Editor, { C, h, ICON }) {
         refine_sampler: "er_sde", refine_scheduler: "simple",
       };
       if (preferred3d) vals.upscale_model = preferred3d;
-      this.mutate((p) => { p.settings.settings_scope = "project"; Object.assign(p.settings, vals); });
+      this.mutate((p) => { p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false; Object.assign(p.settings, vals); });
       this._setTab = "gen";
       this.toast(T("Эксперимент Advanced 8+3 включён: BasicScheduler simple / denoise 0,30; результаты отдельно от старого HiRes."));
     },
@@ -271,7 +357,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       };
       if (preferred3d) vals.upscale_model = preferred3d;
       this.mutate((p) => {
-        p.settings.settings_scope = "project";
+        p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false;
         Object.assign(p.settings, vals);
       });
       this._setTab = "gen";
@@ -280,11 +366,33 @@ export function installSettings(Editor, { C, h, ICON }) {
     /** 🧪 Тестовый режим «Eros 2 прохода»: LCM/simple 8 шагов на низком разрешении → обученный латентный
      *  апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде, разреженное внимание с 0,2.
      *  Цифры сняты с графа H3_Turbo_2Pass_ErosMax_v1 (турбо-чекпоинт, без CFG). */
+    /** Main Eros uses the supplied ErosMax advanced workflow's sampling and SLA profile.
+     * Canvas, checkpoint, LoRAs, explicit upscaler and identity/seed remain user-selected. */
+    applyErosMain() {
+      this.applyErosProfile(true);
+    },
+    /** Fast comparison recipe, not the original ErosMax recipe. */
+    applyErosFast() {
+      this._pendingGenerationMode=null;
+      this.mutate(p=>{
+        p.settings.settings_scope="project";this.leaveLegacyPi(p);
+        const g=p.settings;
+        Object.assign(g,{final_mode:"refine",quality:"final",cache:true,segmented_refine:false,
+          steps:4,cfg:1,denoise:1,shift_video:12,shift_audio:3,sampler:"lcm",scheduler:"simple",sigmas:"",
+          draft_scale:.55,draft_steps:4,draft_cfg:1,draft_sampler:"lcm",draft_scheduler:"simple",draft_sigmas:"",
+          refine_steps:2,refine_cfg:1,refine_schedule_mode:"basic",refine_denoise:.30,refine_sigma:.30,
+          refine_sampler:"lcm",refine_scheduler:"linear_quadratic",refine_sigmas:"",
+          upscale_method:"learned",chain_tiled:false,draft_from_final:false,ld_refine_independent:false,
+          accel:{...(g.accel||{}),attention:"kitchen",sparse:true,sparse_method:"sla",sparse_keep:13,sparse_start:0.2,veda:false,spark:false,teacache:false,compile:false}});
+      });
+      this._setTab="gen";
+      this.toast(T("Быстрый профиль · 4+2, LCM/simple → LCM/linear_quadratic, SLA 13%, denoise 0,30. Только текущий проект; генерация не запускается."));
+    },
     applyErosProfile(sla = false) {
       this._pendingGenerationMode = null;
       const g = this.p.settings || {};
       this.mutate((p) => {
-        p.settings.settings_scope = "project";
+        p.settings.settings_scope = "project"; this.leaveLegacyPi(p); p.settings.segmented_refine=false;
         Object.assign(p.settings, {
           final_mode: "refine", quality: "final", cache: true,
           steps: 8, cfg: 1, denoise: 1, shift_video: 12, shift_audio: 3,
@@ -292,16 +400,17 @@ export function installSettings(Editor, { C, h, ICON }) {
           draft_scale: 0.55, draft_steps: 8, draft_cfg: 0,
           draft_sampler: "lcm", draft_scheduler: "simple", draft_sigmas: "",
           refine_steps: 3, refine_cfg: 0, refine_schedule_mode: "basic", refine_denoise: 0.30, refine_sigma: 0.30,
-          refine_sampler: "lcm", refine_scheduler: "linear_quadratic", refine_sigmas: "", refine_seed: -1,
+          refine_sampler: "lcm", refine_scheduler: "linear_quadratic", refine_sigmas: "",
           upscale_method: "learned", upscale_model: String(g.upscale_model || ""),
-          accel: { ...(g.accel || {}), sparse: true, sparse_keep: sla ? 13 : 10,
+          chain_tiled:false, draft_from_final:false, ld_refine_independent:false,
+          accel: { ...(g.accel || {}), attention:"kitchen", veda:false, spark:false, teacache:false, compile:false, sparse: true, sparse_keep: sla ? 13 : 10,
                    sparse_method: sla ? "sla" : "vsa", sparse_start: 0.2 },
         });
       });
       this._setTab = "gen";
       this.toast(sla
-        ? T("🧪 Eros 2 прохода · SLA 13 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает.")
-        : T("🧪 Eros 2 прохода · VSA 10 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает."));
+        ? T("2 прохода · стандартный профиль · SLA 13 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает.")
+        : T("2 прохода · VSA 10 %: LCM/simple 8 → апскейл → linear_quadratic 3 шага, denoise 0,30, разрежение с шага 0,2. Только этот проект; генерацию не запускает."));
     },
 
     /** Sampler Lab: change only the selected arm; preserve the other arm for mixed A/B tests. */
@@ -481,7 +590,14 @@ export function installSettings(Editor, { C, h, ICON }) {
           return h("div", { class: "h3l-row" }, r, v);
         })()) : null,
         this.toggle(T("Veda Sparse Attention (MiniMax H3)"), a.veda, (v) => put({ veda: !!v }), vedaHint, !caps.veda || a.spark),
-        caps.veda ? this.field(T("Предиктор Veda"), predSel) : null,
+        a.veda && caps.veda && !a.spark ? this.field(T("Предиктор Veda"), predSel) : null,
+        a.veda && caps.veda && !a.spark ? h("div",null,
+          h("div",{class:"h3l-lbl"},T("VEDA · защита от вспышек")),
+          h("div",{class:"h3l-row wrap"},
+            ...[["Стабильный","32","32","0,1,49",""],["Качество","48","48","0,1,49",""],["Защита референсов","32","0%","0,1,49",""],["Макс. стабильность","64","0%","0,1,48,49","0"]].map(([label,gen,ref,layers,steps])=>h("button",{type:"button",class:"h3l-btn sm",onclick:()=>put({veda_generated_sparsity:gen,veda_reference_sparsity:ref,veda_full_attention_layers:layers,veda_full_attention_steps:steps})},T(label)))),
+          ...[["veda_generated_sparsity","Generated sparsity"],["veda_reference_sparsity","Reference sparsity"],["veda_full_attention_layers","Full attention layers"],["veda_full_attention_steps","Full attention steps"]].map(([k,label])=>this.field(label,h("input",{class:"h3l-in sm",type:"text",value:a[k],onchange:e=>put({[k]:e.target.value})}))),
+          this.toggle("Verbose",a.veda_verbose,v=>put({veda_verbose:!!v}),T("Диагностика VEDA в консоли")),
+          h("div",{class:"h3l-note"},T("32 — число сохраняемых тайлов, 0% — полное внимание. Слои и шаги нумеруются с 0. Стандарт: 32 / 32 / 0,1,49 / пусто. Другие профили требуют проверки качества."))) : null,
         this.toggle(T("TeaCache (кэш шагов H3)"), a.teacache, (v) => put({ teacache: !!v }), teaHint, !caps.teacache),
         a.teacache && caps.teacache ? this.field(T("порог TeaCache"), thr) : null,
         this.toggle(T("torch.compile"), a.compile, (v) => put({ compile: !!v }), cmpHint, !caps.compile));
@@ -520,8 +636,10 @@ export function installSettings(Editor, { C, h, ICON }) {
         this.toast(T("Отрезок {0}: {1} уже готов. «Ещё дубль» — вариант с новым сидом", i + 1, which === "draft" ? T("черновик") : T("чистовик"))); return;
       }
       this.sel = i;
-      this.generate({ upto: i, only: i, kind });
+      // Luna is a full-size result but NOT the explicit one-pass override.
+      this.generate({ upto: i, only: i, kind: which !== "draft" && this.p.settings.final_mode === "luna" ? "" : kind });
       const [dw, dh] = C.workResolution(this.p.settings, "draft"), [w, hh] = C.resolution(this.p.settings);
+      if (which !== "draft" && this.p.settings.final_mode === "luna") { this.toast("Low Res \u2192 High Res: " + w + "\u00d7" + hh); return; }
       this.toast(which === "draft" ? T("Отрезок {0}: черновик {1}×{2}", i + 1, dw, dh) : two ? T("Отрезок {0}: черновик → чистовик {1}×{2}", i + 1, w, hh) : T("Отрезок {0}: чистовик {1}×{2}", i + 1, w, hh));
     },
     stageTip(which) {
@@ -529,6 +647,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const pp = (k) => { const x = C.passParams(this.p, Math.max(0, this.sel), k); return T("{0} шаг., cfg {1}, {2}/{3}", x.steps, x.cfg, x.sampler, x.scheduler); };
       if (which === "draft") { const [a, b] = C.workResolution(g, "draft"); return T("✎ Черновик только этого клипа: {0}×{1}, {2} («Настройки» → «Этап 1»)", a, b, pp("draft")); }
       const [w, hh] = C.resolution(g);
+      if (g.final_mode === "luna") return "Low Res \u2192 High Res: " + w + "\u00d7" + hh + ", " + pp("full");
       return two ? T("✦ Чистовик только этого клипа: черновик (если нет) → апскейл → доработка σ {0} до {1}×{2}, {3} («Настройки» → «Этап 2»)", g.refine_sigma, w, hh, pp("refine"))
         : T("✦ Чистовик только этого клипа: сразу {0}×{1}, {2} («Настройки» → «Генерация: 1 этап»)", w, hh, pp("full"));
     },
@@ -797,7 +916,7 @@ export function installSettings(Editor, { C, h, ICON }) {
     // ---------------------------------------------------------------- the tab
     generationPresetsPanel() {
       if (!Array.isArray(this._generationPresets)) void this.loadGenerationPresets();
-      const items = this._generationPresets || [], chosen = this._selectedGenerationPreset || "";
+      const items = (this._generationPresets || []).filter(p => C.SHOW_PI_EXPERIMENTS || !Number(p.settings?.piflow_steps)), chosen = this._selectedGenerationPreset || "";
       const select = h("select", { class: "h3l-sel", "aria-label": T("Сохранённые настройки генерации") },
         h("option", { value: "", selected: !items.some((p) => p.id === chosen) },
           items.length ? T("Выберите сохранённый пресет") : T("Нет сохранённых пресетов")),
@@ -857,15 +976,18 @@ export function installSettings(Editor, { C, h, ICON }) {
       const lowhighRequested = Math.trunc(Number(g.lowhigh_low_steps) || 0);
       const lowhighAuto = Math.max(1, Math.min(lowhighTotal - 1, Math.floor(lowhighTotal * 2 / 3 + 0.5)));
       const pendingGenMode = this.pendingGenerationMode();
-      const activeGenMode = g.piflow_steps === 2 && g.final_mode === "full" ? "pi2" : g.piflow_steps === 4 && g.final_mode === "full" ? "pi4" : g.final_mode === "full" ? "full" : g.final_mode === "luna" ? "luna" : "two";
+      const activeGenMode = g.piflow_steps === 2 ? "pi2" : g.piflow_steps === 4 ? "pi4" : g.final_mode === "full" ? "full" : g.final_mode === "luna" ? "luna" : "two";
       const displayedGenMode = pendingGenMode || activeGenMode;
-      const uiPi = displayedGenMode === "pi2" || displayedGenMode === "pi4";
+      const legacyPi = !C.SHOW_PI_EXPERIMENTS && !pendingGenMode && activeGenMode.startsWith("pi");
+      const uiPi = C.SHOW_PI_EXPERIMENTS && (displayedGenMode === "pi2" || displayedGenMode === "pi4");
+      const normalControls = !uiPi && !legacyPi;
       const uiLuna = displayedGenMode === "luna";
-      const uiTwo = displayedGenMode === "two";
+      const uiTwo = displayedGenMode === "two" || displayedGenMode === "eros";
+      const retiredMode = !pendingGenMode && (activeGenMode==="luna" || (activeGenMode==="two" && g.segmented_refine===true));
       const confirmGenMode = () => pendingGenMode ? h("div", { class: "h3l-row wrap" },
         h("span", { class: "h3l-note warn" },
           T("Выбран режим «{0}». Нажмите «Применить», чтобы изменить метод генерации.",
-            pendingGenMode === "full" ? T("1 этап") : pendingGenMode === "two" ? T("2 этапа") : pendingGenMode === "pi2" ? T("pi-H3 · 2 шага") : pendingGenMode === "pi4" ? T("pi-H3 · 4 шага") : "Low Res → High Res")),
+            pendingGenMode === "full" ? T("1 этап") : pendingGenMode === "eros" ? T("2 прохода") : pendingGenMode === "two" ? T("2 этапа") : pendingGenMode === "pi2" ? T("pi-H3 · 2 шага") : pendingGenMode === "pi4" ? T("pi-H3 · 4 шага") : "Low Res → High Res")),
         h("button", { type: "button", class: "h3l-btn sm", onclick: () => this.cancelGenerationMode(), "data-gen-action":"cancel" }, T("Отмена")),
         h("button", { type: "button", class: "h3l-btn primary sm", onclick: () => this.applyGenerationMode(), "data-gen-action":"apply" }, T("Применить"))) : null;
       const lowhighSplit = h("select", { class: "h3l-sel" },
@@ -878,16 +1000,18 @@ export function installSettings(Editor, { C, h, ICON }) {
       const stages = det(T("Генерация"),
         h("div", { class: "h3l-pills" },
           pill(displayedGenMode === "full", T("1 этап"), T("«Сгенерировать» сразу делает {0}×{1}", w, hh), () => this.chooseGenerationMode("full"), "full"),
-          pill(displayedGenMode === "two", T("2 этапа"), T("Черновик {0}×{1} → латентный апскейл и доработка до {2}×{3}; второй проход настраивается ниже", dw, dh, w, hh), () => this.chooseGenerationMode("two"), "two"),
-          pill(displayedGenMode === "luna", "Low Res → High Res", T("Один запуск с настраиваемым разделением шагов и обученным латентным апскейлером"), () => this.chooseGenerationMode("luna"), "luna"),
-          pill(uiPi, T("π pi-H3 · DWD"), T("Эксперимент · только pruned-модель · адаптер DWD, шаги и файл ниже"), () => { if (!uiPi) this.chooseGenerationMode("pi2"); })),
+          pill(uiTwo && !retiredMode, T("2 прохода"), T("Основной двухпроходный режим: черновик → обученный апскейл → доработка. Стандартные параметры: 8+3, LCM, SLA 13%."), () => this.chooseGenerationMode("eros"), "eros"),
+          C.SHOW_PI_EXPERIMENTS ? pill(uiPi, T("π pi-H3 · DWD"), T("pi4 · RGB Recycle + Scene Ref"), () => this.chooseGenerationMode("pi4")) : null),
         confirmGenMode(),
-        h("div", { class: "h3l-note" }, uiPi ? T("pi-H3: одноэтапная генерация, {0} шага(ов), Euler, CFG 1 и расписание pi-Flow задаются автоматически.", displayedGenMode === "pi2" ? 2 : 4)
+        retiredMode ? h("div",{class:"h3l-note warn"},T("Архивный режим сохранён для совместимости. Выберите 2 прохода или 1 этап и нажмите «Применить», чтобы перейти. Старые дубли и кэш не удаляются.")):null,
+        h("div", { class: legacyPi ? "h3l-note warn" : "h3l-note" }, legacyPi
+          ? T("Legacy · pi-H3 ({0} шага). Сохранённые параметры работают как прежде. Выберите обычный режим и нажмите «Применить», чтобы отключить pi. Пятикадровые стыки перейдут на стандартное перекрытие; потребуется пересчёт изменённых отрезков.", g.piflow_steps)
+          : uiPi ? T("pi-H3: одноэтапная генерация, {0} шага(ов), Euler, CFG 1 и расписание pi-Flow задаются автоматически.", displayedGenMode === "pi2" ? 2 : 4)
           : uiLuna ? T("Low Res: {0} шаг(ов), High Res: {1} шаг(ов). Масштаб — доля конечной ширины и высоты; High Res denoise управляет начальной σ второго прохода. Внешние SIGMAS не используются.", lowhighLow, lowhighTotal - lowhighLow)
           : uiTwo ? T("2 этапа: каждый отрезок сначала черновиком {0}×{1}, затем сразу чистовик — апскейл и доработка до {2}×{3} (композиция, движение и звук черновика сохраняются).", dw, dh, w, hh)
           : T("1 этап: каждый отрезок сразу в {0}×{1}.", w, hh)),
-        !uiPi ? h("div", { class: "h3l-note" }, T("Сначала выберите режим выше, затем нажмите «Применить». «Черновик» клипа использует параметры «Прохода 1» ниже.")) : null,
-        displayedGenMode.startsWith("pi") ? h("div", { class: "h3l-note warn" },
+        normalControls ? h("div", { class: "h3l-note" }, T("Сначала выберите режим выше, затем нажмите «Применить». «Черновик» клипа использует параметры «Прохода 1» ниже.")) : null,
+        uiPi ? h("div", { class: "h3l-note warn" },
           T("Экспериментальный pi-H3 DWD: только pruned-модель MiniMax H3, готовые кадры декодирует DWD вместо видео-VAE (видео-VAE остаётся для референсов, аудио-VAE — для звука), final_step_size_scale 0.60. Нужен пресет с pruned-моделью и отключённые входы MODEL, SAMPLER и SIGMAS ноды H3ZeroStudio.")) : null,
         uiPi ? h("div", { class: "h3l-grid2" },
           this.field(T("Шаги pi-H3"), h("div", { class: "h3l-pills" },
@@ -914,32 +1038,55 @@ export function installSettings(Editor, { C, h, ICON }) {
             sel.onchange = () => set("piflow_lora4", sel.value);
             return sel;
           })())) : null,
-        !uiPi ? h("details", { class: "h3l-gen-manage" }, h("summary", null, T("Быстрые сценарии и эксперименты")),
-          h("div", { class: "h3l-row wrap" },
-            h("button", { type: "button", class: "h3l-btn sm",
-              title: T("SelfLift: 4 шага Low Res + 4 High Res; отдельный от двухпроходного HiRes."),
-              onclick: () => this.applyLowHighRecipe() }, T("Low/High 4+4 · 8 шагов")))) : null,
-        !uiPi ? h("div", { class: "h3l-lbl" }, T("Основной проход"), h("em", null, uiTwo ? T("по умолчанию для этапов") : uiLuna ? T("общее число шагов для Low + High") : T("единственный этап"))) : null,
-        !uiPi ? h("div", { class: "h3l-grid3" }, num("steps", T("шаги"), 1, 1, 200), num("cfg", "cfg", 0.1, 0, 30), num("denoise", "denoise", 0.01, 0, 1)) : null,
+        uiPi ? h("div", { class: "h3l-note" }, "PI4: RGB Recycle + Scene Ref. Model / Attention: user selection.") : null,
+        uiPi ? this.toggle(T("pi-H3: RGB overlap (experimental)"),g.piflow_reencode_overlap===true,v=>set("piflow_reencode_overlap",v),T("Encode previous DWD overlap through video VAE; preserve the original audio and pixels. Compare against standard Extend.")) : null,
+        uiPi ? this.field("pi context (experimental)", (() => {
+          const el = h("select", {class:"h3l-sel"}, ...[["off","Off / RGB recycle only"],["taper_noise","Taper noise"],["color_anchor","Color anchor"],["history_anchor","History anchor (old)"],["history_first","History + First (17+1 pilot)"],["wangp_history_window","WanGP History Window (pilot)"],["freq_anchor_h25","Frequency Anchor H25"],["freq_anchor_h50","Frequency Anchor H50"],["freq_anchor_midhigh","Frequency Anchor Mid/High"],["freq_anchor_midhigh_color","Frequency Anchor Mid/High + Color"],["local_anchor_luma","Local Anchor L1 Luma"],["local_anchor_chroma","Local Anchor L2 Luma + Chroma"],["local_anchor_hotspot","Local Anchor L3 + Highlights"],["local_anchor_protect","Local Anchor L4 + Edge Protection"]].map(([value,label]) => h("option",{value,selected:(g.pi_context_prepare||"off")===value},label)));
+          el.onchange=()=>set("pi_context_prepare",el.value);return el;
+        })()) : null,
+        uiPi && g.pi_context_prepare==="history_first" ? h("div",{class:"h3l-note"},"Requires RGB overlap, Keyframe, unlocked Original/Overlap, 1 overlap block, Audio Guide Only, no latent norm. Lab timeline retained.") : null,
+        normalControls ? h("div", { class: "h3l-lbl" }, T("Основной проход"), h("em", null, uiTwo ? T("по умолчанию для этапов") : uiLuna ? T("общее число шагов для Low + High") : T("единственный этап"))) : null,
+        normalControls ? h("div", { class: "h3l-grid3" }, num("steps", T("шаги"), 1, 1, 200), num("cfg", "cfg", 0.1, 0, 30), num("denoise", "denoise", 0.01, 0, 1)) : null,
         uiLuna ? h("div", { class: "h3l-grid3" },
           this.field(T("Шаги Low / High"), lowhighSplit),
           num("lowhigh_scale", T("Масштаб Low Res"), 0.01, 0.25, 1),
           num("lowhigh_denoise", T("Denoise High Res"), 0.01, 0.10, 1)) : null,
+        uiLuna ? this.field("High Res mode",(() => {
+          const el=h("select",{class:"h3l-sel"},...[["split","Split (original)"],["clean","Clean Refine (keep audio)"],["tiled","Tiled Refine (DENO, experimental)"]].map(([value,label])=>h("option",{value,selected:(g.high_mode||"split")===value},label)));
+          el.onchange=()=>set("high_mode",el.value);return el;
+        })()) : null,
+        uiLuna && g.high_mode==="tiled" ? h("div",{class:"h3l-grid2"},num("tile_width","Tile width (px)",32,256,8192),num("tile_height","Tile height (px)",32,256,8192),num("tile_overlap_x","Overlap X (px)",32,32,4096),num("tile_overlap_y","Overlap Y (px)",32,32,4096)) : null,
+        uiLuna && g.high_mode==="tiled" ? h("div",{class:"h3l-note"},"DENO: Euler / CFG 1; audio frozen; no external sampler or pi-H3.") : null,
+        (uiLuna&&g.high_mode==="tiled"||uiTwo&&g.chain_tiled) ? this.field("Tile VRAM class",h("div",{class:"h3l-row wrap"},
+          h("select",{class:"h3l-sel",onchange:e=>set("motion_tile_vram",Number(e.target.value))},...[0,16,24,32].map(v=>h("option",{value:v,selected:Number(g.motion_tile_vram||0)===v},v?String(v)+" GB (heuristic)":"Manual"))),
+          h("button",{type:"button",class:"h3l-btn sm",onclick:async()=>{
+            try{
+              const info=await this.host.get("/system_stats");
+              const gpu=(info?.devices||[]).find(x=>x.type==="cuda");
+              const n=Number(gpu?.vram_total)/2**30;
+              if(!Number.isFinite(n)||n<15)throw new Error("No supported active CUDA device (16 GB class or greater)");
+              const size=n>=31?32:n>=23?24:16;
+              set("motion_tile_vram",size);
+              this.toast?.("Tile preset: "+size+" GB ("+gpu.name+")");
+            }catch(e){this.toast?.(String(e.message||e),true);}
+          }},"Auto GPU"))) : null,
+        this.toggle("Unload text encoder after conditioning",g.unload_text_encoder===true,v=>set("unload_text_encoder",v)),
         uiLuna ? this.toggle(T("Эксперимент: Karras ρ=7 для High Res"), g.high_sigma_schedule === "karras7",
           (v) => set("high_sigma_schedule", v ? "karras7" : "default"),
           T("Меняет интервалы тех же шагов High Res. Ускорение и улучшение качества не подтверждены; обычный режим рекомендуется.")) : null,
-        !uiPi ? h("div", { class: "h3l-grid2" }, sel("sampler", T("сэмплер"), smp),
+        normalControls ? h("div", { class: "h3l-grid2" }, sel("sampler", T("сэмплер"), smp),
           this.field(T("расписание"), this.schedSel(g.scheduler, sch, (v) => set("scheduler", v),
             { value: g.sigmas, onch: (t) => set("sigmas", t, { coalesce: "sigmas", render: "none" }) }))) : null,
         uiPi ? h("details", { class: "h3l-gen-manage" }, h("summary", null, T("Дополнительно · shift видео/аудио")),
           h("div", { class: "h3l-note" }, T("Shift применяется к модели до pi-Flow Scheduler. Менять только для осознанных экспериментов.")),
           h("div", { class: "h3l-grid2" }, num("shift_video", T("shift видео"), 0.1, 0, 100), num("shift_audio", T("shift аудио"), 0.1, 0.01, 100)))
-          : h("div", { class: "h3l-grid2" }, num("shift_video", T("shift видео"), 0.1, 0, 100), num("shift_audio", T("shift аудио"), 0.1, 0.01, 100)),
-        !uiPi ? h("div", { class: "h3l-note" }, T("Turbo LoRA Ref2VA: 4 шага, cfg 1. Без LoRA — ~20 шагов. shift видео 0 — расписание модели. fps — всегда 24 (H3). LCM даёт лучший звук, но слабее движение и картинку.")) : null);
+          : legacyPi ? null : h("div", { class: "h3l-grid2" }, num("shift_video", T("shift видео"), 0.1, 0, 100), num("shift_audio", T("shift аудио"), 0.1, 0.01, 100)),
+        normalControls ? h("div", { class: "h3l-note" }, T("Turbo LoRA Ref2VA: 4 шага, cfg 1. Без LoRA — ~20 шагов. shift видео 0 — расписание модели. fps — всегда 24 (H3). LCM даёт лучший звук, но слабее движение и картинку.")) : null);
       const scale = h("select", { class: "h3l-sel" }, C.DRAFT_SCALES.map((k) => { const [a, b] = C.workResolution({ ...g, quality: "draft", draft_scale: k }, "draft"); return h("option", { value: k, selected: Number(g.draft_scale) === k }, T("{0} Мп · {1}×{2} ({3}%)", (a * b / 1e6).toFixed(2), a, b, Math.round(k * 100))); }));
       scale.onchange = () => set("draft_scale", Number(scale.value));
+      const segmentedOn = retiredMode && g.segmented_refine === true;
       const st1 = det(T("Черновик = Проход 1"),
-        this.field(T("Размер"), scale),
+        segmentedOn ? h("div",{class:"h3l-note"},T("Архивный Segmented HiRes: {0}×{1} ({2} Мп). Для изменения режима выберите 2 прохода.",dw,dh,(dw*dh/1e6).toFixed(3))) : this.field(T("Размер"), scale),
         h("div", { class: "h3l-grid2" }, num("draft_steps", T("шаги"), 1, 0, 200, String(g.steps)), num("draft_cfg", "cfg", 0.1, 0, 30, String(g.cfg))),
         h("div", { class: "h3l-grid2" }, sel("draft_sampler", T("сэмплер"), smp, g.sampler),
           this.field(T("расписание"), this.schedSel(g.draft_scheduler, sch, (v) => set("draft_scheduler", v),
@@ -963,7 +1110,7 @@ export function installSettings(Editor, { C, h, ICON }) {
         ...upscaleOptions.map((n) => h("option", { value: n, selected: n === currentUpscale },
           (n.includes("2d_conv") ? "2D · " : n.includes("3d_conv") ? "3D · " : "") + n)));
       upscaleSel.onchange = () => set("upscale_model", upscaleSel.value);
-      const st2 = det(T("HiRes · Проход 2 — доработка"),
+      const st2 = det(T("Проход 2 — доработка"),
         this.field(T("Алгоритм расписания второго прохода"), modeSel),
         h("div", { class: "h3l-grid2" },
           g.refine_schedule_mode === "basic"
@@ -975,6 +1122,8 @@ export function installSettings(Editor, { C, h, ICON }) {
             { value: g.refine_sigmas, onch: (t) => set("refine_sigmas", t, { coalesce: "rsigmas", render: "none" }) },
             T("как основной · {0}", g.scheduler)))),
         h("div", { class: "h3l-grid2" }, num("refine_cfg", "cfg", 0.1, 0, 30, String(g.cfg)), h("div")),
+        this.toggle("Chain Tiled Refine (experimental)",g.chain_tiled===true,v=>set("chain_tiled",v),"Refine cached drafts sequentially, keep preceding high-resolution overlap and original audio; Euler CFG 1, DENO required."),
+        g.chain_tiled ? h("div",{class:"h3l-grid2"},num("tile_width","Tile width (px)",32,256,8192),num("tile_height","Tile height (px)",32,256,8192),num("tile_overlap_x","Overlap X (px)",32,32,4096),num("tile_overlap_y","Overlap Y (px)",32,32,4096)) : null,
         h("div", { class: "h3l-grid2" },
           num("refine_seed", T("Сид чистовика (-1 = как черновик)"), 1, -1, Number.MAX_SAFE_INTEGER),
           h("div", { class: "h3l-row wrap" },
@@ -1000,25 +1149,27 @@ export function installSettings(Editor, { C, h, ICON }) {
           ? h("div", { class: "h3l-note warn" }, T("Важно: Denoise 0,30 — доля расписания, НЕ σ 0,30. Из-за H3 shift фактическая стартовая σ может быть значительно выше; точное значение появится в логе перед генерацией."))
           : null);
       // Stock and independent HiRes now share the controls above; no duplicate forms or sidebar tabs.
-      const hiresAdvanced = det(T("2 этапа · параметры и профили"),
+      const hiresAdvanced = det(T("2 прохода · дополнительные профили"),
         h("div", { class: "h3l-note" }, T("2 этапа: готовый черновик → обученный латентный 3D-апскейл → новая доработка видео. Сэмплер, расписание, шаги и CFG настраиваются отдельно для каждого прохода ниже.")),
         h("div", { class: "h3l-row wrap" },
           h("button", { type: "button", class: "h3l-btn primary sm",
-            title: T("Применить проверенный профиль №1: 8+3 шага, Euler/beta57 на обоих проходах, BasicScheduler denoise 0,30. Меняет только настройки текущего проекта; генерацию не запускает."),
-            onclick: () => this.applyHiResWinner(1), "data-hires-preset":"1" }, T("★ Рекомендуемые параметры"))),
+            title: T("Стандартный профиль: LCM/simple 8 → LCM/linear_quadratic 3, BasicScheduler denoise 0,30; SLA 13%, старт 0,2."),
+            onclick: () => this.applyErosMain(), "data-hires-preset":"eros" }, T("★ Стандартные параметры · 8+3")),
+          h("button",{type:"button",class:"h3l-btn sm",onclick:()=>this.applyErosFast(),"data-hires-preset":"eros-fast",title:T("Быстрый профиль: 4+2, LCM/simple → LCM/linear_quadratic, denoise 0,30, SLA 13% со старта 0,2.")},T("Быстрый профиль 4+2"))),
         h("details", { class: "h3l-gen-manage" },
-          h("summary", null, T("🧪 Тестовый режим · Eros 2 прохода (турбо)")),
-          h("div", { class: "h3l-note" }, T("Рецепт из графа ErosMax: черновик 8 шагов LCM/simple на низком разрешении → обученный латентный апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде. Звук берётся из первого прохода, разрежение начинается с 20 % расписания. Резкость второго прохода зависит от разрежения: для сравнения с плотным вниманием выключите VSA в «Ускорении».")),
+          h("summary", null, T("Варианты разреженного внимания")),
+          h("div", { class: "h3l-note" }, T("Стандартный профиль: черновик 8 шагов LCM/simple на низком разрешении → обученный латентный апскейл → 3 шага linear_quadratic при denoise 0,30 на том же сиде. Звук берётся из первого прохода, разрежение начинается с 20 % расписания. Резкость второго прохода зависит от разрежения: для сравнения с плотным вниманием выключите VSA в «Ускорении».")),
           h("div", { class: "h3l-row wrap" },
             h("button", { type: "button", class: "h3l-btn sm",
               title: T("LCM/simple 8 шагов → 3 шага linear_quadratic при denoise 0,30; VSA 10 %, старт с 0,2; черновик 55 %."),
-              onclick: () => this.applyErosProfile(false) }, T("Eros · VSA 10 %")),
+              onclick: () => this.applyErosProfile(false) }, T("VSA 10 %")),
             h("button", { type: "button", class: "h3l-btn sm",
               title: T("То же расписание с SLA 13 %: обученный выбор блоков внимания (нужен Triton)."),
-              onclick: () => this.applyErosProfile(true) }, T("Eros · SLA 13 %"))),
+              onclick: () => this.applyErosProfile(true) }, T("SLA 13 %"))),
           h("div", { class: "h3l-note" }, T("Для 1.0 Мп кадра 4:3 (1184×896) процент черновика 55 % даёт ~0.3 Мп в первом проходе — как в исходном графе."))),
         h("details", { class: "h3l-gen-manage" },
-          h("summary", null, T("Альтернативный профиль")),
+          h("summary", null, T("Альтернативные профили HiRes")),
+          h("button",{type:"button",class:"h3l-btn sm",onclick:()=>this.applyHiResWinner(1),"data-hires-preset":"1"},T("HiRes 8+3 · Euler/beta57")),
           h("button", { type: "button", class: "h3l-btn sm",
             title: T("8 шагов Euler/beta57 → 3 шага ER-SDE/simple; BasicScheduler denoise 0,30; масштаб основы 55%."),
             onclick: () => this.applyHiResWinner(2), "data-hires-preset":"2" }, T("Результат №2 · Другая комбинация"))),
@@ -1041,54 +1192,56 @@ export function installSettings(Editor, { C, h, ICON }) {
         const sp = () => r.style.setProperty("--p", ((r.value - 0.1) / 0.9 * 100) + "%"); sp();
         r.oninput = () => { sp(); v.textContent = T("{0} с", Number(r.value).toFixed(2)); set("audio_xfade_sec", Number(r.value), { coalesce: "xf", render: "none" }); };
         return h("div", { class: "h3l-row" }, r, v); })();
+      const extGroup=(label,...kids)=>h("details",{class:"h3l-gen-manage"},h("summary",null,T(label)),...kids);
+      const nativeExt=["lf_protected","lf_guide"].includes(g.continuation_method);
+      const nativePi=["lf_pi_protected","lf_pi_guide"].includes(g.continuation_method);
+      const chooseNative=(mode)=>this.mutate(p=>{
+        p.settings.settings_scope="project";
+        this.leaveLegacyPi(p);
+        Object.assign(p.settings,{continuation_method:mode,context_carry:"latent",lock_overlap:true,legacy_continuation:false,video_ramp_frames:0,latent_norm:"off",anchor:0,ld_context:"off",motion_masked_hold:false,motion_drop:0,motion_sparse_after:0,chain_tiled:false,draft_from_final:false,audio_context_sec:0,motion_decode_context:0,motion_disk_decode:false});
+        if(p.settings.final_mode==="luna")p.settings.final_mode="full";
+      });
+      const autoIndex=this.sel;
+      const autoSeg=this.p.segments[autoIndex];
+      const autoPrev=this.p.segments[autoIndex-1];
+      const autoReady=g.continuation_method==="lf_guide" && g.final_mode==="full" && !g.piflow_steps && autoIndex>0 && autoSeg?.link==="extend" && !autoSeg.pin && !autoSeg.freeze && !autoSeg.locked && !autoSeg.result && !autoSeg.takes?.length && !!autoPrev?.result?.key && !this.isStale(autoIndex-1) && !this.run.active;
+      const autoResolve=async(profile)=>{
+        if(!autoReady||this._lfAutoBusy)return;
+        this._lfAutoBusy=true;
+        const before=JSON.stringify(this.p);
+        try{
+          const answer=await this.host.call("/h3lab/lf_auto_resolve",{project:JSON.parse(before),index:autoIndex,profile});
+          if(this.run.active||JSON.stringify(this.p)!==before)throw new Error(T("Проект изменился во время анализа; повторите расчёт."));
+          this.mutate(p=>Object.assign(p.segments[autoIndex],answer.segment));
+          this.toast(T("AUTO {0}: стык {1}, перекрытие {2} кадр.",profile,autoIndex+1,answer.report.selected_frames));
+        }catch(e){this.toast(T("Не удалось рассчитать AUTO: ")+(e.message||e),true);}
+        finally{this._lfAutoBusy=false;}
+      };
       const ext = det(T("Продление и звук"),
-        h("div", { class: "h3l-note" }, T("Перекрытие при продлении: 22 кадра (1 блок) — измерено как лучшее (39 и 56 дают просадку на стыке); настройка конкретного стыка — в карточке отрезка.")),
-        h("details", { class: "h3l-gen-manage" }, h("summary", null, T("Дополнительно · перекрытие по умолчанию")),
-          this.field(T("Перекрытие при продлении (по умолчанию)"), ovSel)),
-        this.field(T("Звук: контекст прошлого отрезка"), acSel),
-        this.toggle(T("Эксперимент · закрепить ОДИН голос"), g.self_anchor_voice === true,
-          (v) => set("self_anchor_voice", v),
-          T("Только для одного говорящего с чистой сольной репликой в начале сцены. Если голосов два или больше, выключите автоякорь и задайте аудиореференс каждому персонажу отдельно. Для 1 этапа и Low/High: первый голос становится <Audio 1> в последующих продолжениях. Нужна модель REF2VA. Ручные аудиореференсы приоритетнее. FLF и независимый второй проход не поддерживаются.")),
-        ...(g.self_anchor_voice === true ? [h("div", { class: "h3l-note warn" },
-          T("Автоякорь НЕ разделяет голоса. Если в первом отрезке говорят несколько персонажей, отключите эту функцию и используйте отдельный голосовой референс в карточке каждого персонажа."))] : []),
-        this.field(T("Способ продолжения видео"), h("div", { class: "h3l-pills" },
-          pill(g.continuation_method === "h3studio", "h3studio", T("Studio · цвет Lab"), () => { set("continuation_method", "h3studio"); set("lock_overlap", true); }),
-          pill(g.continuation_method === "protected", "protected", T("PROTECTED · латентный контекст"), () => { set("continuation_method", "protected"); set("lock_overlap", true); }),
-          pill(g.continuation_method === "overlap", "overlap", T("Оригинальный"), () => set("continuation_method", "overlap")))),
-        h("div", { class: "h3l-note" }, T("Studio выбран по умолчанию: на реальном стыке с человеком шаг люмы ×0.8–1.1 и дрейф тона вдвое меньше, чем у PROTECTED. PROTECTED и Оригинальный оставлены для старых проектов.")),
-        (() => { const r = h("input", { class: "h3l-range", type: "range", min: 0, max: 1, step: 0.05, value: g.anchor ?? 0 });
-          const v = h("div", { class: "h3l-val" }, Number(g.anchor ?? 0) > 0 ? T("сила {0}", Number(g.anchor).toFixed(2)) : T("выключен"));
-          r.oninput = () => { v.textContent = Number(r.value) > 0 ? T("сила {0}", Number(r.value).toFixed(2)) : T("выключен"); set("anchor", Number(r.value), { coalesce: "anchor", render: "none" }); };
-          return this.field(T("Якорь низкого разрешения"), h("div", { class: "h3l-row" }, r, v)); })(),
-        h("div", { class: "h3l-note" }, T("Возвращает латент каждого продолжения к первому отрезку цепочки: на длинных цепочках (40+ отрезков) картинка больше не уползает по яркости и тону. Новая сцена начинает свой отсчёт. 0 — выключено.")),
-        this.toggle(T("Фиксировать перекрытие"), g.lock_overlap, (v) => set("lock_overlap", v), T("Кадры перекрытия берутся из готового предыдущего отрезка")),
-        this.field(T("Видеорампа перехода (эксперимент)"), (() => {
-          const sel = h("select", { class: "h3l-sel", title: T("Конец зафиксированного перекрытия постепенно размораживается: модель может пересобрать переход вместо жёсткой склейки") },
-            [0, 4, 8, 12, 16, 20].map((v) => h("option", { value: v, selected: Number(g.video_ramp_frames || 0) === v },
-              v ? T("{0} кадр. перекрытия размораживается", v) : T("выкл · жёсткое перекрытие"))));
-          sel.onchange = () => set("video_ramp_frames", Number(sel.value));
-          return sel;
-        })()),
-        h("div", { class: "h3l-note" }, T("Рампа ослабляет фиксацию конца перекрытия: стык может стать мягче, но есть риск артефакта на шве — проверяйте на своём материале. 0 = как раньше.")),
-        h("div", { class: "h3l-lbl" }, T("Маска замены персонажа"), h("em", null, T("только для отрезков с заменой"))),
-        h("div", { class: "h3l-grid2" },
-          num("swap_expand", T("Расширение маски, px"), 1, 0, 64),
-          num("swap_feather", T("Мягкий край, px"), 1, 0, 48)),
-        h("div", { class: "h3l-grid2" },
-          num("swap_temporal_expand", T("Объединение по кадрам"), 1, 0, 8),
-          this.toggle(T("Заливать дырки внутри силуэта"), g.swap_fill_holes !== false,
-            (v) => set("swap_fill_holes", !!v), T("Очки, промежутки между руками: без заливки они попадут в замену."))),
-        h("div", { class: "h3l-note" }, T("Расширение добавляет исходный контур к маске, мягкий край прячет стык вклейки, объединение по кадрам ловит быстрое движение. Значения по умолчанию — из проверенного воркфлоу.")),
-        ...(g.continuation_method !== "overlap" ? [] : [this.toggle(T("Последний кадр как <Picture N>"), g.continuity_ref, (v) => set("continuity_ref", v), T("Последний кадр предыдущего отрезка — референс"))]),
-        h("div", null, h("div", { class: "h3l-lbl" }, T("Фраза-продолжение"), h("em", null, T("{n} — номер картинки")),
-          this.peButton(() => ({ title: T("Фраза-продолжение (последний кадр прошлого отрезка)"), value: this.p.settings.continuity_phrase ?? "", ctx: { kind: "phrase" }, apply: (t) => { phrase.value = t; set("continuity_phrase", t); } }))), phrase),
-        this.field(T("Размер референсов"), h("div", { class: "h3l-pills" }, pill(g.ref_size === "match", "match", T("быстрее"), () => set("ref_size", "match")), pill(g.ref_size === "max", "max 2048", T("точнее"), () => set("ref_size", "max")))),
-        h("div", { class: "h3l-lbl" }, T("Звук на стыках"), h("em", null, T("под клипами дорожки не применяется"))),
+        h("div",{class:"h3l-lbl"},T("Способ продолжения видео")),
+        h("div",{class:"h3l-pills"},
+          pill(g.continuation_method==="lf_protected","Protected",T("Нативная маска: фиксирует хвост предыдущего отрезка"),()=>chooseNative("lf_protected")),
+          pill(g.continuation_method==="lf_guide","Guide",T("Скрытый префикс пересэмплируется с латентным ориентиром"),()=>chooseNative("lf_guide"))),
+        nativeExt?h("div",{class:"h3l-note"},T("Ref2VA · исходные референсы · нативное AV-перекрытие. Для ручного режима начните с 22 кадров.")):null,
+        nativePi?h("div",{class:"h3l-note warn"},T("Активна тестовая ветка pi-Flow. Выбор обычного режима продления отключит pi.")):null,
+        !nativeExt&&!nativePi?h("div",{class:"h3l-note warn"},T("Текущий архивный способ: {0}. Настройки сохранены. Для Ref2VA доступны проверенные режимы продления.",g.continuation_method)):null,
+        this.field(T("Ручное перекрытие по умолчанию"),ovSel),
+        h("div",{class:"h3l-note"},T("Перекрытие отдельного стыка задаётся в карточке отрезка. Изменение значения по умолчанию не заменяет ручные настройки отрезков.")),
+        h("div",{class:"h3l-lbl"},T("AUTO · выбранный стык")),
+        h("div",{class:"h3l-row wrap"},
+          h("button",{type:"button",class:"h3l-btn sm",disabled:!autoReady,onclick:()=>autoResolve("balanced"),title:"5 / 22 / 39"},T("AUTO Balanced")),
+          h("button",{type:"button",class:"h3l-btn sm",disabled:!autoReady,onclick:()=>autoResolve("safe"),title:"22 / 39 / 56"},T("AUTO Safe"))),
+        h("div",{class:"h3l-note"},autoReady?T("Анализирует AV-латенты предыдущего готового отрезка и подбирает перекрытие. Длительность видимой части не меняется."):T("Для AUTO выберите Guide, 1 этап, новый отрезок-продолжение после готового неизменённого отрезка. Расчёт выполняется перед генерацией выбранного стыка; не для всей очереди сразу.")),
+        autoSeg?.lf_auto_profile?h("div",{class:"h3l-note"},T("Последний расчёт AUTO: {0}",autoSeg.lf_auto_profile)):null,
+        h("div",{class:"h3l-lbl"},T("Непрерывность звука"),h("em",null,T("для генерируемого звука"))),
+        h("div",{class:"h3l-note"},T("Зафиксированная аудиодорожка остаётся приоритетной. Продление звука не заменяет отдельные голосовые референсы персонажей.")),
         this.toggle(T("Продолжать звук прошлого отрезка"), g.audio_seam_lock, (v) => set("audio_seam_lock", v), T("Аудио-латент перекрытия фиксируется хвостом предыдущего отрезка")),
         this.toggle(T("Кроссфейд на стыке"), g.audio_xfade, (v) => set("audio_xfade", v), T("Различный звук — плавный переход внутри перекрытия; тот же звук — короткая склейка без провала")),
         xf,
         this.toggle(T("Выравнивать громкость на стыке"), g.audio_match, (v) => set("audio_match", v), T("RMS у стыка, до ±6 дБ, возврат за 2 с")),
         this.toggle(T("Убирать щелчки на склейках"), g.audio_declick !== false, (v) => set("audio_declick", v), T("Жёсткие склейки звука (новая сцена, футаж, края экспорта и обрезки): плавное затухание ~5 мс с каждой стороны вместо щелчка")),
+        extGroup("Дополнительно · звук",
+          this.field(T("Контекст прошлого звука"),acSel),
         this.field(T("Громкость фильма"), (() => {
           const modes = [[ "off", "off" ], [ "peak", "peak −1 dB" ], [ "lufs-14", "−14 LUFS" ], [ "lufs-16", "−16 LUFS" ], [ "lufs-18", "−18 LUFS" ]];
           const cur = String(g.audio_normalize || "off");
@@ -1113,7 +1266,25 @@ export function installSettings(Editor, { C, h, ICON }) {
         })()),
         h("div", { class: "h3l-note" }, T("Спектральный гейт вычитает ровный фон по частотам: light — мягко, medium — для шумных исходников, strong — агрессивно (на музыке слышны артефакты). Работает на итоговом миксе до гейта в паузах и нормализации")),
         this.toggle(T("Лимитер пиков"), g.audio_limiter !== false, (v) => set("audio_limiter", !!v),
-          T("Мягко опускает только то, что выше −1 dB, с отпусканием ~80 мс — вместо общего понижения всего фильма из-за одного горячего пика")),
+          T("Мягко опускает только то, что выше −1 dB, с отпусканием ~80 мс — вместо общего понижения всего фильма из-за одного горячего пика"))),
+        h("div",{class:"h3l-lbl"},T("Стабилизация цвета сцены")),
+        this.toggle(T("Стабилизация по первому отрезку"),g.scene_palette_anchor!==false,v=>set("scene_palette_anchor",!!v),
+          T("Фиксированный эталон яркости и контраста RGB первого отрезка. Новый Cut сбрасывает эталон. Включено по умолчанию для обычной генерации; pi-Flow и архивный Studio не затрагиваются.")),
+        g.scene_palette_anchor!==false?(()=>{const r=h("input",{class:"h3l-range",type:"range",min:0,max:1,step:.05,value:g.scene_palette_strength??.5});
+          const v=h("div",{class:"h3l-val"},Number(r.value).toFixed(2));
+          r.oninput=()=>{v.textContent=Number(r.value).toFixed(2);set("scene_palette_strength",Number(r.value),{coalesce:"scenePalette",render:"none"});};
+          return this.field(T("Сила коррекции"),h("div",{class:"h3l-row"},r,v));})():null,
+        h("div",{class:"h3l-note"},T("Обрабатывает RGB черновика и финала независимо, без изменения AV-латентов. Изменение силы меняет ключи кэша новых дублей. Старые закреплённые дубли остаются как есть.")),
+        extGroup("Эксперименты · Geiru",
+          h("div",{class:"h3l-note"},T("Тестовые режимы. Требуется внешний Geiru Context Suite и перезапуск. Один проход, без VEDA / sparse и DWD. Все выключены по умолчанию.")),
+          this.toggle(T("Keystone · латент начала сцены"),g.geiru_anchor===true,v=>set("geiru_anchor",!!v),T("Protected / Non-DWD Protected: скрытый первый латент заменяется эталоном начала текущей сцены; AV-перекрытие восстанавливается после семплинга.")),
+          g.geiru_anchor?num("geiru_balance",T("Keystone Attention (1 = off)"),1,1,30):null,
+          g.geiru_anchor?num("geiru_late_step",T("Late Lock · шаг (0 = сразу)"),1,0,199):null,
+          num("geiru_noise",T("Context Noise (0 = off)"),.05,0,1),
+          this.toggle(T("Hybrid Windows"),g.geiru_hybrid===true,v=>set("geiru_hybrid",!!v),T("Отдельный длинный Ref2VA-отрезок без Extend; обычный Turbo. Сначала последовательные окна, потом смешанные шаги.")),
+          g.geiru_hybrid?h("div",{class:"h3l-grid2"},num("geiru_window",T("Окно, кадры"),17,22,684),num("geiru_window_overlap",T("Перекрытие, кадры"),17,5,667),num("geiru_switch_step",T("Шаг переключения"),1,1,199)):null,
+          h("div",{class:"h3l-note"},T("Side-by-Side: отдельный ComfyUI workflow в папке H3ZeroStudio Lab Experiments. Не заменяет существующий SAM/YOLO Swap."))),
+        extGroup("Дополнительно · цвет на стыках",
         h("div", { class: "h3l-lbl" }, T("Картинка на стыках"), h("em", null, T("только готовые кадры — кэш и дубли не меняются"))),
         ...(g.continuation_method === "h3studio"
           ? [h("div", { class: "h3l-note" }, T("Studio: цветовая коррекция в Lab с привязкой к первому отрезку, выравнивание RGB по перекрытию и сглаживание перехода. Обычное выравнивание цвета в этом режиме не применяется."))]
@@ -1122,8 +1293,74 @@ export function installSettings(Editor, { C, h, ICON }) {
              g.level_lock !== false ? (() => { const r = h("input", { class: "h3l-range", type: "range", min: 2, max: 48, step: 1, value: g.level_lock_frames ?? 12 });
                const v = h("div", { class: "h3l-val" }, T("{0} кадр.", g.level_lock_frames ?? 12));
                r.oninput = () => { v.textContent = T("{0} кадр.", r.value); set("level_lock_frames", Number(r.value), { coalesce: "lvl", render: "none" }); };
-               return this.field(T("Окно перехода (каждая сторона)"), h("div", { class: "h3l-row" }, r, v)); })() : null]));
+               return this.field(T("Окно перехода (каждая сторона)"), h("div", { class: "h3l-row" }, r, v)); })() : null])),
+        extGroup("Замена персонажа",
+        h("div", { class: "h3l-lbl" }, T("Маска замены персонажа"), h("em", null, T("только для отрезков с заменой"))),
+        h("div", { class: "h3l-grid2" },
+          num("swap_expand", T("Расширение маски, px"), 1, 0, 64),
+          num("swap_feather", T("Мягкий край, px"), 1, 0, 48)),
+        h("div", { class: "h3l-grid2" },
+          num("swap_temporal_expand", T("Объединение по кадрам"), 1, 0, 8),
+          this.toggle(T("Заливать дырки внутри силуэта"), g.swap_fill_holes !== false,
+            (v) => set("swap_fill_holes", !!v), T("Очки, промежутки между руками: без заливки они попадут в замену."))),
+        h("div", { class: "h3l-note" }, T("Расширение добавляет исходный контур к маске, мягкий край прячет стык вклейки, объединение по кадрам ловит быстрое движение. Значения по умолчанию — из проверенного воркфлоу."))),
+        extGroup("Архивные способы и эксперименты",
+          h("div",{class:"h3l-pills"},
+            pill(g.continuation_method==="h3studio","Studio · Lab",T("Архивный режим цветокоррекции"),()=>{set("continuation_method","h3studio");set("lock_overlap",true);}),
+            pill(g.continuation_method==="overlap",T("Оригинальный"),T("Совместимость старых проектов"),()=>set("continuation_method","overlap"))),
+          nativeExt||nativePi?h("div",{class:"h3l-note"},T("Контекстные эксперименты недоступны вместе с нативным продлением. Для их настройки выберите архивный способ.")):h("div",null,
+        this.toggle("Geiru tail +17 (experimental)",g.motion_drop===true,v=>set("motion_drop",v),"Generate one extra H3 cycle before an Extend, crop it from the AV latent. Timeline stays unchanged; extra tokens required."),
+        this.toggle("Masked Hold (experimental)",g.motion_masked_hold===true,v=>set("motion_masked_hold",v),"Native video denoise mask instead of duplicate pinned video keyframes; exact kept overlap."),
+        this.toggle("Disk Decode (resume, experimental)",g.motion_disk_decode===true,v=>set("motion_disk_decode",v),"Decode one temporal chunk at a time into a disk-mapped float32 cache; resume committed chunks. Uses extra disk space."),
+        this.field("Sparse Hold: dense frames after join",h("select",{class:"h3l-sel",onchange:e=>set("motion_sparse_after",Number(e.target.value))},...[0,12,24,48,72,120].map(v=>h("option",{value:v,selected:Number(g.motion_sparse_after||0)===v},v?String(v)+" frames (SOL/SLA only)":"Off")))),
+        this.field("VAE context pre-roll",h("select",{class:"h3l-sel",onchange:e=>set("motion_decode_context",Number(e.target.value))},...[0,1,2].map(v=>h("option",{value:v,selected:Number(g.motion_decode_context||0)===v},v?String(v*17)+" frames (experimental)":"Off")))),
+        this.toggle(T("Эксперимент · закрепить ОДИН голос"), g.self_anchor_voice === true,
+          (v) => set("self_anchor_voice", v),
+          T("Только для одного говорящего с чистой сольной репликой в начале сцены. Если голосов два или больше, выключите автоякорь и задайте аудиореференс каждому персонажу отдельно. Для 1 этапа и Low/High: первый голос становится <Audio 1> в последующих продолжениях. Нужна модель REF2VA. Ручные аудиореференсы приоритетнее. FLF и независимый второй проход не поддерживаются.")),
+        ...(g.self_anchor_voice === true ? [h("div", { class: "h3l-note warn" },
+          T("Автоякорь НЕ разделяет голоса. Если в первом отрезке говорят несколько персонажей, отключите эту функцию и используйте отдельный голосовой референс в карточке каждого персонажа."))] : []),
+        this.field("LD Motion Context (experimental)",h("select",{class:"h3l-sel",onchange:e=>set("ld_context",e.target.value)},
+          ...[["off","Off"],["native","LD Native (conditioning)"],["shifted","LD Shifted + seam anchor"]].map(([v,label])=>h("option",{value:v,selected:(g.ld_context||"off")===v},label)))),
+        this.toggle("LD independent Pass 2",g.ld_refine_independent===true,v=>set("ld_refine_independent",v),"Refine current draft only. No previous final latent."),
+        ...(g.ld_context&&g.ld_context!=="off"?[
+          num("ld_audio_frames","LD audio context (frames)",1,0,192),
+          ...(g.ld_context==="shifted"?[num("ld_shift_blocks","LD shift (17-frame blocks)",1,1,4)]:[]),
+          num("ld_anchor_strength","LD scene latent statistics anchor",0.05,0,1),
+          h("div",{class:"h3l-note warn"},"Pilot: use Original / Overlap, disable Lock Overlap, last-frame Picture, legacy anchor, Masked Hold and other context experiments. Ref2VA only. Low/High (Luna) is not supported.")
+        ]:[]),
+        (() => { const r = h("input", { class: "h3l-range", type: "range", min: 0, max: 1, step: 0.05, value: g.anchor ?? 0 });
+          const v = h("div", { class: "h3l-val" }, Number(g.anchor ?? 0) > 0 ? T("сила {0}", Number(g.anchor).toFixed(2)) : T("выключен"));
+          r.oninput = () => { v.textContent = Number(r.value) > 0 ? T("сила {0}", Number(r.value).toFixed(2)) : T("выключен"); set("anchor", Number(r.value), { coalesce: "anchor", render: "none" }); };
+          return this.field(T("Якорь низкого разрешения"), h("div", { class: "h3l-row" }, r, v)); })(),
+        h("div", { class: "h3l-note" }, T("Возвращает латент каждого продолжения к первому отрезку цепочки: на длинных цепочках (40+ отрезков) картинка больше не уползает по яркости и тону. Новая сцена начинает свой отсчёт. 0 — выключено.")),
+        this.toggle(T("Фиксировать перекрытие"), g.lock_overlap, (v) => set("lock_overlap", v), T("Кадры перекрытия берутся из готового предыдущего отрезка")),
+        this.field(T("Видеорампа перехода (эксперимент)"), (() => {
+          const sel = h("select", { class: "h3l-sel", title: T("Конец зафиксированного перекрытия постепенно размораживается: модель может пересобрать переход вместо жёсткой склейки") },
+            [0, 4, 8, 12, 16, 20].map((v) => h("option", { value: v, selected: Number(g.video_ramp_frames || 0) === v },
+              v ? T("{0} кадр. перекрытия размораживается", v) : T("выкл · жёсткое перекрытие"))));
+          sel.onchange = () => set("video_ramp_frames", Number(sel.value));
+          return sel;
+        })()),
+        h("div", { class: "h3l-note" }, T("Рампа ослабляет фиксацию конца перекрытия: стык может стать мягче, но есть риск артефакта на шве — проверяйте на своём материале. 0 = как раньше.")),
+        ...(g.continuation_method !== "overlap" ? [] : g.pi_scene_ref && [2,4].includes(g.piflow_steps) ? [h("div",{class:"h3l-note"},"Legacy: Fixed Scene Ref active; rolling Picture disabled.")] : [this.toggle(T("Последний кадр как <Picture N>"), g.continuity_ref, (v) => set("continuity_ref", v), T("Последний кадр предыдущего отрезка — референс"))]),
+        h("div", null, h("div", { class: "h3l-lbl" }, T("Фраза-продолжение"), h("em", null, T("{n} — номер картинки")),
+          this.peButton(() => ({ title: T("Фраза-продолжение (последний кадр прошлого отрезка)"), value: this.p.settings.continuity_phrase ?? "", ctx: { kind: "phrase" }, apply: (t) => { phrase.value = t; set("continuity_phrase", t); } }))), phrase),
+        this.field(T("Размер референсов"), h("div", { class: "h3l-pills" }, pill(g.ref_size === "match", "match", T("быстрее"), () => set("ref_size", "match")), pill(g.ref_size === "max", "max 2048", T("точнее"), () => set("ref_size", "max")))))));
+      const usageLabel = h("div", { class: "h3l-note" }, T("Размер кэша: нажмите «Обновить размер»"));
+      const refreshUsage = async () => {
+        if (!this.host.cacheUsage) return;
+        try {
+          const u = await this.host.cacheUsage(this.p.id);
+          const gb = n => (Number(n || 0) / 1073741824).toFixed(2);
+          usageLabel.textContent = T("Временные файлы: {0} ГиБ · полезный кэш: {1} ГиБ · дубли: {2} ГиБ · зафиксированные: {3} ГиБ", gb(u.temporary), gb(u.reusable), gb(u.takes), gb(u.frozen))
+            + (u.legacy ? " · " + T("без метки владельца: {0} ГиБ", gb(u.legacy)) : "")
+            + " · " + T("Логический размер; общие файлы могут учитываться дважды.");
+        } catch (e) { usageLabel.textContent = T("Не удалось получить размер кэша") + ": " + e.message; }
+      };
       const cache = det(T("Кэш"),
+        usageLabel,
+        h("button", { class: "h3l-btn sm", onclick: refreshUsage }, T("Обновить размер")),
+        h("div", { class: "h3l-note" }, T("Временные файлы текущего запуска очищаются после завершения или отмены. Остатки завершившихся процессов очищаются при запуске.")),
         h("div", { class: "h3l-lbl" }, T("Раздельные операции")),
         h("div", { class: "h3l-note" }, T("Генерация сохраняет AV-чекпоинты без итогового MP4. Цветокоррекцию и сборку готовых отрезков запускает «Сохранить видео»; генерация модели при сохранении не повторяется.")),
         h("div", { class: "row" },
@@ -1132,8 +1369,7 @@ export function installSettings(Editor, { C, h, ICON }) {
             title: T("Только Studio · Lab. Подготавливает и сохраняет цветокоррекцию готовых отрезков, не собирает фильм."),
             onclick: () => this.generate({ operation: "colour" }) }, T("🎨 Цветокоррекция"))),
         this.toggle(T("Кэш готовых отрезков"), g.cache, (v) => set("cache", v), T("Пропускать неизменённые отрезки")),
-        this.toggle(T("Старый Latent Checkpoint Resume (совместимость)"), !!g.resume_only, (v) => set("resume_only", v), T("Только для полного запуска: выводит хвост. Быстрый режим выше уже возобновляется с AV-чекпоинта автоматически.")),
-        h("div", { class: "h3l-note" }, T("Для сохранения нажмите «Сохранить видео»: Studio автоматически подготовит цвет, затем программа соберёт MP4 из кэша. Старый Resume Only оставлен для совместимости.")),
+        h("div", { class: "h3l-note" }, T("Для сохранения нажмите «Сохранить видео»: Studio автоматически подготовит цвет, затем программа соберёт MP4 из кэша.")),
         h("button", { class: "h3l-btn sm danger", html: ICON.broom + T("<span>Очистить кэш проекта</span>"), title: T("Готовые дубли остаются (восстановятся без генерации)"), onclick: () => this.clearCache() }),
         h("button", { class: "h3l-btn sm danger", title: T("Кэш и все готовые дубли (кроме зафиксированных)"), onclick: () => this.clearCache(true) }, T("…и дубли")),
         h("button", { class: "h3l-btn sm", title: T("Общие файлы старых версий (input/h3labstudio, _thumbs), на которые не ссылается ни один сохранённый проект"), onclick: () => this.cleanUnused() }, T("Очистить неиспользуемое")));
@@ -1184,7 +1420,7 @@ export function installSettings(Editor, { C, h, ICON }) {
       const genPresets = this._setTab === "gen" ? this.generationPresetsPanel() : null;
       const TABS = [
         ["general", T("Общие"), []], ["dl", T("Загрузка моделей"), [dlPanel]],
-        ["gen", T("Генерация"), [genPresets, stages, uiPi ? null : st1, uiTwo ? st2 : null, uiTwo ? hiresAdvanced : null, accelS, memS, models, presetsDet]],
+        ["gen", T("Генерация"), [genPresets, stages, normalControls ? st1 : null, uiTwo ? st2 : null, uiTwo ? hiresAdvanced : null, accelS, memS, models, presetsDet]],
         ["up", T("Апскейл"), [upS]], ["ext", T("Продление и звук"), [ext]],
         ["prev", T("Превью и кэш"), [pv, cache]], ["appearance", T("Внешний вид"), []],
       ];

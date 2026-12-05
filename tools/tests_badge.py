@@ -64,6 +64,11 @@ def current(readme: str) -> str | None:
 
 
 def main() -> int:
+    # Windows terminals and redirected subprocesses can use a legacy code page.
+    # Keep diagnostic output representable instead of crashing on arrows or emoji.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true", help="переписать README")
     ap.add_argument("--check", action="store_true", help="только проверить и выйти с кодом 1 при расхождении")

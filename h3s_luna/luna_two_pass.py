@@ -24,6 +24,18 @@ import comfy.samplers
 import comfy.utils
 
 
+def _dbg(**kw):                       # TEMP: диагностика выбора режима High Res (убрать после разбора)
+    """Аварийно-простая запись: без ComfyUI-API, путь из COMFYUI_PATH."""
+    try:
+        import json as _j, os as _o, time as _t
+        _root = _o.environ.get("COMFYUI_PATH") or r"H:/ComfyUI-Easy-Install/ComfyUI"
+        _p = _o.path.join(_root, "output", "h3labstudio", "_high_mode_debug.jsonl")
+        with open(_p, "a", encoding="utf-8") as _f:
+            _f.write(_j.dumps({"t": _t.strftime("%H:%M:%S"), **{k: v for k, v in kw.items()}}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _split(samples):
     if getattr(samples, "is_nested", False):
         return list(samples.unbind()), True
@@ -191,7 +203,11 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
                     latent_lifter=None, high_res_model=None, low_res_head=None, highres_denoise=None,
                     sigmas_low=None, sigmas_high=None, lift=None, low_res_tail=None, pass1_store=None,
                     low_only=False, low_res_base=None, on_step=None, on_boundary=None, return_low_res=True,
-                    on_profile=None):
+                    on_profile=None, high_mode="split", tile_config=None):
+    _dbg(ev="enter_two_pass", mode=high_mode, tiles=list(tile_config) if tile_config else None,   # TEMP
+         total_steps=total_steps, transition=transition, lowres_scale=lowres_scale,
+         highres_denoise=highres_denoise, low_only=bool(low_only))
+
     """Return (latent, low_res_latent), both ComfyUI LATENT dicts in VAE space.
 
     With return_low_res=False, the unused Low Res preview is not held in VRAM
@@ -207,13 +223,41 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
     high_model = high_res_model if high_res_model is not None else low_res_model
     ms_low = _model_sampling(low_res_model, "low_res_model")
     ms_high = _model_sampling(high_model, "high_res_model")
+    if high_mode not in ("split","clean","tiled"):
+        raise ValueError("Unknown High Res mode")
+    clean = high_mode != "split"
+    tiled_node = None
+    if clean:
+        if pass1_store is not None:
+            raise ValueError("Clean/Tiled Refine cannot use split-pass checkpoints")
+        if sigmas_low is None:
+            sigmas_low = comfy.samplers.calculate_sigmas(ms_low,scheduler,transition).cpu()
+        if high_mode == "tiled":
+            import nodes
+            tiled_node = nodes.NODE_CLASS_MAPPINGS.get("DenoMiniMaxH3TiledSampler")
+            if tiled_node is None or not callable(getattr(tiled_node,"sample",None)):
+                raise RuntimeError("Tiled High Res requires DENO MiniMax H3 Tiled Sampler v0.7.133 or compatible")
+            if cfg_high != 1.0:
+                raise ValueError("Tiled High Res uses Euler / CFG 1 only")
+            if not isinstance(tile_config,(tuple,list)) or len(tile_config)!=4:
+                raise ValueError("Tiled High Res requires four tile dimensions")
+            tw,th,ox,oy=tile_config
+            if any(type(v) is not int or v%32 for v in tile_config) or not (256<=tw<=8192 and 256<=th<=8192 and 32<=ox<tw and 32<=oy<th and ox<=4096 and oy<=4096):
+                raise ValueError("Tiled High Res: invalid tile size or overlap")
+            import comfy.patcher_extension as pe
+            if high_model.get_callbacks(pe.CallbacksMP.ON_CLEANUP,"block_sparse_attention"):
+                raise ValueError("Tiled High Res does not support core BlockSparseAttention")
+            if any(any(meta.get(k) is not None for k in ("area","mask","control")) for _,meta in positive):
+                raise ValueError("Tiled High Res does not support regional conditioning or ControlNet")
     if sigmas_low is None:
         sigmas_low = arm_sigmas(low_res_model, scheduler, total_steps, transition, low=True)
     if sigmas_high is None:
         sigmas_high = arm_sigmas(high_model, scheduler, total_steps, transition, low=False, denoise=highres_denoise)
     _check_sigmas(sigmas_low, "sigmas_low")
     _check_sigmas(sigmas_high, "sigmas_high")
-    if not 0.0 < float(sigmas_low[-1]) < 1.0:
+    if clean and (float(sigmas_low[-1]) != 0.0 or float(sigmas_high[-1]) != 0.0):
+        raise ValueError("Clean/Tiled Refine requires both schedules ending at sigma 0")
+    if not clean and not 0.0 < float(sigmas_low[-1]) < 1.0:
         raise ValueError("H3 LowHigh Sampler: pass 1 must stop above sigma 0 and below 1 (the transition is part-way)")
     noise_scale_high = float(getattr(ms_high, "noise_scale", 1.0))
     if noise_scale_high == 0.0:
@@ -298,7 +342,7 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
     sigma_s = float(sigmas_high[0])
 
     # Video: pass 1's clean estimate, kept regions exact, lifted to the high grid.
-    z0_low = latent_format.process_out(x0_streams[0]).to(video.dtype)
+    z0_low = (_split(state_vae)[0][0].to(video) if clean else latent_format.process_out(x0_streams[0]).to(video.dtype))
     if low_masks is not None:
         z0_low = torch.where(low_masks[0] == 0, low_video, z0_low)
     lift_started = stage_clock(high_model) if on_profile is not None else None
@@ -310,15 +354,22 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
 
     # Audio: its own trajectory, moved from pass 1's sigma to pass 2's. The sampler returned
     # process_out(state / (1 - sigma_k)); undo that to get pass 1's model-space state.
-    state_streams = [s.to(device).float() for s in _split(state_vae)[0]]
-    audio_x0, audio_eps = [], []
-    for state_a, x0_a in zip(state_streams[1:], x0_streams[1:]):
-        x0_vae, eps = audio_handover(state_a * scale_low * (1.0 - sigma_k), x0_a, sigma_k, sigma_s,
-                                     scale_low, scale_high)
-        audio_x0.append(x0_vae.to(audio[0].dtype))
-        audio_eps.append(eps / noise_scale_high)  # the sampler multiplies its noise by noise_scale
-    if masks is not None:  # a locked song stays the song
-        audio_x0 = [torch.where(m == 0, a, x) for x, a, m in zip(audio_x0, audio, masks[1:])]
+    if clean:
+        state_streams = [part.to(device) for part in _split(state_vae)[0]]
+        audio_x0 = list(state_streams[1:])
+        if masks is not None:
+            audio_x0 = [torch.where(m == 0, a.to(x), x) for x,a,m in zip(audio_x0,audio,masks[1:])]
+        audio_eps = [torch.zeros_like(a) for a in audio_x0]
+    else:
+        state_streams = [s.to(device).float() for s in _split(state_vae)[0]]
+        audio_x0, audio_eps = [], []
+        for state_a, x0_a in zip(state_streams[1:], x0_streams[1:]):
+            x0_vae, eps = audio_handover(state_a * scale_low * (1.0 - sigma_k), x0_a, sigma_k, sigma_s,
+                                         scale_low, scale_high)
+            audio_x0.append(x0_vae.to(audio[0].dtype))
+            audio_eps.append(eps / noise_scale_high)  # the sampler multiplies its noise by noise_scale
+        if masks is not None:  # a locked song stays the song
+            audio_x0 = [torch.where(m == 0, a, x) for x, a, m in zip(audio_x0, audio, masks[1:])]
 
     if low_only:   # Low-res preview: stop after pass 1; the lifted low-res result is the output
         dtype = comfy.model_management.intermediate_dtype()
@@ -345,11 +396,41 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
     # Pass 2: the rest of the schedule at the high grid.
     high_masks = masks if masks is not None else None
     high_started = stage_clock(high_model) if on_profile is not None else None
-    video_noise = comfy.sample.prepare_noise(lifted, (noise_seed + 1) % (1 << 64), batch_index)
     high_in = [lifted] + audio_x0
-    out = _sample(high_model, _pack([video_noise] + [e.to(video_noise) for e in audio_eps], nested),
-                  _pack(high_in, nested), high_masks, nested, positive, negative, cfg_high, sampler_high,
-                  sigmas_high, (noise_seed + 1) % (1 << 64), on_step=on_step)
+    seed_high = (noise_seed+1)%(1<<64)
+    if clean:
+        high_masks = [masks[0] if masks is not None else torch.ones_like(lifted)] + [torch.zeros_like(a) for a in audio_x0]
+    if tiled_node is not None:
+        packet={"samples":_pack(high_in,nested),"noise_mask":_pack(high_masks,nested)}
+        # DenoMiniMaxH3TiledSampler принимает ТОЛЬКО последние 1-3 шага расписания High
+        # (2-4 значения, ниже 1.0, строго убывающие, последнее = 0). Полное расписание из
+        # 5 значений он отвергает — из-за этого tiled падал с ошибкой валидации сигм.
+        tile_sigmas = sigmas_high[-3:] if len(sigmas_high) > 3 else sigmas_high
+        result=tiled_node.sample(high_model,positive,packet,tile_sigmas,seed_high,*tile_config)
+        values=getattr(result,"result",None)
+        if not values or not isinstance(values[0],dict) or "samples" not in values[0]:
+            raise RuntimeError("DENO Tiled High Res returned no AV latent")
+        out=values[0]["samples"]
+        parts=_split(out)[0]
+        if len(parts)!=len(high_in) or any(x.shape!=y.shape for x,y in zip(parts,high_in)):
+            raise ValueError("Tiled High Res output shape mismatch")
+        if any(x.dtype!=y.dtype or not torch.equal(x.cpu(),y.cpu()) for x,y in zip(parts[1:],audio_x0)):
+            raise RuntimeError("Tiled High Res changed the preserved audio")
+    else:
+        video_noise = comfy.sample.prepare_noise(lifted,seed_high,batch_index)
+        out = _sample(high_model, _pack([video_noise] + [e.to(video_noise) for e in audio_eps], nested),
+                      _pack(high_in, nested), high_masks, nested, positive, negative, cfg_high, sampler_high,
+                      sigmas_high,seed_high,on_step=on_step)
+    try:                                   # TEMP: диагностика режимов High Res (убрать после разбора)
+        import hashlib as _hl
+        _v = _split(out)[0][0]
+        _dbg(ev="two_pass_done", mode=high_mode, tiled_called=bool(tiled_node is not None),
+             tiles=list(tile_config) if tile_config else None,
+             low_s=[round(float(x), 5) for x in sigmas_low], high_s=[round(float(x), 5) for x in sigmas_high],
+             seed_high=int(seed_high), video_shape=list(_v.shape),
+             video_md5=_hl.md5(_v.detach().float().cpu().numpy().tobytes()).hexdigest()[:16])
+    except Exception as _e:
+        logging.info("[H3 LowHigh Sampler] debug log failed: %s", _e)
     report_stage("high", high_started, sigmas_high.numel() - 1, high_model)
     dtype = comfy.model_management.intermediate_dtype()
     out_streams = [s.to(device=device, dtype=dtype) for s in _split(out)[0]]
@@ -360,6 +441,9 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
                  [round(float(s), 4) for s in sigmas_high])
     if masks is not None:  # after the last cast, so a kept value is not rounded again
         out_streams = _restore_exact(out_streams, [video] + audio, masks)
+    if clean:
+        out_streams[1:] = [a.to(device=device) for a in audio_x0]
+        logging.info("[H3 LowHigh Sampler] %s: completed Low audio restored exactly",high_mode)
     latent = latent_image.copy()
     latent["samples"] = _pack(out_streams, nested)
 

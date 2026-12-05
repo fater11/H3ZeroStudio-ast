@@ -57,7 +57,10 @@ class ZL_H3StudioLegacy(ZL_H3ZeroStudioLab):
     DEPRECATED = True
 
 
-NODE_CLASS_MAPPINGS = {NODE_ID: ZL_H3ZeroStudioLab, LEGACY_NODE_ID: ZL_H3StudioLegacy}
+from .h3s_ld_hybrid import ZL_H3LDHybridProbe
+from .h3s_lf_insert import ZL_H3NativeInsert
+NODE_CLASS_MAPPINGS = {NODE_ID: ZL_H3ZeroStudioLab, LEGACY_NODE_ID: ZL_H3StudioLegacy,
+                       "ZL_H3LDHybridProbe": ZL_H3LDHybridProbe, "ZL_H3NativeInsert": ZL_H3NativeInsert}
 # same title for both ids; the legacy node (hidden from search by DEPRECATED) offers an "upgrade node" button in its compact view.
 # English here; ComfyUI shows locales/ru/nodeDefs.json to users with a Russian ComfyUI (Comfy.Locale = ru).
 NODE_DISPLAY_NAME_MAPPINGS = {NODE_ID: "H3ZeroStudio Lab · Timeline (experiment)", LEGACY_NODE_ID: "H3ZeroStudio Lab · Timeline (experiment)"}

@@ -42,3 +42,33 @@ editor.srPlan = async () => true;
 await editor.srSetSeam(0, 7.8);
 assert.deepEqual(state.manualBreaks, [7.8, 340 / 24]);
 console.log("Series vocal UI: transcript draft, lyric preservation, word payload, manual seams: PASS");
+
+
+// The single primary action has two paths and never invents a replacement for supplied lyrics.
+const seen=[];
+state.seconds=30; // ordinary series duration must not truncate the 60s song.
+state.lyrics="";
+state.words=[];
+editor.host.call=async (path,args)=>{
+  seen.push(path);
+  if(path.endsWith("/words")) return {words,lyrics:"[0:01.00] draft"};
+  assert.equal(path,"/h3lab/series/align");
+  assert.equal(args.seconds,60);
+  assert.equal(args.lyrics,"Original lyrics");
+  return {text:"[0:01.00] Original lyrics",stamped:1,weak:[]};
+};
+const emptyLabel=editor.srAudioLabel();
+await editor.srPrepareAudio();
+assert.deepEqual(seen,["/h3lab/series/words"]);
+assert.equal(state.lyrics,"[0:01.00] draft");
+state.lyrics="Original lyrics";
+assert.notEqual(editor.srAudioLabel(),emptyLabel);
+await editor.srPrepareAudio();
+assert.deepEqual(seen,["/h3lab/series/words","/h3lab/series/words","/h3lab/series/align"]);
+assert.equal(state.lyrics,"[0:01.00] Original lyrics");
+assert.equal(state.audioPreparing,false);
+editor.host.call=async(path)=>{assert(path.endsWith("/words"));throw new Error("recognition failed");};
+await editor.srPrepareAudio();
+assert.equal(state.lyrics,"[0:01.00] Original lyrics");
+assert.equal(state.audioPreparing,false);
+console.log("Series audio: two primary action paths, actual song duration, failure recovery: PASS");

@@ -167,7 +167,9 @@ def test_runtime_boundary_releases_temporaries_without_unloading_models(monkeypa
 def test_low_high_uses_ffn_saving_on_both_arms_and_releases_low_state():
     import inspect
     from h3s.h3s_luna import luna_two_pass
-    src = inspect.getsource(gen.sample_segment)
+    # Low/High-ветка живёт в приватной _sample_segment (публичный sample_segment — тонкая обёртка),
+    # поэтому контракт проверяем на ней; семантика та же: экономия FFN на обеих ветках и освобождение low.
+    src = inspect.getsource(gen._sample_segment)
     assert "low_mem = _memsave(m, samples, tokens=low_tokens)" in src
     assert "high_mem = _memsave(m2, samples, tokens=high_tokens)" in src
     assert "low_h = max(2, round(h_lat * lowhigh_scale / 2) * 2)" in src

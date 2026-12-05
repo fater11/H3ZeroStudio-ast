@@ -2,3 +2,7 @@
 # Nothing is required here.
 #
 # (RTX VSR / nvidia-vfx was removed; upscale uses the learned H3 latent upscaler + tiles.)
+
+# Local CPU speech recognition for Series (no CUDA runtime required).
+faster-whisper>=1.1,<2
+ctranslate2>=4.5,<5

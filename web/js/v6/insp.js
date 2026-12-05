@@ -239,7 +239,7 @@ export function installInspector(Studio, { C, h, PALETTE }) {
       // character cards: shown only when the segment has some (adding goes through the «+» picker)
       let cards = null;
       if (this.seg(i)?.cards?.length) { cards = this.charChips?.({ seg: i }); cards?.querySelector(":scope > .h3l-lbl")?.remove(); cards?.querySelector(".h3l-crefs > select.h3l-sel")?.remove(); }
-      return section(T("Референсы"), cnt, grid, nVid ? vbox : null, cards ? h("div", { class: "v6-cards" }, h("span", { class: "v6-lbl" }, T("Персонажи")), cards) : null);
+      return section(T("\u0420\u0435\u0444\u0435\u0440\u0435\u043d\u0441\u044b"), cnt, grid, nVid ? vbox : null, this.refOrderPanel(i), this.voiceBindingsPanel(i), cards ? h("div", { class: "v6-cards" }, h("span", { class: "v6-lbl" }, T("Персонажи")), cards) : null);
     },
 
     /** «+» in the references: library media + character cards, search, upload. Items are draggable too. */

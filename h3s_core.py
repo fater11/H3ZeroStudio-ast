@@ -73,7 +73,7 @@ DEFAULT_SETTINGS = {
     "continuity_ref": True,    # last frame of previous segment as extra <Picture N>
     "continuity_phrase": DEFAULT_CONTINUITY,
     "ref_size": "match",
-    "cache": True, "resume_only": False,
+    "cache": True,
     # audio at extend seams (not used in the "locked" soundtrack mode)
     "audio_seam_lock": True,   # lock the overlap audio latent to the previous segment's tail (even without lock_overlap)
     "audio_xfade": True,       # equal-power crossfade inside the overlap when stitching the final audio
@@ -107,16 +107,35 @@ DEFAULT_SETTINGS = {
     # refines it with a partial-denoise H3 pass ("refine"); the draft's sound is kept 1:1 (H3 audio denoise mask)
     "quality": "final",        # "final" | "draft"
     "final_mode": "full",      # "full" | "refine" (switched to "refine" when the user first turns drafts on)
+    "piflow_reencode_overlap": False,
+    "context_carry": "both", "latent_norm": "off", "pi_masked_hold": False,
+    # Изолированный исторический режим продления (до pi-экспериментов): protected + поле шума
+    # на отрезок (seed+index) вместо общего поля фильма. Нужен только для сравнения — по умолчанию off.
+    "legacy_continuation": False,
+    "ld_context": "off", "ld_audio_frames": 96, "ld_shift_blocks": 1, "ld_anchor_strength": 0.0, "ld_refine_independent": False,
+    "pi_hold_denoise": 0.0, "pi_dynamic_mask": False, "pi_context_prepare": "off", "pi_audio_guide_only": False, "pi_nondwd": False, "pi_scene_ref": False,
+    "piflow_max_t": 0.0, "piflow_final_scale": 0.0,  # 0 = adapter default
     "piflow_steps": 0,        # 0 = normal H3; 2/4 = LakonLab pi-H3 DWD (pruned base only)
     "piflow_lora2": "",        # the DWD adapter for the 2-step schedule ("" = the built-in file in models/loras)
     "piflow_lora4": "",        # the DWD adapter for the 4-step schedule ("" = the built-in file in models/loras)
+    "motion_drop": False, "motion_masked_hold": False, "motion_decode_context": 0, "chain_tiled": False, "motion_tile_vram": 0, "motion_sparse_after": 0, "motion_disk_decode": False,
     "video_ramp_frames": 0,    # experimental: pixel frames at the end of the locked overlap that get re-noised (0 = off)
+    "segmented_refine": False, "segmented_draft_mp": 0.25, "segmented_window_sec": 5, "segmented_overlap_frames": 5,
+    "geiru_anchor": False, "geiru_balance": 1.0, "geiru_noise": 0.0, "geiru_late_step": 0,
+    "geiru_hybrid": False, "geiru_window": 124, "geiru_window_overlap": 39, "geiru_switch_step": 2,
+    "scene_palette_anchor": True, "scene_palette_strength": 0.5,
+    "segmented_palette_anchor": True, "segmented_palette_strength": 0.5,
+    "segmented_tone_strength": 0.25, "segmented_vram_gb": 16, "segmented_vae_tiled": False, "segmented_vae_overlap": 8,
     "draft_scale": 0.5,        # linear size of the draft (0.5 = a quarter of the pixels)
     "lowhigh_low_steps": 0,    # Low/High: 0 = 2/3 of total steps automatically
     "lowhigh_scale": 0.60,     # Low Res linear fraction of the final width and height
     "lowhigh_denoise": 0.65,   # High Res scheduler denoise fraction, not an absolute sigma
+    "high_mode": "split", "tile_width": 896, "tile_height": 704, "tile_overlap_x": 256, "tile_overlap_y": 320,
+    "unload_text_encoder": False,
     "high_sigma_schedule": "default",  # Low/High advanced: default | experimental karras7
     "draft_steps": 0,          # 0 = the normal steps
+    "save_drafts": False,       # сохранять mp4 черновика рядом с финалом (для разбора проходов)
+    "draft_from_final": False,  # refine: черновик продолжает финал предыдущего отрезка, а не черновик
     "refine_sigma": 0.4,      # legacy absolute start sigma
     "refine_schedule_mode": "sigma",  # "sigma" = legacy; "basic" = exact ComfyUI BasicScheduler denoise fraction
     "refine_denoise": 0.30,   # only for BasicScheduler mode (independent of refine_sigma)
@@ -141,7 +160,8 @@ DEFAULT_SETTINGS = {
     "upscale_model": "",
     # «Настройки → Ускорение»: dense attention backend + optional Veda / TeaCache / torch.compile (no wires)
     "accel": {"attention": "kitchen", "sparse": False, "sparse_keep": 10, "sparse_method": "vsa",
-              "sparse_start": 0.0, "veda": False, "veda_predictor": "", "teacache": False,
+              "sparse_start": 0.0, "veda": False, "veda_predictor": "", "veda_generated_sparsity": "32", "veda_reference_sparsity": "32",
+              "veda_full_attention_layers": "0,1,49", "veda_full_attention_steps": "", "veda_verbose": False, "teacache": False,
               "teacache_thresh": 0.15, "compile": False, "compile_backend": "inductor"},
     # v6m «Настройки → Экономия памяти»: chunked feed-forward of the DiT blocks (h3s_memory), off / auto / on
     "memsave": {"mode": "auto", "chunks": 2, "threshold": 4096},
@@ -157,13 +177,18 @@ DEFAULT_SETTINGS = {
 STAGE_KEYS = ("draft_sampler", "draft_scheduler", "draft_cfg", "refine_sampler", "refine_scheduler", "refine_cfg")
 RUN_KINDS = ("draft", "refine", "full")
 # «Настройки»: set-once settings shared by all projects (unless a project keeps its own: settings_scope="project")
-GLOBAL_KEYS = ("final_mode", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
+GLOBAL_KEYS = ("final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
-               "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg",
+               "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
+               "motion_drop", "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
+               "geiru_anchor", "geiru_balance", "geiru_noise", "geiru_late_step", "geiru_hybrid", "geiru_window", "geiru_window_overlap", "geiru_switch_step", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
+               "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg", "draft_from_final", "save_drafts",
                "refine_sigma", "refine_schedule_mode", "refine_denoise", "refine_identity_images", "refine_steps", "refine_seed", "refine_sampler", "refine_scheduler", "refine_cfg",
                "sigmas", "draft_sigmas", "refine_sigmas",
-               "upscale_method", "upscale_rev", "seg_upscale", "upscale_profiles", "upscale_chunk_sec", "upscale_chunk_overlap", "upscale_gen", "upscale_model", "overlap_blocks", "audio_context_sec", "self_anchor_voice", "lock_overlap", "continuation_method", "continuity_ref",
-               "continuity_phrase", "ref_size", "cache", "resume_only", "anchor", "audio_seam_lock", "audio_xfade", "audio_xfade_sec", "audio_match", "audio_declick", "audio_normalize", "audio_gate", "audio_gate_threshold",
+               "upscale_method", "upscale_rev", "seg_upscale", "upscale_profiles", "upscale_chunk_sec", "upscale_chunk_overlap", "upscale_gen", "upscale_model",               "overlap_blocks", "audio_context_sec", "self_anchor_voice", "lock_overlap", "continuation_method", "continuity_ref",
+               "ld_context", "ld_audio_frames", "ld_shift_blocks", "ld_anchor_strength", "ld_refine_independent",
+               "latent_norm", "latent_norm_alpha", "context_carry", "legacy_continuation", "piflow_max_t", "piflow_final_scale", "pi_masked_hold", "pi_hold_denoise", "pi_dynamic_mask", "pi_context_prepare", "pi_audio_guide_only", "pi_nondwd", "pi_scene_ref",
+               "continuity_phrase", "ref_size", "cache", "anchor", "audio_seam_lock", "audio_xfade", "audio_xfade_sec", "audio_match", "audio_declick", "audio_normalize", "audio_gate", "audio_gate_threshold",
                "audio_gate_depth", "audio_limiter", "audio_denoise", "level_lock", "level_lock_frames", "magnet", "vram_headroom_gb",
                "preview_tiny_vae", "preview_max_res", "preview_quality", "preview_frames", "preview_fps", "preview_suppress",
                "refine_prompt", "export_grain", "export_preset", "auto_assemble",
@@ -220,6 +245,8 @@ DEFAULT_SEGMENT = {
     "frames": 124,
     "prompt": "",
     "refs": [],
+    "refs_manual_order": False,
+    "voice_bindings": {},
     "cards": [],              # «Персонажи»: [{id, w (weight: >= 1 copies, < 1 weaker), on, look, voice}] after the plain refs
     "link": "extend",         # "extend": continue previous segment | "cut": new shot, no continuity
     "gap": 0,                 # empty frames before the clip (black + silence); a gap makes the clip a new shot
@@ -397,6 +424,8 @@ def overlap_frames(o):
 
 
 MAX_OVERLAP_BLOCKS = 8
+LF_NATIVE_FIVE = -4
+FIVE_FRAME_ANCHOR = -3  # explicit experimental override; 0 still means no overlap
 MAX_GAP = 24 * 600   # longest empty stretch between clips (frames)
 AUDIO_CONTEXT_MAX = 4.0
 
@@ -425,6 +454,8 @@ def wanted_overlap(project, index):
     s = project["settings"]
     seg = project["segments"][index]
     o = int(seg.get("overlap_blocks", -1) if seg.get("overlap_blocks", -1) is not None else -1)
+    if o in (FIVE_FRAME_ANCHOR, LF_NATIVE_FIVE):
+        return 0  # plan handles the explicit five-frame anchor separately
     if o == -2:  # explicit hard cut: no temporal overlap; preserve last-frame continuity
         return 0
     if o < 0:
@@ -448,7 +479,10 @@ def work_resolution(settings, kind=None):
     w, h = resolution(settings)
     if (kind or run_kind(settings)) != "draft":
         return w, h
-    k = float(settings.get("draft_scale") or 0.5)
+    if settings.get("segmented_refine") and settings.get("final_mode") == "refine":
+        k = min(1., math.sqrt(float(settings.get("segmented_draft_mp", .25))*1e6/(w*h)))
+    else:
+        k = float(settings.get("draft_scale") or 0.5)
     return snap32(w * k), snap32(h * k)
 
 
@@ -902,6 +936,7 @@ def normalize_project(p):
             if q:
                 out["model_presets"][q["id"]] = q
     st = out["settings"]
+    st.pop("resume_only", None)  # discard retired setting on load
     st["model_preset"] = _preset_id(st.get("model_preset"))
     st["kf_preset"] = _preset_id(st.get("kf_preset"))
     st["res_mode"] = st.get("res_mode") if st.get("res_mode") in ("mp", "custom", "ratio") else "mp"
@@ -910,13 +945,48 @@ def normalize_project(p):
     ir = parse_ratio(_num(st.get("image_ratio"), 0))
     st["image_ratio"] = round(ir, 5) if ir else 0.0
     st["kf_fit"] = st.get("kf_fit") if st.get("kf_fit") in KF_FITS else "crop"
-    st["continuation_method"] = st.get("continuation_method") if st.get("continuation_method") in ("protected", "overlap", "h3studio") else "h3studio"
-    if st["continuation_method"] in ("protected", "h3studio"):
+    st["continuation_method"] = st.get("continuation_method") if st.get("continuation_method") in ("protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") else "h3studio"
+    if st["continuation_method"] in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
         st["lock_overlap"] = True
     st["kf_pad"] = st.get("kf_pad") if st.get("kf_pad") in KF_PADS else "blur"
     st["quality"] = "draft" if st.get("quality") == "draft" else "final"
     st["final_mode"] = st.get("final_mode") if st.get("final_mode") in ("refine", "luna") else "full"
     st["piflow_steps"] = int(_num(st.get("piflow_steps"), 0)) if int(_num(st.get("piflow_steps"), 0)) in (2, 4) and st["final_mode"] == "full" else 0
+    st["piflow_reencode_overlap"] = st.get("piflow_reencode_overlap") is True
+    st["context_carry"] = st.get("context_carry") if st.get("context_carry") in ("both", "latent", "keyframe") else "both"
+    if st["continuation_method"] in ("lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
+        st["context_carry"] = "latent"
+    st["legacy_continuation"] = bool(st.get("legacy_continuation", False))
+    if st["legacy_continuation"]:            # исторический алгоритм: тот же, что был до f655465..HEAD
+        st["continuation_method"] = "protected"
+        st["context_carry"] = "both"
+    st["ld_context"] = st.get("ld_context") if st.get("ld_context") in ("native","shifted") else "off"
+    st["ld_audio_frames"] = max(0,min(192,int(_num(st.get("ld_audio_frames"),96))))
+    st["ld_shift_blocks"] = max(1,min(4,int(_num(st.get("ld_shift_blocks"),1))))
+    st["ld_anchor_strength"] = max(0.,min(1.,_num(st.get("ld_anchor_strength"),0.)))
+    st["ld_refine_independent"] = st.get("ld_refine_independent") is True
+    st["latent_norm"] = st.get("latent_norm") if st.get("latent_norm") in ("off", "mean", "mean_std", "full_mean_std", "channel", "texture", "channel_texture") else "off"
+    st["pi_masked_hold"] = st.get("pi_masked_hold") is True
+    st["pi_hold_denoise"] = pi_hold_denoise(st)
+    st["pi_dynamic_mask"] = st.get("pi_dynamic_mask") is True
+    st["pi_context_prepare"] = st.get("pi_context_prepare") if st.get("pi_context_prepare") in ("taper_noise","color_anchor","history_anchor","history_first",'freq_anchor_h25','freq_anchor_h50','freq_anchor_midhigh','freq_anchor_midhigh_color','local_anchor_luma','local_anchor_chroma','local_anchor_hotspot','local_anchor_protect','wangp_history_window') else "off"
+    st["pi_audio_guide_only"] = st.get("pi_audio_guide_only") is True
+    st["geiru_anchor"] = st.get("geiru_anchor") is True
+    st["geiru_hybrid"] = st.get("geiru_hybrid") is True
+    st["geiru_balance"] = round(max(1.,min(30.,_num(st.get("geiru_balance"),1.))),2)
+    st["geiru_noise"] = round(max(0.,min(1.,_num(st.get("geiru_noise"),0.))),2)
+    st["geiru_late_step"] = max(0,min(199,int(_num(st.get("geiru_late_step"),0))))
+    st["geiru_window"] = max(22,min(684,int(_num(st.get("geiru_window"),124))))
+    st["geiru_window_overlap"] = max(5,min(667,int(_num(st.get("geiru_window_overlap"),39))))
+    st["geiru_switch_step"] = max(1,min(199,int(_num(st.get("geiru_switch_step"),2))))
+    st["pi_nondwd"] = st.get("pi_nondwd") is True
+    st["pi_scene_ref"] = st.get("pi_scene_ref") is True and st["piflow_steps"] in (2, 4)
+    if st["pi_scene_ref"]:
+        st["continuity_ref"] = False  # fixed scene anchor has priority over rolling Picture
+    mt = _num(st.get("piflow_max_t"), 0)
+    fs = _num(st.get("piflow_final_scale"), 0)
+    st["piflow_max_t"] = float(mt) if 0 < mt <= 1 else 0.0
+    st["piflow_final_scale"] = float(fs) if 0.01 <= fs <= 10 else 0.0
     st["piflow_lora2"] = str(st.get("piflow_lora2") or "").strip()[:200]
     st["piflow_lora4"] = str(st.get("piflow_lora4") or "").strip()[:200]
     st["video_ramp_frames"] = max(0, min(24, int(_num(st.get("video_ramp_frames"), 0))))
@@ -931,9 +1001,35 @@ def normalize_project(p):
     st["lowhigh_scale"] = _round(max(0.25, min(1.0, _num(st.get("lowhigh_scale"), 0.60))), 3)
     st["lowhigh_denoise"] = _round(max(0.10, min(1.0, _num(st.get("lowhigh_denoise"), 0.65))), 3)
     st["high_sigma_schedule"] = "karras7" if st.get("high_sigma_schedule") == "karras7" else "default"
+    st["high_mode"] = st.get("high_mode") if st.get("high_mode") in ("clean","tiled") else "split"
+    for key,default in (("tile_width",896),("tile_height",704)):
+        st[key] = max(256,min(8192,int(_num(st.get(key),default))//32*32))
+    for key,dim,default in (("tile_overlap_x","tile_width",256),("tile_overlap_y","tile_height",320)):
+        st[key] = max(32,min(4096,st[dim]-32,int(_num(st.get(key),default))//32*32))
+    st["unload_text_encoder"] = st.get("unload_text_encoder") is True
+    for key in ("motion_drop","motion_masked_hold","chain_tiled"):
+        st[key]=st.get(key) is True
+    st["motion_decode_context"]=max(0,min(2,int(_num(st.get("motion_decode_context"),0))))
+    st["motion_tile_vram"]=int(_num(st.get("motion_tile_vram"),0))
+    if st["motion_tile_vram"] not in (16,24,32):st["motion_tile_vram"]=0
+    st["motion_sparse_after"]=max(0,min(120,int(_num(st.get("motion_sparse_after"),0))))
+    st["motion_disk_decode"]=st.get("motion_disk_decode") is True
+    st["scene_palette_anchor"] = st.get("scene_palette_anchor") is not False
+    st["scene_palette_strength"] = _round(max(0.,min(1.,_num(st.get("scene_palette_strength"),.5))),2)
+    st["segmented_palette_anchor"] = st.get("segmented_palette_anchor") is not False
+    st["segmented_palette_strength"] = _round(max(0.,min(1.,_num(st.get("segmented_palette_strength"),.5))),2)
+    st["segmented_refine"] = st.get("segmented_refine") is True
+    st["segmented_draft_mp"] = _round(max(.05,min(4.,_num(st.get("segmented_draft_mp"),.25))),2)
+    for k,options,default in (("segmented_window_sec",(2,3,5),5),("segmented_overlap_frames",(5,22),5),("segmented_vram_gb",(8,12,16,24,32,48),16),("segmented_vae_overlap",(4,8,16),8)):
+        value=int(_num(st.get(k),default))
+        st[k]=value if value in options else default
+    st["segmented_tone_strength"] = _round(max(0.,min(1.,_num(st.get("segmented_tone_strength"),.25))),2)
+    st["segmented_vae_tiled"] = st.get("segmented_vae_tiled") is True
     ds = _num(st.get("draft_scale"), 0.5)
     st["draft_scale"] = min(DRAFT_SCALES, key=lambda x: abs(x - ds))
     st["draft_steps"] = max(0, min(200, int(_num(st.get("draft_steps"), 0))))
+    st["draft_from_final"] = bool(st.get("draft_from_final", False))
+    st["save_drafts"] = bool(st.get("save_drafts", False))
     st["refine_steps"] = max(0, min(200, int(_num(st.get("refine_steps"), 0))))
     st["refine_seed"] = max(-1, min(9007199254740991, int(_num(st.get("refine_seed"), -1))))
     st["refine_sigma"] = round(max(REFINE_SIGMA_RANGE[0], min(REFINE_SIGMA_RANGE[1], _num(st.get("refine_sigma"), 0.4))), 2)
@@ -999,6 +1095,10 @@ def normalize_project(p):
         out["run"]["operation"] = op
     if op == "full" and pr.get("export_full") is True:
         out["run"]["export_full"] = True  # explicit Save: never truncate via legacy resume-only
+    if op in ("colour","assemble","full"):
+        from . import h3s_grain
+        grain=h3s_grain.normalize(pr.get("export_film_grain"))
+        if grain:out["run"]["export_film_grain"]=grain
     export_colour = pr.get("export_colour")
     if op in ("colour", "assemble", "full") and isinstance(export_colour, bool):
         out["run"]["export_colour"] = export_colour  # transient Save option; not a project setting
@@ -1092,7 +1192,7 @@ def normalize_project(p):
         except (TypeError, ValueError):
             seg["gap"] = 0
         try:
-            seg["overlap_blocks"] = max(-2, min(MAX_OVERLAP_BLOCKS, int(float(seg.get("overlap_blocks", -1)))))
+            seg["overlap_blocks"] = max(LF_NATIVE_FIVE, min(MAX_OVERLAP_BLOCKS, int(float(seg.get("overlap_blocks", -1)))))
         except (TypeError, ValueError):
             seg["overlap_blocks"] = -1
         try:
@@ -1100,6 +1200,8 @@ def normalize_project(p):
         except (TypeError, ValueError):
             seg["color"] = 0
         seg["refs"] = [str(r) for r in (seg.get("refs") or [])]
+        seg["refs_manual_order"] = seg.get("refs_manual_order") is True
+        seg["voice_bindings"] = normalize_voice_bindings(seg.get("voice_bindings"), seg["refs"])
         seg["cards"] = normalize_card_refs(seg.get("cards"))
         seg["overrides"] = {k: v for k, v in (seg.get("overrides") or {}).items()
                             if k in OVERRIDE_KEYS and v is not None and v != ""}
@@ -1458,6 +1560,22 @@ def _normalize_audio(p, assets):
     return au
 
 
+def normalize_voice_bindings(value, refs):
+    if not isinstance(value, dict):return {}
+    return {str(k): " ".join(v.split())[:100] for k,v in value.items()
+            if k in refs and isinstance(v,str) and v.strip() and not any(c in v for c in "<>")}
+
+
+def voice_reference_phrases(project,seg):
+    """Use actual audio slot order. Bind names to assets, not mutable slot numbers."""
+    bindings=normalize_voice_bindings(seg.get("voice_bindings"),seg.get("refs") or [])
+    rows=[]
+    for i,a in enumerate(audio_refs(project,seg)[:MAX_REF_AUDIOS],1):
+        name=bindings.get(a["id"])
+        if name:rows.append(f'<Audio {i}> is the voice reference exclusively for the speaker "{name}". Preserve this speaker\'s vocal identity, timbre and accent. Do not copy the reference words or assign this voice to another speaker.')
+    return rows
+
+
 def audio_refs(project, seg):
     """Audio references of a segment (<Audio j> order = chip order): audio assets and/or the node input."""
     by_id = {a["id"]: a for a in project["assets"] if a["category"] == "audio"}
@@ -1491,6 +1609,9 @@ def seg_param(project, seg, index, key):
 
 
 def noise_seed_for(project, index, kind=None):
+    if project["settings"].get("legacy_continuation"):
+        # Историческое поведение: у каждого отрезка своё шумовое поле — seed + номер отрезка.
+        return int(project["settings"].get("seed", 0)) + int(index)
     """The seed of the noise field a pass samples from (h3s_gen.position_noise).
 
     The field belongs to the film, not to the clip: every segment draws the noise of its own absolute
@@ -1538,6 +1659,26 @@ def effective_params(project, index):
     return p
 
 
+def latent_norm_alpha(settings):
+    """Strength of the per-channel carry normalisation: 1 = full match to segment 1, 0 = off."""
+    v = _num((settings or {}).get("latent_norm_alpha"), 1.0)
+    return min(1.0, max(0.0, float(v)))
+
+
+def pi_hold_denoise(settings):
+    """Experimental native row-mask denoise; 0 preserves the original hard hold."""
+    v = _num((settings or {}).get("pi_hold_denoise"), 0)
+    return int(float(v) * 1000 + 0.5) / 1000 if 0.01 <= v <= 0.95 else 0.0
+
+
+def piflow_schedule(settings, steps):
+    """One source of truth for scheduler, recipe and cache identity."""
+    s = settings or {}
+    mt, fs = _num(s.get("piflow_max_t"), 0), _num(s.get("piflow_final_scale"), 0)
+    return (float(mt) if 0 < mt <= 1 else (0.93 if steps == 2 else 0.96),
+            float(fs) if 0.01 <= fs <= 10 else 0.6)
+
+
 def pass_params(project, index, kind=None):
     """effective_params of one sampling pass: the draft may use fewer steps, the refine pass its own steps and
     partial denoise."""
@@ -1548,7 +1689,7 @@ def pass_params(project, index, kind=None):
     if kind == "full" and s.get("piflow_steps") in (2, 4):
         n = int(s["piflow_steps"])
         p.update(steps=n, cfg=1.0, denoise=1.0, sampler="euler", scheduler="simple",
-                 piflow=[n, 0.93 if n == 2 else 0.96, 0.6])
+                 piflow=[n, *piflow_schedule(s, n)] + (["nondwd"] if s.get("pi_nondwd") else []))
     cu = s.get("_custom") or {}   # wired SAMPLER / SIGMAS: they win over the settings and are part of every cache key
     if cu:
         if cu.get("steps") and kind in ("full", "draft"):   # the refine pass starts from its own sigma: its schedule stays
@@ -1588,6 +1729,13 @@ def pass_params(project, index, kind=None):
     return p
 
 
+def segmented_window_count(settings, frames):
+    k=max(0,(latent_t(frames)-2)//5)
+    m=min(k,{2:3,3:4,5:7}[int(settings.get("segmented_window_sec",5))])
+    o=0 if settings.get("segmented_overlap_frames",5)==5 else 1
+    return 1+math.ceil(max(0,k-m)/max(1,m-o))
+
+
 def seg_steps(project, index):
     """Sampling steps of a segment in the project's run kind (footage used as is: none). A final from the draft
     counts the draft pass too (cached drafts make the run shorter than this)."""
@@ -1599,6 +1747,8 @@ def seg_steps(project, index):
     if kind == "full" and s.get("piflow_steps") in (2, 4):
         return int(s["piflow_steps"])
     if kind == "refine":
+        if s.get("segmented_refine"):
+            return pass_params(project,index,"draft")["steps"] + pass_params(project,index,"refine")["steps"]*segmented_window_count(s,project["segments"][index]["frames"])
         return pass_steps(s, n, "draft") + pass_steps(s, n, "refine")
     return pass_steps(s, n, kind)
 
@@ -1612,7 +1762,7 @@ def ordered_refs(project, seg):
         if a["id"] not in seen:
             seen.add(a["id"])
             uniq.append(a)
-    return sorted(uniq, key=lambda a: CATEGORY_ORDER.index(a["category"]))
+    return uniq if seg.get("refs_manual_order") is True else sorted(uniq, key=lambda a: CATEGORY_ORDER.index(a["category"]))
 
 
 def _normalize_fr(fr):
@@ -1717,7 +1867,10 @@ def compose_prompt(project, index, video=True, identity_image_ids=()):
     if nv and "<Video" not in text:
         text = (text + "\n" if text else "") + VIDEO_REF_PHRASE.replace("{tags}", ", ".join(f"<Video {k + 1}>" for k in range(nv)))
     na = 0 if kfm else min(MAX_REF_AUDIOS, len(audio_refs(project, seg)))
-    if na and "<Audio" not in text:
+    voice_rows=voice_reference_phrases(project,seg) if na else []
+    if voice_rows:
+        text=(text+"\n" if text else "")+"\n".join(voice_rows)
+    elif na and "<Audio" not in text:
         text = (text + "\n" if text else "") + AUDIO_REF_PHRASE.replace("{tags}", ", ".join(f"<Audio {j + 1}>" for j in range(na)))
     # Some prompts explicitly cite a photo-stack card as <Video N> (because its multi-photo
     # RefMod uses a video-shaped latent in the first pass). If Stage 2 reuses its first photo,
@@ -2065,11 +2218,78 @@ def card_key(project, holder, video=True):
 
 def continuity_picture(project, index):
     """Picture number of the previous segment's last frame, or 0 (frames mode: no reference pictures at all)."""
-    if not uses_continuity(project, index) or project["settings"].get("continuation_method") in ("protected", "h3studio") or not project["settings"].get("continuity_ref", True):
+    if not uses_continuity(project, index) or project["settings"].get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") or not project["settings"].get("continuity_ref", True):
         return 0
     if kf_mode(project, project["segments"][index]) != "t2v":
         return 0
     return len(ordered_refs(project, project["segments"][index])) + 1
+
+
+def motion_tiles(settings):
+    # Explicit, deterministic VRAM class: never vary a cache recipe with transient free memory.
+    n=settings.get("motion_tile_vram",0)
+    if n==16:return (640,640,192,192)
+    if n==24:return (896,704,256,320)
+    if n==32:return (1024,896,256,256)
+    return tuple(settings[k] for k in ("tile_width","tile_height","tile_overlap_x","tile_overlap_y"))
+
+
+def motion_tail(project,items,index):
+    if not project["settings"].get("motion_drop") or index+1>=len(items):return 0
+    seg=project["segments"][index]
+    nxt=project["segments"][index+1]
+    if seg.get("source") or seg.get("freeze") or nxt.get("freeze") or kf_mode(project,seg)!="t2v":return 0
+    if items[index+1]["link"]!="extend" or not items[index+1]["overlap"]:return 0
+    return 17
+
+
+def pi_scene_start(items,index):
+    """First clip of the uninterrupted overlap chain (index is a predecessor)."""
+    while index > 0 and items[index]["link"] == "extend" and items[index]["overlap"]:
+        index -= 1
+    return index
+
+
+def motion_key(project,items,index,kind):
+    s=project["settings"];it=items[index];parts=[]
+    if kind=="full":
+        g=[bool(s.get("geiru_anchor")),s.get("geiru_balance",1.),s.get("geiru_noise",0.),s.get("geiru_late_step",0)]
+        if s.get("geiru_hybrid"):
+            parts.append(["geiru_hybrid_v1",*g,s["geiru_window"],s["geiru_window_overlap"],s["geiru_switch_step"]])
+        elif it["link"]=="extend" and index>0 and it["overlap"] and (g[0] or g[2]>0):
+            parts.append(["geiru_scene_v1",*g])
+    tail=motion_tail(project,items,index)
+    if tail and kind!="refine":parts.append(["tail_v1",tail])
+    if s.get("motion_masked_hold") and it["overlap"] and s.get("lock_overlap",True):parts.append(["masked_v1"])
+    if s.get("motion_decode_context") and it["overlap"]:parts.append(["decode_preroll_v1",s["motion_decode_context"]])
+    if s.get("motion_sparse_after") and it["overlap"]:parts.append(["sparse_hold_v1",s["motion_sparse_after"]])
+    if s.get("motion_disk_decode"):parts.append(["disk_decode_v1"])
+    if kind=="full" and s.get("piflow_steps") in (2,4) and s.get("piflow_reencode_overlap") and it["overlap"]:parts.append(["pi_rgb_overlap_v1"])
+    if index > 0 and it["link"] == "extend" and it["overlap"]:
+        ld = s.get("ld_context","off")
+        if ld != "off" and not (kind=="refine" and s.get("ld_refine_independent")):
+            parts.append(["ld_motion_v1",ld,s.get("ld_audio_frames",96) if kind!="refine" else 0,s.get("ld_shift_blocks",1) if ld=="shifted" else 0,s.get("ld_anchor_strength",0.)])
+            return parts
+        carry = s.get("context_carry") or "both"
+        norm = s.get("latent_norm") or "off"
+        if carry != "both": parts.append(["context_carry_v1", carry])
+        if norm != "off" and (norm != "full_mean_std" or index > 1):
+            parts.append(["latent_norm_v1", norm])
+            if norm in ("channel", "texture", "channel_texture"):
+                parts.append(["latent_norm_alpha_v1", latent_norm_alpha(s)])   # сила меняет результат
+        if kind == "full" and s.get("piflow_steps") in (2,4):
+            prepare = s.get("pi_context_prepare","off")
+            if prepare != "off" and s.get("piflow_reencode_overlap"):
+                parts.append(["pi_context_prepare_v1",prepare])
+            if s.get("pi_audio_guide_only") and audio_lock_overlap(project):
+                parts.append(["pi_audio_guide_v1"])
+            if s.get("pi_scene_ref"): parts.append(["pi_scene_ref_v1"])
+        if kind == "full" and s.get("piflow_steps") in (2,4) and s.get("motion_masked_hold") and s.get("lock_overlap",True) and s.get("pi_masked_hold"):
+            parts.append(["pi_masked_hold_v1"])
+            strength = pi_hold_denoise(s)
+            if strength: parts.append(["pi_soft_hold_v1", strength])
+            if s.get("pi_dynamic_mask"): parts.append(["pi_dynamic_mask_v1", 4])
+    return parts
 
 
 def plan(project):
@@ -2086,6 +2306,10 @@ def plan(project):
             while o > 0 and not (overlap_frames(o) < f and overlap_frames(o) < prev):
                 o -= 1
             ov = overlap_frames(o) if o > 0 else 0
+            if seg.get("overlap_blocks") in (FIVE_FRAME_ANCHOR, LF_NATIVE_FIVE):
+                if min(f, prev) <= 5:
+                    raise ValueError("Five Frame Anchor requires two clips longer than five frames")
+                ov = 5
         gap = int(seg.get("gap") or 0)
         start = cursor - ov + gap
         items.append({"index": i, "id": seg["id"], "frames": f, "start": start, "end": start + f,
@@ -2143,6 +2367,10 @@ def estimate(project):
     for it in items:
         seg = project["segments"][it["index"]]
         name = seg.get("name") or f"#{it['index'] + 1}"
+        tail=motion_tail(project,items,it["index"])
+        if tail:
+            warnings.append(f"{name}: Geiru experiment generates {it['frames']+tail} frames; delivers {it['frames']} (unchanged timeline)")
+            if it["frames"]+tail>TRAINED_MAX_FRAMES:warnings.append(f"{name}: Geiru tail exceeds trained H3 duration")
         if it["frames"] < TRAINED_MIN_FRAMES or it["frames"] > TRAINED_MAX_FRAMES:
             warnings.append(f"{name}: {it['frames']} кадров ({it['frames'] / FPS:.1f} с) — вне обучающего диапазона H3 "
                             f"{TRAINED_MIN_FRAMES}–{TRAINED_MAX_FRAMES} кадров")
@@ -2306,6 +2534,14 @@ def control_frame_index(cw, k):
     return int(round((cur[1] + rel) * FPS))
 
 
+def scene_palette_strength(s):
+    # Segmented mode retains its old independent control and cache format.
+    # Experimental pi and the archive Studio already have their own treatment.
+    if s.get("segmented_refine") or s.get("piflow_steps") or s.get("continuation_method")=="h3studio" or s.get("final_mode")=="luna":
+        return 0.
+    return float(s.get("scene_palette_strength",.5)) if s.get("scene_palette_anchor",True) else 0.
+
+
 def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts=None, pin_ok=None):
     """Chained cache key per segment: changing a segment invalidates it and every extended segment after it.
     ref_sigs: {asset_id: file signature} (images, audio assets and "input" for the node's audio).
@@ -2338,13 +2574,33 @@ def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts
             "refs": [[a["id"], *asset_kf(a), ref_sigs.get(a["id"], "")] for a in ordered_refs(project, seg)],
             "params": pass_params(project, i, kind), **({"piflow_env": s.get("_piflow_env")} if s.get("piflow_steps") else {}), "luna_two_resolution": "high_denoise_065_v1" if s.get("final_mode") == "luna" and kind == "full" else False, "luna_upscale": s.get("_luna_upscale_env") if s.get("final_mode") == "luna" else None, "pass2": s.get("_pass2_external") if s.get("final_mode") == "luna" and kind == "full" else None, "lock": bool(s.get("lock_overlap", True)),
             "cref": continuity_picture(project, i), "ref_size": s.get("ref_size"),
-            **({"handover": "protected_v1" if s.get("continuation_method") == "protected" else "h3studio_lab_tone_bridge_v3"} if s.get("continuation_method") in ("protected", "h3studio") and it["link"] == "extend" and i > 0 and it["overlap"] else {}),
+            **({"handover": {"protected":"protected_v1","h3studio":"h3studio_lab_tone_bridge_v3","lf_protected":"lf_native_protected_v1","lf_guide":"lf_native_guide_v1","lf_pi_protected":"lf_pi_protected_v1","lf_pi_guide":"lf_pi_guide_v1"}[s["continuation_method"]]} if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") and it["link"] == "extend" and i > 0 and it["overlap"] else {}),
             **({"vramp": int(s.get("video_ramp_frames") or 0)} if it["link"] == "extend" and i > 0 and it["overlap"] and int(s.get("video_ramp_frames") or 0) else {}),
             "audio": [[c + [ref_sigs.get(c[0], "")] for c in segment_track(project, it)],
                       [[a["id"], ref_sigs.get(a["id"], "")] for a in audio_refs(project, seg)][:MAX_REF_AUDIOS]]
             if segment_track(project, it) or audio_refs(project, seg) else None,
             "prev": prev if it["link"] == "extend" and i > 0 else "",
         }
+        if it["overlap"] and s.get("continuation_method") in ("lf_protected","lf_guide") and seg.get("lf_auto_profile") in ("balanced","safe"):
+            data["lf_auto_v1"]=[seg["lf_auto_profile"],it["overlap"]]
+        mk=motion_key(project,items,i,kind)
+        if kind=="draft" and s.get("final_mode")=="refine" and s.get("segmented_refine") and s.get("segmented_palette_anchor") and s.get("segmented_palette_strength",0)>0:
+            data["segmented_palette_v1"]=[s["segmented_palette_strength"]]
+        strength=scene_palette_strength(s)
+        if strength>0 and not seg.get("source") and kf_mode(project,seg)=="t2v":
+            data["scene_palette_v1"]=[strength]
+        if mk:data["motion_v1"]=mk
+        if any(x[0]=="ld_motion_v1" and x[-1] for x in mk):
+            data["ld_anchor_ref_v1"]=keys[pi_scene_start(items,i-1)]
+        from .h3s_accel import accel_key
+        ak = accel_key(s)
+        # Explicit empty identity separates new default renders from ambiguous old takes.
+        data["accel_v1"] = ak
+        # Normalization references clip 1, even after an independent cut.
+        if any(x[0] == "latent_norm_v1" for x in mk):
+            data["norm_ref_v1"] = keys[0]
+        if any(x[0]=="pi_scene_ref_v1" or (x[0]=="pi_context_prepare_v1" and (x[1]=="color_anchor" or x[1].startswith(("freq_anchor_","local_anchor_")))) for x in mk):
+            data["pi_anchor_ref_v1"] = keys[pi_scene_start(items,i-1)]
         # The first-clip voice is an extra Audio conditioning row. Isolate its
         # cache from old renders; off keeps byte-for-byte identical keys.
         if (kind == "full" and s.get("self_anchor_voice") and i > 0
@@ -2355,6 +2611,9 @@ def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts
         if s.get("final_mode") == "luna" and kind == "full" and (s.get("high_sigma_schedule") == "karras7" or s.get("_ab_high_sigmas") == "karras7"):
             data["high_sigma_ab"] = "karras7"
         if s.get("final_mode") == "luna" and kind == "full":
+            mode=s.get("high_mode","split")
+            if mode in ("clean","tiled"):
+                data["high_refine_v1"]=[mode]+(list(motion_tiles(s)) if mode=="tiled" else [])
             low_n, low_scale, high_denoise = lowhigh_params(s, data["params"]["steps"])
             total_n = max(2, int(data["params"]["steps"]))
             auto_n = max(1, min(total_n - 1, round(total_n * 2 / 3)))
@@ -2426,7 +2685,8 @@ def upscale_keys(project, base_keys, kind=None, up_env=None, pin_ok=None):
         nch, cf, co = upscale_chunking(project["settings"], it["frames"], up["method"])
         upp, pr = upscale_pass_params(project, it["index"], up["method"]), upscale_profile(project["settings"], up["method"])
         smp = [pr.get("sampler") or "", pr.get("scheduler") or ""]   # in the key only when the profile sets its own (old keys stay)
-        k = _h({"v": KEY_VERSION, "up": bk, "p": upscale_key_form(up, w, h), "env": (up_env or {}).get(up["method"], ""), "wh": wh,
+        from .h3s_accel import accel_key
+        k = _h({"v": KEY_VERSION, "accel_v1": accel_key(project["settings"]), "up": bk, "p": upscale_key_form(up, w, h), "env": (up_env or {}).get(up["method"], ""), "wh": wh,
                 "steps": upp["steps"], "prev": chain,
                 **({"pass2_external": project["settings"]["_pass2_external"]} if project["settings"].get("_pass2_external") else {}), **({"rx": refine_extra(project["settings"])} if refine_extra(project["settings"]) else {}),
                 **({"upm": project["settings"].get("upscale_model")} if project["settings"].get("upscale_model") else {}),
@@ -2451,7 +2711,8 @@ def region_upscale_key(project, region_key, region, w, h, up_env=None, index=0):
     pr = upscale_profile(s, up["method"])
     steps = upscale_pass_params(project, index, up["method"])["steps"]
     smp = [pr.get("sampler") or "", pr.get("scheduler") or ""]
-    return _h({"v": KEY_VERSION, "rup": region_key, "p": upscale_key_form(up, w, h), "env": (up_env or {}).get(up["method"], ""), "wh": wh,
+    from .h3s_accel import accel_key
+    return _h({"v": KEY_VERSION, "accel_v1": accel_key(s), "rup": region_key, "p": upscale_key_form(up, w, h), "env": (up_env or {}).get(up["method"], ""), "wh": wh,
                "steps": steps, **({"rx": refine_extra(s)} if refine_extra(s) else {}),
                **({"upm": s.get("upscale_model")} if s.get("upscale_model") else {}),
                "ch": [cf, co], **({"smp": smp} if any(smp) else {})})[:16]
@@ -2468,7 +2729,15 @@ def _refine_keys(project, draft_keys, full_keys, up_env="", parts=None, dparts=N
     up_env: what really upscales (backend: learned model name)."""
     s = project["settings"]
     items = plan(project)
+    from .h3s_accel import accel_key
     rp = [s.get("refine_sigma"), s.get("upscale_method"), list(resolution(s))] + ([up_env] if up_env else []) + refine_extra(s)
+    rp.append(["accel_v1", accel_key(s)])
+    if s.get("ld_refine_independent"): rp.append(["ld_independent_refine_v1"])
+    if s.get("chain_tiled"):rp += [["chain_tiled_v1",*motion_tiles(s)]]
+    if s.get("segmented_refine"):
+        rp.append(["segmented_hires_v1",s["segmented_window_sec"],s["segmented_overlap_frames"],s["segmented_tone_strength"],s["segmented_vae_tiled"],s["segmented_vae_overlap"]])
+        if s.get("segmented_palette_anchor") and s.get("segmented_palette_strength",0)>0:
+            rp.append(["segmented_palette_v1",s["segmented_palette_strength"]])
     if s.get("refine_schedule_mode") == "basic":
         rp += [["basic_scheduler", float(s.get("refine_denoise", 0.30)), "sample_custom_v1"]]
     if s.get("refine_identity_images"):
@@ -2487,7 +2756,20 @@ def _refine_keys(project, draft_keys, full_keys, up_env="", parts=None, dparts=N
             data = {"v": KEY_VERSION, "refine": dk, "rp": rp, "steps": pass_params(project, it["index"], "refine")["steps"],
                     **({"refine_seed_override": int(seg["overrides"]["refine_seed"])} if "refine_seed" in (seg.get("overrides") or {}) else {}),
                     **({"pass2_external": s["_pass2_external"]} if s.get("_pass2_external") else {}),
-                    "prev": prev if it["link"] == "extend" and it["index"] > 0 else ""}
+                    "prev": prev if it["link"] == "extend" and it["index"] > 0 and not s.get("ld_refine_independent") else ""}
+            strength=scene_palette_strength(s)
+            if strength>0 and not seg.get("source") and kf_mode(project,seg)=="t2v":
+                data["scene_palette_v1"]=[strength]
+            if s.get("segmented_refine"):
+                data["window_pass_params_v1"]=pass_params(project,it["index"],"refine")
+            mk = motion_key(project, items, it["index"], "refine")
+            # Only the new context settings, not draft-only motion operations.
+            ck = [] if s.get("ld_refine_independent") else [x for x in mk if x[0] in ("context_carry_v1", "latent_norm_v1", "ld_motion_v1")]
+            if any(x[0]=="ld_motion_v1" and x[-1] for x in ck):
+                data["ld_anchor_ref_v1"]=keys[pi_scene_start(items,it["index"]-1)]
+            if ck: data["context_refine_v1"] = ck
+            if any(x[0] == "latent_norm_v1" for x in ck):
+                data["norm_ref_v1"] = keys[0]
             k = pin_key(seg, "refine", pin_ok) or _h(data)[:16]
             if parts is not None:
                 parts.append(dict(data, _draft=dparts[len(keys)] if dparts else None))

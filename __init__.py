@@ -26,6 +26,14 @@ try:
     from . import routes as _routes
     _seed_from_main()
     _routes.register()
+    try:
+        import os, folder_paths
+        from .h3s_disk_chain import sweep_projects
+        recovered = sweep_projects(os.path.join(folder_paths.get_output_directory(), "h3labstudio"))
+        if recovered["freed"]:
+            print(f"[H3ZeroStudio Lab] scratch recovery: {recovered['freed']/1024**3:.2f} GiB")
+    except Exception as e:
+        print("[H3ZeroStudio Lab] scratch recovery skipped:", e)
 except ImportError:  # imported outside ComfyUI (pytest collection)
     NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS = {}, {}
 

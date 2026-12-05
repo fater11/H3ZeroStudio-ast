@@ -282,7 +282,7 @@ export function installGallery(Editor, { C, h, ICON }) {
           const ref = this.galRef(e);
           if (!(ref?.i >= 0)) return this.toast(T("Нет отрезка для «Повторить»"), true);
           this.repeatFromMeta({ segIndex: ref.i, prompt: e.prompt || ref.take?.snap?.prompt || "",
-            refs: ref.take?.snap?.refs || this.seg(ref.i)?.refs || [], cards: ref.take?.snap?.cards || [],
+            refs: ref.take?.snap?.refs || this.seg(ref.i)?.refs || [], refs_manual_order: ref.take?.snap?.refs ? ref.take.snap.refs_manual_order === true : this.seg(ref.i)?.refs_manual_order === true, voice_bindings: ref.take?.snap?.refs ? ref.take.snap.voice_bindings || {} : this.seg(ref.i)?.voice_bindings || {}, cards: ref.take?.snap?.cards || [],
             up: ref.take?.snap?.upscale || e.upscale, ov: ref.take?.snap?.overrides || {},
             mp: ref.take?.psnap?.mp || null, st: ref.take?.psnap?.settings || null,
             models: e.models, seed: e.seed, kind: e.kind });

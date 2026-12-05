@@ -861,7 +861,7 @@ def dependency_status():
         ("Pillow", "Images", True), ("av", "Media I/O", True),
         ("aiohttp", "ComfyUI API", True), ("safetensors", "Model weights", True),
         ("imageio-ffmpeg", "Streaming export", False), ("psutil", "RAM monitoring", False),
-        ("faster-whisper", "Lyrics and vocal pauses", False), ("ctranslate2", "Whisper CPU", False),
+        ("librosa", "Optional rhythm analysis", False), ("faster-whisper", "Lyrics and vocal pauses", False), ("ctranslate2", "Whisper CPU", False),
         ("ultralytics", "Person segmentation", False), ("opencv-python", "Face and mask processing", False),
         ("sageattention", "Optional attention", False), ("triton-windows", "Optional Windows kernels", False)):
         try:

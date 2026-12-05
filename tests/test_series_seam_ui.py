@@ -25,7 +25,7 @@ def test_waveform_comes_from_the_track_and_is_drawn_on_its_canvas():
 def test_detected_pauses_are_marked_on_the_wave():
     js = _js()
     # паузы считаются по реальным зазорам между словами, а не по «тихим местам» волны
-    assert "gap >= minPause" in js and 'class: "pause"' in js
+    assert "gap+1e-9>=minPause" in js and "end=Math.max(end,occupied[k].end)" in js and 'class: "pause"' in js
     assert 'title: T("Пауза {0} с", p.gap.toFixed(2))' in js
 
 

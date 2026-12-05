@@ -66,3 +66,48 @@ def test_invalid_and_already_pinned_sources():
     assert voice.first_voice_latent(None) is None
     assert voice.first_voice_latent({"a": torch.zeros(1, 32, 3, 50)}) is None
     assert voice.first_voice_latent({"a": torch.zeros(1, 32, 2, 0)}) is None
+
+
+def test_voice_scene_start_resets_at_each_new_scene():
+    items=[{"link":"cut"},{"link":"extend"},{"link":"extend"},{"link":"cut"},{"link":"extend"}]
+    assert [voice.scene_voice_start(items,i) for i in range(len(items))]==[0,0,0,3,3]
+
+
+def test_independent_voice_bindings_follow_audio_asset_order_and_cache():
+    p=core.normalize_project({"assets":[{"id":"a","category":"audio","file":"a.wav"},{"id":"b","category":"audio","file":"b.wav"}],
+        "segments":[{"id":"s","frames":124,"refs":["a","b"],"voice_bindings":{"a":"Anna","b":"Boris"},
+                     "prompt":"Anna and Boris speak in turn."}]})
+    seg=p["segments"][0]
+    before=core.segment_keys(p)
+    text=core.compose_prompt(p,0)
+    assert '<Audio 1> is the voice reference exclusively for the speaker "Anna"' in text
+    assert '<Audio 2> is the voice reference exclusively for the speaker "Boris"' in text
+    seg["refs"].reverse()
+    text=core.compose_prompt(p,0)
+    assert '<Audio 1> is the voice reference exclusively for the speaker "Boris"' in text
+    assert core.segment_keys(p)!=before
+    assert seg["prompt"]=="Anna and Boris speak in turn."
+    assert core.normalize_voice_bindings({"a":"<Audio 9>","b":"  Boris  ","c":"Stale"},["a","b"])=={"b":"Boris"}
+
+def test_named_voice_slots_refuse_missing_first_reference():
+    from h3s import h3s_gen as gen
+    import pytest
+    p=core.normalize_project({"assets":[{"id":"a","category":"audio","file":"a.wav"},{"id":"b","category":"audio","file":"b.wav"}],
+        "segments":[{"refs":["a","b"],"voice_bindings":{"b":"Boris"}}]})
+    with pytest.raises(ValueError,match="refusing to shift"):
+        gen.ref_audio_latents(object(),p,p["segments"][0],{})
+
+
+def test_named_audio_references_are_independently_encoded_in_slot_order(monkeypatch):
+    from h3s import h3s_gen as gen
+    p=core.normalize_project({"assets":[{"id":"a","category":"audio","file":"a.wav"},{"id":"b","category":"audio","file":"b.wav"}],
+        "segments":[{"refs":["a","b"],"voice_bindings":{"a":"Anna","b":"Boris"}}]})
+    src={"a":{"waveform":torch.full((1,2,800),1.),"sample_rate":8000},
+         "b":{"waveform":torch.full((1,2,800),2.),"sample_rate":8000}}
+    monkeypatch.setattr(gen,"encode_audio",lambda vae,a:torch.full((1,32,2,10),float(a["waveform"].mean())))
+    first,second=gen.ref_audio_latents(object(),p,p["segments"][0],src)
+    assert torch.all(first==1) and torch.all(second==2)
+    assert first.data_ptr()!=second.data_ptr()
+    p["segments"][0]["refs"].reverse()
+    first,second=gen.ref_audio_latents(object(),p,p["segments"][0],src)
+    assert torch.all(first==2) and torch.all(second==1)

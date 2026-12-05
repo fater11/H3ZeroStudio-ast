@@ -122,7 +122,9 @@ function makeHost(node) {
       return j && j.ok === true && j.data !== undefined ? j.data : j;
     },
     get: async (path, params = {}) => {
-      const r = await api.fetchApi(path + "?" + new URLSearchParams(params).toString());
+      let r;
+      try{r=await api.fetchApi(path+"?"+new URLSearchParams(params).toString());}
+      catch(e){const err=new Error("ComfyUI request failed ("+path+"): "+String(e?.message||e));err.transport=true;throw err;}
       const j = await r.json().catch(() => ({ ok: false, error: r.status + " " + r.statusText }));
       if (!j.ok) throw new Error(tServer(j.error) || r.status);
       return j.data;
@@ -131,8 +133,9 @@ function makeHost(node) {
       let r;
       try {
         r = await api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-      } catch (_) {                              // сервер перезапускается или упал: понятный текст вместо «Failed to fetch»
-        throw new Error(T("ComfyUI не отвечает — дождитесь запуска сервера и повторите"));
+      } catch (e) {
+        const err=new Error("ComfyUI request failed ("+path+"): "+String(e?.message||e));
+        err.transport=true;throw err;
       }
       const j = await r.json().catch(() => ({ ok: false, error: r.status + " " + r.statusText }));
       if (!j.ok) throw new Error(tServer(j.error) || r.status);
@@ -145,6 +148,12 @@ function makeHost(node) {
       const r = await api.fetchApi("/h3lab/project/import_zip", { method: "POST", body });
       const j = await r.json().catch(() => ({ ok: false, error: r.status + " " + r.statusText }));
       if (!j.ok) throw new Error(tServer(j.error) || r.status);
+      return j.data;
+    },
+    cacheUsage: async (id) => {
+      const r = await api.fetchApi("/h3lab/cache_usage?id=" + encodeURIComponent(id));
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || String(r.status));
       return j.data;
     },
     clearCache: async (id, takes = false) => {

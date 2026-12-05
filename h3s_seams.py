@@ -49,6 +49,51 @@ def rate_video(before, after, n=12):
     return {"ratio": round(ratio, 2), "verdict": verdict, "step": round(step, 2), "typical": round(typical, 2)}
 
 
+def motion_probe(before,after,overlap,n=12):
+    """Read-only delivery-boundary measures. Motion is frame difference, not optical flow."""
+    if before is None or after is None:return None
+    delivered=after[int(overlap):]
+    if len(before)<2 or len(delivered)<2:return None
+    a,b=before[-n:],delivered[:n]
+    if a.shape[1:3]!=b.shape[1:3]:
+        b=torch.nn.functional.interpolate(b.permute(0,3,1,2).float(),size=a.shape[1:3],mode="area").permute(0,2,3,1)
+    x,y=_luma(a)/255,_luma(b)/255
+    da=(x[1:]-x[:-1]).abs().mean((1,2));db=(y[1:]-y[:-1]).abs().mean((1,2))
+    step=float((x[-1]-y[0]).abs().mean())
+    result={"luma_step":round(float(y[0].mean()-x[-1].mean()),5),
+            "motion_before":round(float(da.median()),5),"motion_after":round(float(db.median()),5),
+            "join_difference":round(step,5),"static_fraction_after":round(float((db<.001).float().mean()),3)}
+    if overlap and len(before)>=overlap and len(after)>=overlap and before.shape[1:]==after.shape[1:]:
+        k=min(int(overlap),n)
+        # Compare corresponding frames at the END of the carried head.
+        result["overlap_rgb_mae"]=round(float((before[-k:].float()-after[overlap-k:overlap].float()).abs().mean()),6)
+    return result
+
+
+def audio_overlap_probe(previous,current,sr,overlap_frames,fps=24):
+    """Overlap waveform similarity and bounded lag search; diagnostic, never edits audio."""
+    if previous is None or current is None or sr<=0 or overlap_frames<=0:return None
+    n=min(round(overlap_frames*sr/fps),previous.shape[-1],current.shape[-1])
+    if n<sr//10:return None
+    # Compare the same physical time from both untrimmed clips, downsampled.
+    a=previous[..., -n:].float().reshape(-1,n).mean(0).cpu()
+    b=current[..., :n].float().reshape(-1,n).mean(0).cpu()
+    level=round(_db(b)-_db(a),2)
+    if max(float(a.std()),float(b.std()))<1e-5:return {"correlation":None,"lag_ms":None,"level_db":level}
+    stride=max(1,int(sr)//1000)
+    x,y=a[::stride],b[::stride]
+    radius=min(30,int(x.numel()//4));best=(-2,0)
+    for lag in range(-radius,radius+1):
+        p,q=(x[-lag:],y[:lag]) if lag<0 else (x[:-lag],y[lag:]) if lag>0 else (x,y)
+        p,q=p-p.mean(),q-q.mean()
+        norm=float(p.norm()*q.norm())
+        if norm>1e-9:
+            r=float((p*q).sum())/norm
+            if r>best[0]:best=(r,lag)
+    return {"correlation":round(best[0],4) if best[0]>-2 else None,
+            "lag_ms":round(best[1]*stride*1000/sr,3) if best[0]>-2 else None,"level_db":level}
+
+
 def _db(x):
     return 20.0 * math.log10(float(x.pow(2).mean().sqrt()) + 1e-6)
 

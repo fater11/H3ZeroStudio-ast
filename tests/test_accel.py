@@ -146,3 +146,31 @@ def test_sparse_method_and_start_reach_the_node(monkeypatch):
     accel._apply_sparse("model", accel.normalize_accel({"sparse": True}))
     assert seen["selection"] == {"selection": "vsa", "selection.keep_percent": 10}
     assert seen["start_percent"] == 0.0          # по умолчанию разрежаем с первого шага
+
+def test_veda_stability_defaults_and_cache():
+    a=accel.normalize_accel({"veda":True})
+    assert (a["veda_generated_sparsity"],a["veda_reference_sparsity"],a["veda_full_attention_layers"],a["veda_full_attention_steps"])==("32","32","0,1,49","")
+    for k,v in (("veda_generated_sparsity","48"),("veda_reference_sparsity","0%"),("veda_full_attention_layers",""),("veda_full_attention_steps","0"),("veda_verbose",True)):
+        b=dict(a,**{k:v})
+        assert accel.accel_key({"accel":a})!=accel.accel_key({"accel":b})
+        assert accel.accel_key({"accel":dict(a,veda=False)})==accel.accel_key({"accel":dict(b,veda=False)})
+
+def test_veda_settings_forwarded_to_installed_parser(monkeypatch):
+    from types import SimpleNamespace
+    pack=accel._import_veda()
+    if pack is None:pytest.skip("VEDA not installed")
+    _,settings,_=pack
+    seen={}
+    bundle=SimpleNamespace(generated=None,reference=None)
+    def apply(m,b,s,_):
+        seen["settings"]=s
+        return m,None
+    monkeypatch.setattr(accel,"_import_veda",lambda:(SimpleNamespace(apply=apply),settings,SimpleNamespace(register_model_folder=lambda:None,_predictor_path=lambda n:n,_bundle=lambda p:bundle)))
+    monkeypatch.setattr(accel,"_veda_predictors",lambda:["test.safetensors"])
+    monkeypatch.setattr(accel,"_wrap_veda_dense_fallback",lambda m,**kw:m)
+    a=accel.normalize_accel({"veda":True,"veda_generated_sparsity":"48","veda_reference_sparsity":"0%","veda_full_attention_layers":"0,1,48-49","veda_full_attention_steps":"0","veda_verbose":True})
+    assert accel._apply_veda("model",a)=="model"
+    s=seen["settings"]
+    assert s.generated.tiles==48 and s.reference.ratio==1
+    assert s.dense_layers==frozenset({0,1,48,49}) and s.dense_steps==frozenset({0}) and s.verbose
+    with pytest.raises(ValueError):accel._apply_veda("model",dict(a,veda_full_attention_layers="50"))
