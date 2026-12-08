@@ -498,7 +498,7 @@ class WriterResponseTooLong(ValueError):
     """A bounded service answer exceeded the allowed length."""
 
 
-def collect_chat(messages, reasoning_fallback=True, should_cancel=None, max_output_chars=None, preserve_partial=False, **kw):
+def collect_chat(messages, reasoning_fallback=True, should_cancel=None, max_output_chars=None, preserve_partial=False, max_elapsed=None, **kw):
     """Полный ответ модели одним куском: удобно для служебных задач (писатель серии, разбор плана).
 
     Токены собираются; служебные замечания отбрасываются, ошибка поднимается исключением.
@@ -509,8 +509,10 @@ def collect_chat(messages, reasoning_fallback=True, should_cancel=None, max_outp
     output_size=thought_size=0
     if should_cancel and should_cancel():raise RuntimeError("Series writer cancelled")
     gen = stream_chat(messages, **kw)
+    started=time.monotonic()
     try:
         for kind, text in gen:
+            if max_elapsed is not None and time.monotonic()-started>max_elapsed:raise RuntimeError("LLM request time budget exceeded")
             if should_cancel and should_cancel():raise RuntimeError("Series writer cancelled")
             if kind == "token":
                 output_size+=len(text or "")

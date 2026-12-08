@@ -173,7 +173,7 @@ def _frozen_path(ref):
         return None
 
 
-def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=False, repair=None, audio_seam=None):
+def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=False, repair=None, audio_seam=None, level_lock_frames=0):
     """Return (plan, reason). Never touch incomplete / visually modified takes."""
     if not items or len(keys) != len(items):
         return None, "неполная цепочка отрезков"
@@ -248,6 +248,9 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
         total = end
     if total <= 0:
         return None, "пустое видео после обрезки"
+    level_n = 0 if studio_mode else int(level_lock_frames or 0)
+    if not level_lock_eligible(sources, total, level_n):
+        return None, "Level Lock: short segments or trim require RAM assembly"
     tag = hashlib.sha256(json.dumps(
         {"keys": keys, "fps": fps, "frames": total, "studio": prev_studio,
          "sources": [(s["frames"], s["overlap"], s["link"], s["colour_key"],
@@ -255,11 +258,13 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
                       os.stat(s["path"]).st_mtime_ns) for s in sources],
          "audio_stamps": audio_stamps,
          "version": "ffmpeg-pipe-v7"}, sort_keys=True).encode()).hexdigest()[:16]
+    if level_n:
+        tag=hashlib.sha256((tag+f"|level-lock-pipe-v1:{level_n}").encode()).hexdigest()[:16]
     from . import h3s_grain
     grain=h3s_grain.normalize((project.get("run") or {}).get("export_film_grain"))
     if grain:tag=hashlib.sha256((tag+h3s_grain.tag(grain)).encode()).hexdigest()[:16]
     return {"export_film_grain":grain,"sources": sources, "waves": waves, "rate": rate, "frames": total, "fps": fps,
-            "width": width, "height": height, "studio": bool(studio_mode), "tag": tag,
+            "width": width, "height": height, "studio": bool(studio_mode), "level_lock_frames": level_n, "tag": tag,
             "project_dir": project_dir, "no_colour": no_colour,
             "audio_stamps": audio_stamps, "keys": keys, "audio_seam": audio_seam,
             "frozen_preview": [i for i, s in enumerate(sources) if s.get("frozen_preview")]}, ""
@@ -367,11 +372,53 @@ def _run_clip_encoder(command, path, temp, count, encoder, valid):
                           timeout=max(120, count*2))
 
 
+def _copy_shared_clip(plan, entry, count, destination):
+    """Only copy our own closed-GOP 4:2:0 files at a verified keyframe boundary."""
+    import av
+    import imageio_ffmpeg
+    source = entry["path"]
+    start = int(entry["overlap"])
+    fps = int(plan["fps"])
+    try:
+        with open(source + ".json", encoding="utf8") as f:
+            meta = json.load(f)
+        if (meta.get("shared420") != 1 or meta.get("fps") != fps
+                or start not in (0, meta.get("overlap"))
+                or count != int(entry["frames"]) - start):
+            return False
+        # Strict packet sequence: no B frames, no gaps and keyframe at the trim.
+        def packets(path, expected, boundary):
+            with av.open(path) as c:
+                v = c.streams.video[0]
+                if v.codec_context.name != "h264" or v.codec_context.pix_fmt != "yuv420p":
+                    return False
+                n = 0
+                for pk in c.demux(v):
+                    if not pk.size:
+                        continue
+                    if pk.pts is None or pk.dts != pk.pts or abs(float(pk.pts * pk.time_base) * fps - n) > .01:
+                        return False
+                    if n == boundary and not pk.is_keyframe:
+                        return False
+                    n += 1
+                return n == expected
+        if not packets(source, int(entry["frames"]), start):
+            return False
+        cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error",
+               "-ss", f"{start/fps:.9f}", "-i", source, "-map", "0:v:0", "-an",
+               "-c:v", "copy", "-avoid_negative_ts", "make_zero",
+               "-video_track_timescale", str(fps*1000), destination]
+        r = subprocess.run(cmd, capture_output=True, timeout=120)
+        return not r.returncode and packets(destination, count, 0)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def _export_clip(plan, entry, count, encoder):
     """Independent GOP, exact delivered frame interval, no audio or Python RGB tensors."""
     import imageio_ffmpeg
     start = int(entry["overlap"])
-    identity = {"version": 1, "source": _file_stamp(entry["path"]),
+    identity = {"version": 2, "source": _file_stamp(entry["path"]),
                 "path": os.path.basename(entry["path"]), "start": start, "count": count,
                 "fps": plan["fps"], "width": plan["width"], "height": plan["height"],
                 "encoder": encoder}
@@ -392,20 +439,25 @@ def _export_clip(plan, entry, count, encoder):
         return path, True
     temp = path + f".{os.getpid()}.{threading.get_ident()}.part.mp4"
     fps = int(plan["fps"])
+    if _copy_shared_clip(plan, entry, count, temp) and valid(temp):
+        media.replace_file(temp, path)
+        return path, False
+    if os.path.isfile(temp):
+        os.remove(temp)
     command = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-hide_banner",
                "-loglevel", "error", "-i", entry["path"], "-map", "0:v:0", "-an",
-               "-vf", f"trim=start_frame={start}:end_frame={start+count},setpts=PTS-STARTPTS,format=rgb24,scale=out_color_matrix=bt709:out_range=tv",
-               "-r", str(fps), "-frames:v", str(count)]
+               "-vf", f"trim=start_frame={start}:end_frame={start+count},setpts=N/({fps}*TB),format=rgb24,scale=out_color_matrix=bt709:out_range=tv",
+               "-r", str(fps), "-fps_mode", "cfr", "-frames:v", str(count)]
     if encoder == "nvenc":
         command += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "16", "-b:v", "0", "-forced-idr", "1"]
     else:
         command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-x264-params", "open-gop=0"]
-    command += ["-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+    command += ["-bf", "0", "-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 "-video_track_timescale", str(fps*1000), temp]
     try:
         r = _run_clip_encoder(command, entry["path"], temp, count, encoder, valid)
-        if r.returncode or not valid(temp):
+        if r.returncode or not valid(temp) or media.decoded_frame_count(temp) != count:
             raise RuntimeError("Export segment failed: " + r.stderr.decode(errors="replace")[-1000:])
         media.replace_file(temp, path)
         return path, False
@@ -614,10 +666,33 @@ def _studio_parts(plan, encoder, progress):
     return paths
 
 
+def level_lock_eligible(sources, total, n):
+    if not n:
+        return True
+    if not 2 <= n <= 48:
+        return False
+    if not any(e["link"] == "extend" and e["overlap"] for e in sources[1:]):
+        return True
+    counts = [e["frames"] - e["overlap"] for e in sources]
+    return total == sum(counts) and all(c >= n for c in counts)
+
+
+def level_lock_pair(left, right, n):
+    """Apply the classic correction to the bounded windows around a join."""
+    from . import h3s_seams
+    nb, na = min(n, len(left)), min(n, len(right))
+    if min(nb, na) < 2:
+        return
+    window = torch.cat((left[-nb:], right[:na]), dim=0)
+    h3s_seams.level_lock(window, nb, n)
+    left[-nb:].copy_(window[:nb])
+    right[:na].copy_(window[nb:])
+
+
 def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
     """Exact trims and validated stream-copy, including eligible Studio clips."""
     import numpy as np
-    if plan.get("export_film_grain"):return None
+    if plan.get("export_film_grain") or plan.get("level_lock_frames"):return None
     paths = _studio_parts(plan, encoder, progress) if plan.get("studio") else []
     if paths is None:
         return None
@@ -668,10 +743,16 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
 
     total = int(plan["frames"])
     rate = int(plan["fps"])
+    level_n = 0 if plan.get("studio") else int(plan.get("level_lock_frames") or 0)
+    if not level_lock_eligible(plan["sources"], total, level_n):
+        raise ValueError("Level Lock needs RAM assembly for this timeline")
+    tail_frames = max(TAIL, level_n)
     if encoder not in ("cpu", "nvenc"):
         raise ValueError("Unsupported pipe export encoder")
     started = time.perf_counter()
     reported = started
+    from . import h3s_grain
+    grain_processor=h3s_grain.Processor(plan.get("export_film_grain"))
     os.makedirs(os.path.dirname(os.path.abspath(destination)), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".h3zs_pipe_export_", dir=os.path.dirname(os.path.abspath(destination))) as directory:
         output = os.path.join(directory, "film.mp4")
@@ -716,8 +797,7 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                             pass  # standalone tests do not import ComfyUI
                         block_frames=frames[at:at+8]
                         if plan.get("export_film_grain"):
-                            from . import h3s_grain
-                            block_frames=h3s_grain.apply(block_frames,plan["export_film_grain"],done)
+                            block_frames=grain_processor.apply(block_frames,done)
                         block = media.to_uint8(block_frames)
                         _pipe_write(process, errors, block.tobytes())
                         done += int(block.shape[0])
@@ -771,15 +851,17 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                     if held is not None:
                         if plan["studio"] and entry["link"] == "extend" and entry["overlap"]:
                             studio.bridge_pair(held, current)
+                        elif level_n and entry["link"] == "extend" and entry["overlap"]:
+                            level_lock_pair(held, current, level_n)
                         write_frames(held)
                         held = None
                     if done + len(current) > total:
                         current = current[:total - done]
                     if preview is None and len(current):
                         preview = current[:1].clone()
-                    if len(current) > TAIL:
-                        write_frames(current[:-TAIL])
-                        held = current[-TAIL:].clone()
+                    if len(current) > tail_frames:
+                        write_frames(current[:-tail_frames])
+                        held = current[-tail_frames:].clone()
                     elif len(current):
                         held = current.clone()
                     del current, frames

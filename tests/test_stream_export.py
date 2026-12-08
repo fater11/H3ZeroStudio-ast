@@ -428,3 +428,64 @@ def test_locked_audio_partial_coverage_and_no_lock_share_policy():
     cov[lo:hi] = 1
     assert gen.assembly_audio_seam(p, items, 24, cov, locked=True)["skip"] == [False, True, False]
     assert "skip" not in gen.assembly_audio_seam(p, items, 24, cov, locked=False)
+
+def test_level_lock_pipe_matches_classic_windows():
+    from h3s import h3s_seams
+    g = torch.Generator().manual_seed(7)
+    for n in (2, 12, 32, 48):
+        a = torch.rand(55, 16, 24, 3, generator=g) * .35
+        b = torch.rand(61, 16, 24, 3, generator=g) * .55 + .3
+        expected = torch.cat((a, b))
+        h3s_seams.level_lock(expected, len(a), n)
+        pipe.level_lock_pair(a, b, n)
+        assert torch.equal(torch.cat((a,b)), expected)
+
+
+def test_level_lock_direct_pipe(tmp_path, monkeypatch):
+    from h3s import h3s_seams
+    a = torch.ones(36, 64, 96, 3) * .25
+    b = torch.ones(36, 64, 96, 3) * .55
+    pa, pb = str(tmp_path / "a.mp4"), str(tmp_path / "b.mp4")
+    media.write_mp4(pa, a, fps=24)
+    media.write_mp4(pb, b, fps=24)
+    plan = {"project_dir": str(tmp_path), "sources": [
+        {"path": pa, "frames":36, "overlap":0, "link":"start", "colour_key":None},
+        {"path": pb, "frames":36, "overlap":4, "link":"extend", "colour_key":None},
+    ], "width":96, "height":64, "fps":24, "frames":68, "studio":False, "level_lock_frames":12}
+    audio = {"waveform":torch.zeros(1,2,136000), "sample_rate":48000}
+    assert pipe.smart_render(plan, str(tmp_path / "smart.mp4"), audio) is None
+    target = str(tmp_path / "level.mp4")
+    calls = []
+    original = pipe.level_lock_pair
+    def track(left, right, n):
+        calls.append((len(left),n))
+        return original(left,right,n)
+    monkeypatch.setattr(pipe,"level_lock_pair",track)
+    pipe.render(plan,target,audio)
+    assert calls == [(32,12)]
+    assert media.video_info(target)["frames"] == 68
+    assert media.video_info(target)["has_audio"]
+    assert not list(tmp_path.rglob("*.frames"))
+    assert not list(tmp_path.glob(".h3zs_pipe_export_*"))
+    assert not pipe.level_lock_eligible(plan["sources"], 50,12)
+    assert not pipe.level_lock_eligible(plan["sources"],68,48)
+
+
+def test_ram_rgb_scratch_has_no_files_and_refuses_low_memory(monkeypatch, tmp_path):
+    import psutil
+    from types import SimpleNamespace
+    from h3s import h3s_disk_chain as dc
+    monkeypatch.setattr(psutil,"virtual_memory",lambda:SimpleNamespace(available=8*1024**3))
+    frames=torch.rand(9,16,24,3)
+    chain=dc.MemoryFrameList()
+    chain.append(frames)
+    assert chain.shape(0)==tuple(frames.shape)
+    assert (chain[0]-frames).abs().max()<=.5/255+1e-6
+    chain[0]=None
+    assert chain[0] is None
+    chain.close()
+    monkeypatch.setattr(psutil,"virtual_memory",lambda:SimpleNamespace(available=1))
+    import pytest
+    with pytest.raises(RuntimeError,match="SSD spill is disabled"):
+        dc.require_frame_ram(1024,"test")
+    assert not list(tmp_path.iterdir())

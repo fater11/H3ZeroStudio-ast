@@ -120,13 +120,29 @@ def load_tiny_vae(path):
 def tiny_decode(dec, v, idx, max_res=0):
     """v: video x0 [24,T,h,w]; idx: latent frames to decode -> [n,H,W,3] float 0..1 on CPU."""
     out = []
+    scale = int(getattr(dec, "scale", 0) or 0)
+    h, w = v.shape[-2:]
+    # Decode at the requested preview size instead of rendering a full 1MP
+    # image and immediately throwing most pixels away. This is ONLY the
+    # transient TAE sprite; the sampled latent and full VAE are untouched.
+    target = small = None
+    if scale and max_res and max(h,w)*scale > max_res:
+        ratio = max_res / (max(h,w)*scale)
+        target = (max(8,int(h*scale*ratio)), max(8,int(w*scale*ratio)))
+        if min(target) >= scale and ratio <= .75:
+            small = (max(1,round(h*ratio)),max(1,round(w*ratio)))
     for k in idx:
         z = v[:, k].unsqueeze(0).to(dec.device, dec.dtype)
-        f = dec(z)[0].float().clamp(0, 1)                 # [3,H,W]
-        if max_res and max(f.shape[-2:]) > max_res:
-            s = max_res / max(f.shape[-2:])
-            f = torch.nn.functional.interpolate(f[None], size=(max(8, int(f.shape[1] * s)), max(8, int(f.shape[2] * s))),
-                                                mode="bilinear", antialias=True, align_corners=False)[0]
+        if small:
+            z = torch.nn.functional.interpolate(z.float(), size=small, mode="bilinear",
+                                                 antialias=True, align_corners=False).to(dec.dtype)
+        f = dec(z)[0].float().clamp(0, 1)
+        if target is None and max_res and max(f.shape[-2:]) > max_res:
+            ratio = max_res / max(f.shape[-2:])
+            target = (max(8,int(f.shape[1]*ratio)), max(8,int(f.shape[2]*ratio)))
+        if target is not None and tuple(f.shape[-2:]) != target:
+            f = torch.nn.functional.interpolate(f[None], size=target, mode="bilinear",
+                                                antialias=True, align_corners=False)[0]
         out.append(f.permute(1, 2, 0).cpu())
     return torch.stack(out)
 

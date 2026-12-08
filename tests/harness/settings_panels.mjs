@@ -275,6 +275,28 @@ async function runPass(label, { fail } = {}) {
         cancel.click();
         assert(ed.p.settings.final_mode === "refine", "Cancel committed a mode change");
       }
+      if (tab === "ext") {
+        ed.p.settings.scene_palette_anchor=true;
+        ed.p.settings.scene_palette_strength=1;
+        ed.renderLeft();
+        let mode=ed.$.setWin.querySelector('[data-scene-palette-mode]');
+        let strength=ed.$.setWin.querySelector('[data-scene-palette-strength]');
+        assert(mode && strength, "palette mode and manual slider must be visible");
+        assert(mode.value==="1.00", "new default must be 1.00");
+        for (const value of ["1.00","0.85","0.50"]) {
+          mode.value=value;mode.dispatchEvent(new window.Event("change",{bubbles:true}));
+          assert(Number(ed.p.settings.scene_palette_strength)===Number(value), "preset did not update stored palette strength");
+          assert(Number(strength.value)===Number(value), "slider out of sync");
+        }
+        strength.value=".70";strength.dispatchEvent(new window.Event("input",{bubbles:true}));
+        assert(mode.value==="custom" && ed.p.settings.scene_palette_strength===.7,"custom strength out of sync");
+        ed.renderLeft();
+        mode=ed.$.setWin.querySelector('[data-scene-palette-mode]');
+        assert(mode.value==="custom","custom selection lost on rerender");
+        ed.p.settings.scene_palette_anchor=false;ed.renderLeft();
+        assert(!ed.$.setWin.querySelector('[data-scene-palette-mode]'),"disabled palette controls remain visible");
+        ed.p.settings.scene_palette_anchor=true;ed.renderLeft();
+      }
       // dl tab may show inline section error only if downloads 500 and _safeSection catches — still non-empty
     } catch (e) {
       pushErr(`settings:${tab}`, e);

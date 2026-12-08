@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as C from "../web/js/h3s_core.js";
 import { H3Editor } from "../web/js/h3s_editor.js";
+import { needsLegacyVideoAssembly } from "../web/js/h3s_menus.js";
 
 const p = C.normalizeProject({
   id: "targeted_ui",
@@ -140,3 +141,17 @@ luna.p.settings.final_mode="full";
 luna.stageClip(0,"final");
 assert.deepEqual(stageRequests.pop(),{upto:0,only:0,kind:"full"},"Ordinary one-pass override remains unchanged");
 console.log("Luna targeted final preserves two-pass mode: PASS");
+
+// Ordinary music videos with locked audio must use the bounded streaming path.
+const musicProject = { regions: [], audio: { clips: [{ id: "music", asset: "song", lane: 0, start: 0, length: 186 }] },
+  segments: [{}, {}] };
+const musicItems = [{ gap: 0 }, { gap: 0 }];
+assert.equal(needsLegacyVideoAssembly(musicProject, musicItems), false);
+assert.equal(needsLegacyVideoAssembly({ ...musicProject, regions: [{}] }, musicItems), true);
+for (const field of ["upscale", "fr", "ar", "freeze"]) {
+  assert.equal(needsLegacyVideoAssembly({ ...musicProject, segments: [{ [field]: true }, {}] }, musicItems), true);
+}
+assert.equal(needsLegacyVideoAssembly(musicProject, [{ gap: 0 }, { gap: 5 }]), true);
+assert.equal(needsLegacyVideoAssembly({ ...musicProject, segments: [{ source: { asset: "v", denoise: 0 } }, {}] }, musicItems), true);
+assert.equal(needsLegacyVideoAssembly(musicProject, [{ gap: 0 }, { gap: 5 }], musicProject.segments.slice(0, 1)), false);
+console.log("Locked music uses streaming assembly; legacy cases retained: PASS");

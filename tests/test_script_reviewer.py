@@ -125,3 +125,112 @@ def test_missing_prompt_and_incomplete_model_response():
         R.review(plan,{"segments":[]},refs)
     r=R.review(plan,w,refs,lambda m:'{"checked":[],"issues":[]}')
     assert r["review"]["status"]=="incomplete"
+
+def test_adaptive_partial_coverage_twenty_segments():
+    plan,w,refs=fixture(20)
+    requests=[]
+    def fetch(m):
+        ids=json.loads(m[1]["content"])["requested_indices"]
+        requests.append(ids)
+        if len(requests)==1:
+            return json.dumps({"checked":ids[:3][::-1],"issues":[]})
+        return json.dumps({"checked":ids[::-1],"issues":[]})
+    r=R.review(plan,w,refs,fetch)
+    report=r["review"]
+    assert report["complete"] and report["checked_indices"]==list(range(20))
+    assert not report["unverified_indices"] and report["retries"]==1
+    assert [i for batch in requests[1:] for i in batch]==list(range(3,20))
+    assert report["cycles"]==0 and r["written"]["segments"]==w["segments"]
+
+
+def test_adaptive_invalid_response_splits_without_accepting_bad_indices():
+    plan,w,refs=fixture(20)
+    requests=[]
+    def fetch(m):
+        ids=json.loads(m[1]["content"])["requested_indices"]
+        requests.append(ids)
+        if len(ids)>2:
+            return json.dumps({"checked":ids+[999],"issues":[]})
+        return answer(m)
+    r=R.review(plan,w,refs,fetch)
+    assert r["review"]["complete"] and r["review"]["retries"]==2
+    assert [len(x) for x in requests[:3]]==[8,4,2]
+    assert r["review"]["checked_indices"]==list(range(20))
+
+
+def test_adaptive_incomplete_keeps_audit_and_real_progress():
+    plan,w,refs=fixture(20)
+    progress=[]
+    def fetch(m):
+        ids=json.loads(m[1]["content"])["requested_indices"]
+        if ids[0]<8:return answer(m)
+        return '{"checked":[],"issues":[]}'
+    r=R.review(plan,w,refs,fetch,progress=progress.append)
+    report=r["review"]
+    assert report["status"]=="incomplete" and report["rolled_back"]
+    assert report["checked_indices"]==list(range(8))
+    assert report["unverified_indices"]==list(range(8,20))
+    assert progress[-1]["phase"]=="incomplete" and progress[-1]["checked"]==8
+    assert r["written"]["segments"]==w["segments"]
+
+
+def test_reviewer_rejects_duplicate_indices_and_unchecked_issues():
+    with pytest.raises(ValueError):
+        R._parse('{"checked":[0,0],"issues":[]}',[0,1],allow_partial=True)
+    with pytest.raises(ValueError):
+        R._parse(json.dumps({"checked":[0],"issues":[issue(1,"a","b")]}),[0,1],allow_partial=True)
+
+
+def test_speed_budget_compact_neighbors_and_exact_cache():
+    plan,w,refs=fixture(12)
+    prompts=[s["prompt"] for s in w["segments"]]
+    standard=R._messages(plan,prompts,refs,[3],None,{},"","",[],mode="standard")
+    deep=R._messages(plan,prompts,refs,[3],None,{},"","",[],mode="deep")
+    assert len(standard[-1]["content"])<len(deep[-1]["content"])
+    assert R.token_budget(standard)==768
+    calls=[]
+    checkpoints=[]
+    def fetch(m):
+        calls.append(m)
+        return answer(m)
+    scope=["test_speed_budget_unique","model"]
+    r=R.review(plan,w,refs,fetch,cache_scope=scope,checkpoint=lambda x:checkpoints.append((x["status"],x["checks"])))
+    assert r["review"]["complete"] and len(calls)==2
+    assert checkpoints[-1][0]=="passed" and any(n>0 and s=="running" for s,n in checkpoints)
+    r=R.review(plan,w,refs,fetch,cache_scope=scope)
+    assert r["review"]["cache_hits"]==2 and r["review"]["requests"]==0 and len(calls)==2
+    w["segments"][0]["prompt"]+="\nExtra description."
+    R.review(plan,w,refs,fetch,cache_scope=scope)
+    assert len(calls)>2
+
+
+def test_standard_second_cycle_critical_only():
+    plan,w,refs=fixture()
+    calls=[]
+    def fetch(m):
+        calls.append(m)
+        x=issue(1,"lifts the keys" if len(calls)==1 else "holds the keys","holds the keys" if len(calls)==1 else "shows the keys")
+        x["severity"]="warning"
+        return answer(m,[x])
+    r=R.review(plan,w,refs,fetch,max_cycles=2)
+    assert r["review"]["cycles"]==1 and len(calls)==2
+
+
+def test_reference_role_reversal_detected():
+    refs=["<Picture 1> role=appearance; subject=1","<Picture 2> role=face; subject=1"]
+    specs=S.reference_specs(refs)
+    assert S.role_conflict("the exact facial identity from <Picture 1>",specs)
+    assert S.role_conflict("blue dress and white boots shown in <Picture 2>",specs)
+    assert not S.role_conflict("the exact facial identity from <Picture 2> and blue dress shown in <Picture 1>.",specs)
+
+
+def test_review_deadline_preserves_partial(monkeypatch):
+    plan,w,refs=fixture(12)
+    ticks=[0]
+    monkeypatch.setattr(R.time,"monotonic",lambda:float(ticks[0]))
+    def fetch(m):
+        ticks[0]+=700
+        return answer(m)
+    report=R.review(plan,w,refs,fetch)["review"]
+    assert report["status"]=="incomplete" and report["checked_indices"]==list(range(8))
+    assert "time budget" in report["error"]

@@ -350,17 +350,43 @@ def load_master(d, key, v):
         return None
 
 
-def save_master(d, key, v, frames, fps=24):
+def save_master(d, key, v, frames, fps=24, *, shared=False, waveform=None, sample_rate=None, overlap=0):
     from . import h3s_media as media
     w, h = int(v.shape[-1]) * 16, int(v.shape[-2]) * 16
     p = master_path(d, key, w, h)
     try:
         take_dir(d, key, True)
-        media.write_mp4(p, frames, fps, crf=12, pix_fmt="yuv444p", preset="fast")
+        if shared:
+            media.write_mp4(p, frames, fps, waveform, sample_rate, crf=16,
+                            pix_fmt="yuv420p", preset="fast", keyframes={0, int(overlap)})
+        else:
+            media.write_mp4(p, frames, fps, crf=12, pix_fmt="yuv444p", preset="fast")
         torch.save(frames[-1:].detach().float().cpu().clone(), p[:-4] + "_last.pt")
-        _write_json(p + ".json", {"v_shape": list(v.shape), "frames": int(frames.shape[0]), "w": int(frames.shape[2]), "h": int(frames.shape[1])})
+        _write_json(p + ".json", {"v_shape": list(v.shape), "frames": int(frames.shape[0]), "w": int(frames.shape[2]), "h": int(frames.shape[1]),
+                                  **({"shared420": 1, "overlap": int(overlap), "fps": int(fps)} if shared else {})})
+        return p
     except Exception as e:
         log(f"take {key}: master not written ({e})")
+        return None
+
+
+def link_editor_master(master, editor):
+    """Keep the legacy editor filename without storing a second MP4 payload."""
+    tmp = editor + ".link.part"
+    try:
+        if os.path.exists(editor) and os.path.samefile(master, editor):
+            return True
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        os.link(master, tmp)
+        os.replace(tmp, editor)
+        return True
+    except OSError as exc:
+        log(f"shared take: hardlink unavailable ({exc}); using compatible preview")
+        return False
+    finally:
+        if os.path.isfile(tmp):
+            os.remove(tmp)
 
 
 def readable_wave_path(d, key):

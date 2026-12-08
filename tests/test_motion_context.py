@@ -11,36 +11,27 @@ def sample_project(**settings):
         {"id":"c","frames":124,"prompt":"A new scene.","link":"cut"}]})
     return p
 
-def test_geiru_keeps_timeline_and_only_extends_outgoing_overlap():
-    p=sample_project()
-    old=C.plan(p);keys=C.segment_keys(p)
-    p["settings"]["motion_drop"]=True
-    assert C.plan(p)==old
-    assert [C.motion_tail(p,old,i) for i in range(3)]==[17,0,0]
-    assert C.segment_keys(p)[0]!=keys[0]
-    assert C.segment_keys(p)[1]!=keys[1]
-    assert C.segment_keys(p)[2]==keys[2]
-    item=M.extra_item(old[0],17)
-    assert item["latent_t"]==old[0]["latent_t"]+5
-    assert item["audio_t"]-old[0]["audio_t"] in (28,29)
-    assert item["start"]==old[0]["start"]
+def test_retired_tail_migrates_without_timeline_or_cache_change():
+    baseline=sample_project()
+    old=sample_project(motion_drop=True)
+    assert old["settings"]["motion_drop"] is False
+    assert C.plan(old)==C.plan(baseline)
+    assert C.segment_keys(old)==C.segment_keys(baseline)
+    assert [C.motion_tail(old,C.plan(old),i) for i in range(3)]==[0,0,0]
 
-def test_geiru_sample_wrapper_crops_both_latents(monkeypatch):
+
+def test_retired_tail_never_expands_sampler(monkeypatch):
     p=sample_project(motion_drop=True)
-    items=C.plan(p)
-    calls=[]
+    items=C.plan(p);calls=[]
     def sampler(m,c,vae,project,index,expanded,*args,**kwargs):
         it=expanded[index];calls.append(it["frames"])
         return torch.ones(1,24,it["latent_t"],4,4),torch.ones(1,32,2,it["audio_t"])
     monkeypatch.setattr(G,"_sample_segment",sampler)
-    monkeypatch.setattr(M,"validate_tail_budget",lambda *a:None)
-    v,a=G.sample_segment(None,None,None,p,0,items,None,[])
-    assert calls==[141]
-    assert v.shape[2]==items[0]["latent_t"] and a.shape[-1]==items[0]["audio_t"]
-    G.sample_segment(None,None,None,p,1,items,None,[])
-    assert calls==[141,124]
-    G.sample_segment(None,None,None,p,0,items,None,[],kind="refine")
-    assert calls[-1]==124
+    for i in range(3):
+        v,a=G.sample_segment(None,None,None,p,i,items,None,[])
+        assert v.shape[2]==items[i]["latent_t"] and a.shape[-1]==items[i]["audio_t"]
+    assert calls==[it["frames"] for it in items]
+
 
 def test_masked_prefix_exact_and_released_frames_unchanged():
     original=torch.randn(1,24,7,2,2)

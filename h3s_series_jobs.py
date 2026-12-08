@@ -70,7 +70,7 @@ def update_progress(job_id, progress):
     with _LOCK:
         job=_JOBS.get(job_id)
         if not job or job["state"] not in ("running","cancelling"):return
-        if progress.get("phase") in ("request","bible"):job["request_started"]=time.monotonic()
+        if progress.get("phase") in ("request","bible") or (progress.get("phase")=="review" and progress.get("indices") and not progress.get("reason")):job["request_started"]=time.monotonic()
         job["progress"]=copy.deepcopy(progress)
 
 

@@ -1685,7 +1685,14 @@ def explicit_reference_role(role,subject):
 
 def role_conflict(value,specs):
     """Check explicit false slot assignments; not a general semantic detector."""
-    for label,(role,_) in specs.items():
+    for label,(role,subject) in specs.items():
+        # Catch explicit assignments before a slot (the old matcher only read after it).
+        has_face=any(r=="face" and n==subject for r,n in specs.values())
+        has_look=any(r=="appearance" and n==subject for r,n in specs.values())
+        if role=="appearance" and has_face and re.search(r"\b(?:exact|precise)\s+(?:facial identity|face)\s+(?:shown\s+)?(?:in|from|of)\s*"+re.escape(label),value,re.I):
+            return label+" is the appearance reference, not the designated facial identity. Use the connected face slot."
+        if role=="face" and has_look and re.search(r"\b(?:dress|boots|costume|wardrobe|outfit|clothing|hairstyle)\b[^.\n<>]{0,180}\b(?:shown|depicted|visible)\s+in\s*"+re.escape(label),value,re.I):
+            return label+" is the designated face reference, not the costume/appearance reference."
         bare=label.strip("<>")
         pattern=r"(?<!\w)(?:"+re.escape(label)+"|"+re.escape(bare)+r")(?!\d)\s*(?::|[-=]|is\b|serves as\b|provides\b|supplies\b|shows\b|anchors\b|matches\b|used (?:as|for)\b|\s+)\s*([^\n.;]{1,230})"
         for m in re.finditer(pattern,value,re.I):

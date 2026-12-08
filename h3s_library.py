@@ -280,14 +280,14 @@ def settings_set(values, replace=False):
 # Reusable generation settings, separate from model/LoRA presets and project settings.
 # Stored server-side so they survive browser resets and are shared by both workspaces.
 GENERATION_PRESET_KEYS = frozenset("""
-    quality final_mode piflow_steps steps cfg denoise sampler scheduler sigmas shift_video shift_audio piflow_max_t piflow_final_scale piflow_lora4 continuation_method context_carry lock_overlap overlap_blocks continuity_ref level_lock audio_seam_lock audio_context_sec self_anchor_voice latent_norm latent_norm_alpha anchor piflow_reencode_overlap legacy_continuation pi_masked_hold pi_hold_denoise pi_dynamic_mask pi_context_prepare pi_audio_guide_only pi_nondwd pi_scene_ref ld_context ld_audio_frames ld_shift_blocks ld_anchor_strength ld_refine_independent motion_masked_hold motion_drop motion_sparse_after motion_decode_context motion_disk_decode chain_tiled video_ramp_frames draft_from_final accel piflow_lora2
+    quality final_mode piflow_steps steps cfg denoise sampler scheduler sigmas shift_video shift_audio piflow_max_t piflow_final_scale piflow_lora4 continuation_method context_carry lock_overlap overlap_blocks continuity_ref level_lock audio_seam_lock audio_context_sec self_anchor_voice latent_norm latent_norm_alpha anchor piflow_reencode_overlap legacy_continuation pi_masked_hold pi_hold_denoise pi_dynamic_mask pi_context_prepare pi_audio_guide_only pi_nondwd pi_scene_ref ld_context ld_audio_frames ld_shift_blocks ld_anchor_strength ld_refine_independent motion_masked_hold  motion_sparse_after motion_decode_context motion_disk_decode chain_tiled video_ramp_frames draft_from_final accel piflow_lora2
     piflow_steps aspect res_mode ratio image_ratio megapixels width height steps cfg denoise
     sampler scheduler sigmas shift_video shift_audio final_mode draft_scale draft_steps
     draft_cfg draft_sampler draft_scheduler draft_sigmas refine_steps refine_cfg
     refine_sampler refine_scheduler refine_sigmas refine_seed refine_sigma
     refine_schedule_mode refine_denoise refine_identity_images upscale_method
     upscale_model lowhigh_low_steps lowhigh_scale lowhigh_denoise high_sigma_schedule
-    accel memsave vram_headroom_gb
+    accel memsave vram_headroom_gb codecopsd_enabled codecopsd_drop
 """.split())
 
 

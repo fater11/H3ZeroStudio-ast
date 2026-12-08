@@ -282,3 +282,59 @@ class DiskTensorList:
 
     def close(self):
         self._tmp.cleanup()
+
+def require_frame_ram(bytes_needed, purpose):
+    """No implicit raw RGB disk spill. Reserve RAM for Windows and ComfyUI."""
+    import psutil
+    available = int(psutil.virtual_memory().available)
+    reserve = 2 * 1024**3
+    if int(bytes_needed) + reserve > available:
+        raise RuntimeError(f"Insufficient RAM for {purpose}: need {bytes_needed / 2**30:.2f} GiB "
+                           f"plus 2 GiB reserve; available {available / 2**30:.2f} GiB. "
+                           "Raw frame SSD spill is disabled; shorten the timeline or use compatible pipe export.")
+
+
+class MemoryFrameList:
+    """RAM-only RGB8 scratch with the same round-trip as the former RGB8 disk chain."""
+    def __init__(self):
+        self._data = []
+        chains = _SCOPE.get()
+        if chains is not None:
+            chains.append(self)
+
+    def append(self, frames):
+        if frames is None:
+            self._data.append(None)
+            return
+        if frames.ndim != 4 or frames.shape[-1] != 3 or not frames.is_floating_point():
+            raise ValueError("RGB8 frame scratch expects IMAGE [F,H,W,3]")
+        require_frame_ram(frames.numel() + frames.shape[1]*frames.shape[2]*3*4*8, "decoded RGB scratch")
+        packed = torch.empty(tuple(frames.shape), dtype=torch.uint8, device="cpu")
+        for i in range(0, len(frames), 8):
+            block = frames[i:i+8].detach().to("cpu").clamp(0, 1)
+            packed[i:i+8] = block.mul_(255).add_(0.5).to(torch.uint8)
+        self._data.append(packed)
+
+    def __len__(self):
+        return len(self._data)
+
+    def shape(self, index):
+        x = self._data[index]
+        return tuple(x.shape) if x is not None else None
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        x = self._data[index]
+        if x is None:
+            return None
+        require_frame_ram(x.numel() * 4, "decoded frame window")
+        return x.float().div_(255)
+
+    def __setitem__(self, index, value):
+        if value is not None:
+            raise TypeError("Only releasing an entry (None) is supported")
+        self._data[index] = None
+
+    def close(self):
+        self._data.clear()

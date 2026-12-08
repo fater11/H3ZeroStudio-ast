@@ -348,6 +348,7 @@ def _reference_vae_scope():
         "data": OrderedDict(), "bytes": 0, "hits": 0, "misses": 0,
         "text": OrderedDict(), "text_bytes": 0, "text_hits": 0,
         "audio": OrderedDict(), "audio_bytes": 0, "audio_hits": 0,
+        "codecopsd_masks": OrderedDict(),
     }
     _REF_VAE_LOCAL.state = state
     try:
@@ -361,7 +362,7 @@ def _reference_vae_scope():
             log(f"  conditioning cache: text {state['text_hits']} reuse(s), "
                 f"audio {state['audio_hits']} reuse(s); CPU "
                 f"{(state['text_bytes'] + state['audio_bytes']) / (1024 ** 2):.1f} MiB")
-        for name in ("data", "text", "audio"):
+        for name in ("data", "text", "audio", "codecopsd_masks"):
             state[name].clear()
 
 
@@ -450,7 +451,7 @@ def _restore_plain_conditioning(packed):
     return out
 
 
-def encode_cond(clip, vae, prompt, images, width, height, ref_size="match", ref_audios=None, ref_videos=None, cards=None, frame_images=None):
+def encode_cond(clip, vae, prompt, images, width, height, ref_size="match", ref_audios=None, ref_videos=None, cards=None, frame_images=None, codec_drop=None):
     """Same presentation as comfy_extras MiniMaxH3ReferenceToVideo: images, then videos, then standalone audio.
     ref_videos: frames [n,H,W,3] already on the reference canvas with n on the 17k+5 grid.
     cards: pre-encoded «Персонажи» (h3s_chars.card_parts) — each kind after the plain ones of that kind, so the
@@ -475,6 +476,11 @@ def encode_cond(clip, vae, prompt, images, width, height, ref_size="match", ref_
         z = _encode_reference_vae(vae, fr, ("video", source) if source else None)
         blocks.append({"kind": "video", "latent_t": z.shape[2], "latent_h": fr.shape[1] // 16, "latent_w": fr.shape[2] // 16,
                        "ref_audio_t": 0, "latent": z, "audio_latent": None})
+        if codec_drop is not None:
+            from . import h3s_codecopsd as codec
+            cache_state=getattr(_REF_VAE_LOCAL,"state",None)
+            mask=codec.video_mask(fr,z,codec_drop,cache_state["codecopsd_masks"] if cache_state is not None else None,log)
+            blocks[-1]["codecopsd"]={"keep":mask,"text_rows":None}
     for item, block, _cid in cards.get("video", []):
         items.append(item)
         blocks.append(block)
@@ -1238,9 +1244,17 @@ def _clip_stats(img):
 
 
 def decode_video(vae, v):
+    t0 = time.perf_counter()
     img = vae.decode(v)
-    _clip_stats(img)          # TEMP: статистика пережигания по сырым float-кадрам (убрать после разбора)
-    return img.reshape((-1,) + tuple(img.shape[-3:]))[..., :3].float().cpu()
+    t1 = time.perf_counter()
+    # Full-frame exposure audit is diagnostic only: it allocates several
+    # large tensors and synchronizes the device, without affecting output.
+    if os.environ.get("H3ZS_CLIP_STATS") == "1":
+        _clip_stats(img)
+    result = img.reshape((-1,) + tuple(img.shape[-3:]))[..., :3].to(device="cpu", dtype=torch.float32)
+    if result.numel() >= 20_000_000:
+        log(f"  VAE timing: decode {t1-t0:.2f}s; RGB output/transfer {time.perf_counter()-t1:.2f}s")
+    return result
 
 
 def piflow_has_pruned_layout(path):
@@ -1651,18 +1665,6 @@ def position_noise(video, audio, seed, start):
 def sample_segment(model, clip, vae, project, index, items, prev, ref_images, audio_z=None, step_cb=None, preview_cb=None,
                    audio_cov=None, ref_audios=None, ref_videos=None, init=None, kind="full", refine=None,
                    sampling_started=None, guide=None):
-    from . import h3s_motion as motion
-    it=items[index]
-    tail=core.motion_tail(project,items,index) if kind!="refine" else 0
-    if tail:
-        if project["settings"].get("piflow_steps") or init is not None or guide is not None or core.control_window(project,it):
-            raise ValueError("Geiru tail is not validated with pi-H3, footage, Swap or ControlNet")
-        expanded=list(items);expanded[index]=motion.extra_item(it,tail)
-        motion.validate_tail_budget(project,index,expanded[index],kind,ref_images,ref_videos)
-        log(f"  Geiru tail: generate {expanded[index]['frames']} frames, retain {it['frames']}; timeline unchanged")
-        v,a=_sample_segment(model,clip,vae,project,index,expanded,prev,ref_images,audio_z,step_cb,preview_cb,
-                            audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide)
-        return motion.trim_av(v,a,it)
     return _sample_segment(model,clip,vae,project,index,items,prev,ref_images,audio_z,step_cb,preview_cb,
                            audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide)
 
@@ -1680,6 +1682,10 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     p = core.pass_params(project, index, kind)
     w, h = core.work_resolution(s, kind)
     T, A = it["latent_t"], it["audio_t"]
+    accel_req = s.get("accel") or {}
+    if accel_req.get("veda"):
+        log(f"  VEDA requested: stage={kind}, canvas={w}x{h}, latent_t={T}, steps={p['steps']}, "
+            f"predictor={accel_req.get('veda_predictor') or 'auto'}; see Veda running/done for actual acceleration")
     wangp_win = None
     if kind=="full" and it["link"]=="extend" and it["overlap"] and s.get("pi_context_prepare")=="wangp_history_window":
         from . import h3s_pi_wangp as wangp, h3s_pi_context as pc
@@ -2002,6 +2008,13 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
                                 for r in core.card_labels(project, project["segments"][index], index, video=(kind != "refine"),
                                                           identity_image_ids=identity_image_ids)))
     log(refs_line(project, index, kmode, images, ref_videos, ref_audios, cards, cont))   # v6n: what the model really gets
+    from . import h3s_codecopsd as codec
+    codec_on=codec.active(s,kind,ref_videos)
+    if codec_on:
+        codec.validate(s)
+        if hidden_handover or kmode!="t2v" or init is not None or guide is not None or core.control_window(project,it):
+            raise ValueError("CodecOPSD: supports ordinary Ref2VA without FLF/footage/Swap/ControlNet")
+    codec_drop=s["codecopsd_drop"] if codec_on else None
     if hidden_handover:
         # LAST FRAME: the previous decoded RGB frame guides the *last hidden pixel frame*.
         # Earlier hidden frames are generated, never copied from the preceding video.
@@ -2028,8 +2041,8 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         keyframes = kfs + keyframes   # the continuation tail (last frame only + extend) stays at frame 0
         log(f"  frames mode {kmode} (fit {'/'.join(fit)}): " + ", ".join(f"{'first' if k['resolved_frame_index'] == 0 else 'last'} frame → pixel frame {k['resolved_frame_index']}" for k in kfs))
     else:
-        pos = encode_cond(clip, vae, prompt, images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards)
-        neg = pos if p["cfg"] == 1.0 else encode_cond(clip, vae, s.get("negative") or "", images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards)
+        pos = encode_cond(clip, vae, prompt, images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards, **({"codec_drop":codec_drop} if codec_on else {}))
+        neg = pos if p["cfg"] == 1.0 else encode_cond(clip, vae, s.get("negative") or "", images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards, **({"codec_drop":codec_drop} if codec_on else {}))
     if s.get("unload_text_encoder") and clip is not None:
         from . import h3s_memory as _deno_memory
         patcher=getattr(clip,"patcher",None)
@@ -2043,17 +2056,10 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     sample_setup_t0 = time.perf_counter()
     # Native GUIDE uses a clean native guide and freshly generated hidden video head.
     # Preserve the original protected target before removing the sampling mask.
-    from . import h3s_geiru as geiru
-    geiru_prefix_n=0
     lf_guard = None
     if lf_native:
         lf_guard, video, audio, w_v, w_a, native_keys = lf.prepare(video,audio,lock_v,lock_a,w_v,w_a,lf_guide,a_ov if refine is None and audio_z is None else 0)
         keyframes = native_keys + keyframes
-        if geiru.active(s) and not s.get("geiru_hybrid"):
-            if lf_guide or (s.get("piflow_steps") and not s.get("pi_nondwd")):
-                raise ValueError("Geiru scene experiments require native Protected / Non-DWD")
-            video,w_v,geiru_prefix_n=geiru.prepare(s,video,w_v,lf_guard,prev.get("geiru_anchor"))
-            log(f"  Geiru: temporary hidden prefix {geiru_prefix_n} latent rows; original AV guard retained")
         # The existing audio-mask code below rebuilds audio from lock_a. For GUIDE
         # clear only the guided (non-external) audio prefix in lock_a too.
         if lf_guide and audio_z is None and refine is None and lock_a is not None:
@@ -2063,6 +2069,8 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     m = apply_shift(model, p["shift_video"], p["shift_audio"]) if p["shift_video"] > 0 else model.clone()
     m, cinfo = control.apply(m, vae, project, it, log=log, warn=CTL_RUN.get("warn"), asset_path_fn=asset_path)   # v6k ControlNet track
     CTL_RUN["info"][index] = cinfo
+    if codec_on:
+        m=codec.patch_model(m,log,settings=s)
     if s.get("motion_sparse_after") and it["overlap"]:
         from . import h3s_motion as motion
         if chain_tiled or (kind=="full" and s.get("final_mode")=="luna" and s.get("high_mode")=="tiled") or s.get("piflow_steps"):
@@ -2092,13 +2100,6 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     if not (masked or chain_tiled) and (lock_v is not None or noise_mask is not None) and (s.get("final_mode") != "luna" or guide is not None):
         m.set_model_unet_function_wrapper(LockWrapper(lock_v, w_v, None, None, probe=int((w_a > 0.5).sum()) if noise_mask is not None else None))
     samples = comfy.nested_tensor.NestedTensor((video, audio))
-    if geiru_prefix_n:
-        if s.get("geiru_late_step",0)>=p["steps"]:raise ValueError("Geiru Late Lock: effective steps must exceed late step")
-        m=geiru.patch_model(m,s,samples,noise_mask,geiru_prefix_n,log)
-    if s.get("geiru_hybrid"):
-        if cont or init is not None or guide is not None or core.control_window(project,it) or kmode!="t2v" or kind!="full":
-            raise ValueError("Geiru Hybrid Windows pilot: independent Ref2VA segment only (no Extend, FLF, footage or ControlNet)")
-        m=geiru.patch_hybrid(m,s,it["frames"],p["steps"],log)
     luna = bool(kind == "full" and s.get("final_mode") == "luna" and init is None and guide is None)
     try:                                  # TEMP: диагностика выбора режима High Res (убрать после разбора)
         from .h3s_luna import luna_two_pass as _ltp
@@ -2536,11 +2537,15 @@ class LivePreview:
         if not last and now - self.last < self.min_interval:
             return
         self.last = now
+        preview_t0 = time.perf_counter()
         rgb, dur = self.frames(x0)
         if rgb is None:
             return
         th = self.tile_h or (min(rgb.shape[1], self.max_res) if self.dec is not None and self.max_res else rgb.shape[1] if self.dec is not None else 144)
+        decode_sec = time.perf_counter() - preview_t0
         data, tw, th, cols = media.sprite_grid(rgb, th, self.quality if self.dec is not None else 72)
+        if decode_sec >= 0.5:
+            vlog(f"  live preview timing: {len(rgb)} frames, decode {decode_sec:.2f}s, sprite {time.perf_counter()-preview_t0-decode_sec:.2f}s")
         aud = None
         if self.audio_vae is not None and (last or now - self.last_audio >= LIVE_AUDIO_INTERVAL):
             self.last_audio = now
@@ -2653,8 +2658,9 @@ def sweep_stream_files(folder, keep=None, min_age=300.0):
             if min_age and (now - os.path.getmtime(path)) < float(min_age):
                 kept += 1
                 continue
-            freed += os.path.getsize(path)
+            size = os.path.getsize(path)
             os.remove(path)
+            freed += size
         except OSError:
             kept += 1
     return {"freed": freed, "kept": kept}
@@ -3194,10 +3200,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     proj = core.limited_project(core.normalize_project(project))
     PIFLOW_RUN["frames"].clear()
     RUN_LATENT_STATS["ref"] = None
-    from . import h3s_geiru as geiru
-    geiru.validate_settings(proj["settings"])
-    if geiru.active(proj["settings"]):
-        geiru.nodes_required(proj["settings"])
     core.validate_ref_flf_exclusive(proj)
     cu = custom_info(CUSTOM["sampler"], CUSTOM["sigmas"])   # wired SAMPLER / SIGMAS: steps + cache-key signature
     if cu:
@@ -3405,6 +3407,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     if audio_z is None:
         # nothing locked: drop the track from the keys so the segments do not depend on it
         proj["audio"]["clips"] = []
+    if s.get("codecopsd_enabled") and any(core.video_refs(proj,seg) for seg in proj["segments"]):
+        from . import h3s_codecopsd as codec
+        codec.validate(s)
+        s["_codecopsd_env"]=codec.environment()
+        log(f"CodecOPSD research: video references, drop={s['codecopsd_drop']}%, adapter={s['_codecopsd_env'][1]}; full/draft only")
     env = [MR.env(i) for i in range(len(proj["segments"]))] if MR.any else wired_sig   # per clip with presets
     kind = core.run_kind(s)
     kparts = []
@@ -3756,8 +3763,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         reason = ""
         if first or len(items) != len(all_items) or any(ukeys) or reg_plans:
             reason = "частичная сборка, апскейл или сложный монтаж"
-        elif not studio_mode and export_colour is not False and core.level_lock_frames(proj):
-            reason = "Level Lock requires compatible assembly"
         elif audio_vae is None:
             reason = "не подключён audio_vae для звука отрезков"
         else:
@@ -3788,7 +3793,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             try:
                 seam_pipe = assembly_audio_seam(proj, items, fps, audio_cov, locked=audio_z is not None)
                 plan, reason = pipe_export.prepare(d, proj, keys, items, run_w, run_h, fps, studio_mode,
-                                                   repair=repair, audio_seam=seam_pipe)
+                                                   repair=repair, audio_seam=seam_pipe,
+                                                   level_lock_frames=0 if studio_mode or export_colour is False else core.level_lock_frames(proj))
             except Exception as exc:
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 plan, reason = None, f"media repair failed: {exc}"
@@ -3817,7 +3823,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     def pipe_progress(done, total):
                         spent = time.perf_counter() - pipe_t0
                         notify("phase", seg=max(0, len(items) - 1), phase="export_encode",
-                               fd=done, fn=total, eta=round(spent * (total - done) / max(1, done), 1))
+                               fd=done, fn=total, fps=round(done/max(spent,0.001),2),
+                               eta=round(spent * (total - done) / max(1, done), 1))
                     def render_export(enc):
                         if studio_mode or export_colour is False or not core.level_lock_frames(proj):
                             try:
@@ -3914,12 +3921,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         if reason:
             log(f"FFmpeg pipe unavailable: {reason}; falling back to classic assembly")
             notify("warn", msg=f"Потоковый экспорт v2 недоступен ({reason}). Используем обычную сборку.")
-    from .h3s_disk_chain import DiskTensorList
+    from .h3s_disk_chain import DiskTensorList, MemoryFrameList, require_frame_ram
     chain_dir = os.path.join(d, 'cache')
     seg_v, seg_a = DiskTensorList(chain_dir, 'video'), DiskTensorList(chain_dir, 'audio')
-    # 8-bit temporary video matches the H.264 export while using 75% less
-    # scratch disk than float32; latent/audio chains stay unmodified.
-    seg_frames = DiskTensorList(chain_dir, 'decoded_frames', codec='rgb8')
+    # RAM-only RGB scratch; latents/audio retain their existing disk cache.
+    seg_frames = MemoryFrameList()
     results = []
     last_generated_preview = None   # generate needs only one ComfyUI output frame, never the full decoded-frame disk chain
     run_wave_keys, wave_memo = [], {}
@@ -4144,10 +4150,25 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 atomic.save_torch({"v": dv, "a": da}, ptd)
         if j == 0 and s.get("latent_norm", "off") != "off":
             draft_latent_ref = latent_reference_stats(dv)
-        fr = decode_video(vae, dv.to(dev0))
-        if not frozen[j] and not core.is_footage(seg_j):
+        # Classic latent-only refine never consumes RGB unless a later clip
+        # explicitly requests a continuity picture. Keep legacy RGB paths intact.
+        # Draft palette is applied to RGB, not the sampled latent. When the
+        # only consumer is latent upscaling/latent continuation, a corrected
+        # RGB draft cannot influence the refine result. Separate draft exports
+        # and RGB-reference modes still take the original full decode path.
+        fw, fh = core.work_resolution(s, "refine")
+        latent_only = (s.get("continuation_method") in ("protected", "lf_protected", "lf_guide")
+                       and not s.get("segmented_refine")
+                       and not s.get("save_drafts")
+                       and not s.get("piflow_steps")
+                       and not core.continuity_picture(proj, min(j+1, len(items)-1))
+                       and fw >= int(dv.shape[-1])*16 and fh >= int(dv.shape[-2])*16)
+        fr = None if latent_only else decode_video(vae, dv.to(dev0))
+        if latent_only:
+            log(f"segment {j + 1}: draft latent-only; RGB decode and MP4 skipped")
+        if fr is not None and not frozen[j] and not core.is_footage(seg_j):
             fr=apply_scene_palette(fr,j,"draft",dkeys,kd)
-        if s.get("save_drafts"):
+        if s.get("save_drafts") and fr is not None and not os.path.isfile(os.path.join(d, f"draft_{kd}.mp4")):
             # Черновик — отдельный артефакт: по нему видно, на каком проходе впервые уезжает обстановка.
             try:
                 # write_mp4 ждёт тензор [F,H,W,3] (не numpy): конвертация сломала бы кодирование.
@@ -4156,7 +4177,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 log(f"segment {j + 1}: draft video saved draft_{kd}.mp4")
             except Exception as exc:
                 log(f"segment {j + 1}: draft video not saved: {exc}")
-        draft_mem[j] = {"v": dv, "a": da, "last_frame": fr[-1:].clone(), "frames": fr}
+        draft_mem[j] = {"v": dv, "a": da, "last_frame": fr[-1:].clone() if fr is not None else None, "frames": fr}
         for old in [x for x in draft_mem if x < j - 1]:
             del draft_mem[old]
         return draft_mem[j]
@@ -4192,7 +4213,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     from . import h3s_pi_recycle as pi_recycle, h3s_pi_context as pi_context
     pi_scene_stats = {}
     pi_scene_images = {}
-    geiru_scene_frames = {}
     def scene_pixels(j,index,key,v,raw_frames):
         if j == index:
             return raw_frames if raw_frames is not None else store.load_master(d,key,v)
@@ -4204,16 +4224,6 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
 
     def next_handover(v, a, last_frame, previous, link, index, key, raw_frames=None):
         handover = {"v": v, "a": a, "last_frame": last_frame}
-        if s.get("geiru_anchor") and not s.get("geiru_hybrid") and kind=="full" and index+1<len(items) and items[index+1]["link"]=="extend" and items[index+1]["overlap"] and not cached[index+1]:
-            j=core.pi_scene_start(items,index);ak=keys[j]
-            if ak not in geiru_scene_frames:
-                if j==index:geiru_scene_frames[ak]=geiru.anchor_frame(v)
-                else:
-                    ap=seg_pt_path(d,ak,frozen[j])
-                    if not usable_cache_file(ap,frozen=frozen[j]):raise ValueError("Geiru scene opener checkpoint missing")
-                    geiru_scene_frames[ak]=geiru.anchor_frame(load_av_cache(ap)["v"])
-            handover["geiru_anchor"]=geiru_scene_frames[ak]
-            log(f"  Geiru: fixed scene opener {j+1}, key {ak}")
         if s.get("ld_context","off")!="off" and s.get("ld_anchor_strength") and not (kind=="refine" and s.get("ld_refine_independent")) and index+1<len(items) and items[index+1]["overlap"] and items[index+1]["link"]=="extend" and not cached[index+1]:
             opener=core.pi_scene_start(items,index)
             ak=keys[opener]
@@ -4537,8 +4547,21 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             run_wave_keys.append((k, True, len(seg_a) - 1, None))
             render_key = k + "_uncorrected" if studio_mode else k
             post_phase(i, "preview")
+            # One full-resolution browser-compatible master with sound; the old
+            # seg_<key>.mp4 name is a hardlink, not a second encoded payload.
+            shared_path = None
+            if not studio_mode and not return_latent:
+                w_shared = take_wave(len(run_wave_keys) - 1)
+                wf_shared = normalize_level(w_shared[0][None])[0] if w_shared is not None else None
+                sr_shared = w_shared[1] if w_shared is not None else None
+                shared_path = store.save_master(d, k, v, frames, fps, shared=True,
+                                                waveform=wf_shared, sample_rate=sr_shared,
+                                                overlap=int(it["overlap"]) if i else 0)
+                if shared_path and not store.link_editor_master(shared_path, os.path.join(d, f"seg_{render_key}.mp4")):
+                    shared_path = None
             res = segment_media(d, sub, render_key, frames, a, audio_vae, audio,
-                                proj, it, fps, wave=lambda _j=len(run_wave_keys) - 1: take_wave(_j))
+                                proj, it, fps, wave=lambda _j=len(run_wave_keys) - 1: take_wave(_j),
+                                skip_mp4=bool(shared_path))
             media_done_t = time.perf_counter()
             res.update({"index": i, "key": k, "seg_key": keys[i], "cached": False,
                         "frames": int(frames.shape[0]), "kind": kind, "wh": [run_w, run_h],
@@ -4549,23 +4572,13 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             if MR.any and not core.is_footage(seg_i):
                 res["models"] = MR.info(i)
             results.append(res)
-            # The editor can play the low-res preview while the original-quality
-            # master is still being encoded. Keep the master synchronous: no
-            # extra frame copies or background RAM/VRAM growth on small PCs.
             notify("seg_preview", seg=i, result=res)
             post_phase(i, "master")
             master_t0 = time.perf_counter()
-            store.save_master(d, k, v, frames, fps)
-            if not return_latent and not studio_mode and not core.level_lock_frames(proj):
-                try:
-                    from . import h3s_stream_export as pipe_export
-                    pipe_export.prewarm_take(d, store.readable_master_path(d,k,run_w,run_h),
-                                             int(frames.shape[0]), int(it["overlap"]) if i else 0,
-                                             run_w,run_h,fps)
-                    pipe_export.prune_export_cache(d)
-                except Exception as exc:
-                    comfy.model_management.throw_exception_if_processing_interrupted()
-                    vlog(f"export prewarm skipped: {exc}")
+            if not shared_path:
+                store.save_master(d, k, v, frames, fps)
+            # Export-only copies are prepared only when Save Video is requested.
+            # No eager export encoding while generating a segment.
             master_done_t = time.perf_counter()
             if eta_clock is not None:
                 eta_clock.finish_post(i, master_done_t - post_t0)
@@ -4909,7 +4922,14 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         seg_v = seg_up
     elif any(seg_up.shape(j) is not None for j in range(len(seg_up))) or span_wh:
         log(f"stitch: mixed canvases -> frames resized to {cw_}x{ch_}; the latent output keeps the base latents ({run_w}x{run_h})")
-    out_frames = DiskTensorList(chain_dir, 'stitch_frames', codec='rgb8' if not return_latent and export_colour is False and not reg_plans else 'raw')
+    # Complex timelines need a complete tensor. Never spill raw RGB to SSD.
+    count = sum(int(seg_frames.shape(i)[0]) - (int(it["overlap"]) if i else 0)
+                + (int(it.get("gap") or 0) if i > 0 or not first else 0)
+                for i, it in enumerate(run_items))
+    require_frame_ram(count * ch_ * cw_ * 3 * 4 * 3, "compatible video assembly")
+    images = torch.empty((count, ch_, cw_, 3), dtype=torch.float32, device="cpu")
+    out_lens, at_rgb = [], 0
+    quantize_stitch = not return_latent and export_colour is False and not reg_plans
     out_v = DiskTensorList(chain_dir, 'stitch_video_latents') if return_latent else None
     out_a = DiskTensorList(chain_dir, 'stitch_audio_latents')
     gap_parts = []   # (index into out_frames) of the black gap fillers: not clips (level lock / seam rating skip them)
@@ -4921,9 +4941,19 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         seg_frames[i] = None   # the view in out_frames is all that is needed now; cat_release frees it part by part
         g_i = int(it.get("gap") or 0) if (i > 0 or not first) else 0
         if g_i:   # an empty stretch of the timeline: black frames (the sound is silence: stitched by start frame)
-            gap_parts.append(len(out_frames))
-            out_frames.append(torch.zeros((g_i, ch_, cw_, int(fr_i.shape[3])), dtype=fr_i.dtype))
-        out_frames.append(fr_i)
+            gap_parts.append(len(out_lens))
+            images[at_rgb:at_rgb + g_i].zero_()
+            out_lens.append(g_i)
+            at_rgb += g_i
+        n_rgb = int(fr_i.shape[0])
+        target_rgb = images[at_rgb:at_rgb + n_rgb]
+        target_rgb.copy_(fr_i)
+        if quantize_stitch:
+            for q_at in range(0, n_rgb, 8):
+                target_rgb[q_at:q_at+8].clamp_(0,1).mul_(255).add_(0.5).floor_().div_(255)
+        out_lens.append(n_rgb)
+        at_rgb += n_rgb
+        del target_rgb, fr_i
         if ovf:
             if return_latent:
                 out_v.append(seg_v[i][:, :, core.latent_t(ovf):])
@@ -4935,15 +4965,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 out_v.append(seg_v[i])
             out_a.append(seg_a[i])
     frames = direct = None   # the last clip's frames from the loop above are no longer needed (they would stay alive to the end)
-    stream_file = os.path.join(d, f".stream_{os.getpid()}_{threading.get_ident()}.frames") if stream_output else None
-    if stream_output:
-        swept = sweep_stream_files(d, keep=stream_file)
-        if swept["freed"]:
-            log(f"streaming: освобождено {swept['freed'] / 1e9:.2f} ГБ брошенных файлов кадров")
-        images, out_lens = cat_to_disk(out_frames, stream_file)
-        log(f"streaming: disk-backed video frames ({images.shape[0]} frames), full IMAGE output disabled")
-    else:
-        images, out_lens = cat_release(out_frames)
+    if at_rgb != count:
+        raise RuntimeError("Compatible assembly frame count mismatch")
+    log(f"compatible assembly: {count} frames in RAM, no raw frame spool")
     level_n = 0 if export_colour is False else core.level_lock_frames(proj)
     if studio_mode:
         # Studio has its own RGB tone + Lab anchor + bridge. Do not stack the
@@ -5263,19 +5287,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         keep_takes()
     except Exception as e:
         log(f"take store: {e}")
-    for chain in (seg_frames, seg_v, seg_a, seg_up, out_frames):
+    for chain in (seg_frames, seg_v, seg_a, seg_up):
         chain.close()  # no need to leave GB-sized temporary frame lists to GC
     if stream_output:
-        # Return a valid one-frame IMAGE for ComfyUI output compatibility. The
-        # complete video is in full_path / gallery. Drop the mapped full frame
-        # tensor before returning; on Windows deletion may wait for GC.
-        preview_frame = images[:1].clone()
-        del images
-        import gc
-        gc.collect()
-        if not remove_stream_file(stream_file):
-            log(f"streaming: временный файл кадров занят — уберём при следующем запуске ({stream_file})")
-        images = preview_frame
+        # Keep only the preview after the MP4 has been safely encoded.
+        images = images[:1].clone()
     return images, out_audio, latent, {"segments": results, "full": full, "keys": keys, "estimate": est,
                                        "audio_source": src_info, "regions": reg_results, "fsigs": fsigs,
                                        "operation": operation, "resume_only": False, "resume_start": first}

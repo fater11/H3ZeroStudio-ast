@@ -55,9 +55,9 @@ const PI4_WORKING = {
   "video_ramp_frames": 0,
   "draft_from_final": false
 };
-const GENERATION_PRESET_FIELDS = ("quality piflow_max_t piflow_final_scale continuation_method context_carry lock_overlap overlap_blocks continuity_ref level_lock audio_seam_lock audio_context_sec self_anchor_voice latent_norm latent_norm_alpha anchor legacy_continuation pi_masked_hold pi_hold_denoise pi_dynamic_mask pi_context_prepare pi_audio_guide_only pi_nondwd pi_scene_ref motion_masked_hold motion_drop motion_sparse_after motion_decode_context motion_disk_decode chain_tiled video_ramp_frames draft_from_final ld_context ld_audio_frames ld_shift_blocks ld_anchor_strength ld_refine_independent piflow_steps piflow_lora2 piflow_lora4 piflow_reencode_overlap aspect res_mode ratio image_ratio megapixels width height " +
+const GENERATION_PRESET_FIELDS = ("quality piflow_max_t piflow_final_scale continuation_method context_carry lock_overlap overlap_blocks continuity_ref level_lock audio_seam_lock audio_context_sec self_anchor_voice latent_norm latent_norm_alpha anchor legacy_continuation pi_masked_hold pi_hold_denoise pi_dynamic_mask pi_context_prepare pi_audio_guide_only pi_nondwd pi_scene_ref motion_masked_hold  motion_sparse_after motion_decode_context motion_disk_decode chain_tiled video_ramp_frames draft_from_final ld_context ld_audio_frames ld_shift_blocks ld_anchor_strength ld_refine_independent piflow_steps piflow_lora2 piflow_lora4 piflow_reencode_overlap aspect res_mode ratio image_ratio megapixels width height " +
   "steps cfg denoise sampler scheduler sigmas shift_video shift_audio final_mode " +
-  "geiru_anchor geiru_balance geiru_noise geiru_late_step geiru_hybrid geiru_window geiru_window_overlap geiru_switch_step scene_palette_anchor scene_palette_strength segmented_palette_anchor segmented_palette_strength segmented_refine segmented_draft_mp segmented_window_sec segmented_overlap_frames segmented_tone_strength segmented_vram_gb segmented_vae_tiled segmented_vae_overlap " +
+  "codecopsd_enabled codecopsd_drop scene_palette_anchor scene_palette_strength segmented_palette_anchor segmented_palette_strength segmented_refine segmented_draft_mp segmented_window_sec segmented_overlap_frames segmented_tone_strength segmented_vram_gb segmented_vae_tiled segmented_vae_overlap " +
   "draft_scale draft_steps draft_cfg draft_sampler draft_scheduler draft_sigmas " +
   "refine_steps refine_cfg refine_sampler refine_scheduler refine_sigmas refine_seed refine_sigma " +
   "refine_schedule_mode refine_denoise refine_identity_images upscale_method upscale_model " +
@@ -589,6 +589,13 @@ export function installSettings(Editor, { C, h, ICON }) {
           r.oninput = () => { sp(); v.textContent = Number(r.value).toFixed(2); put({ sparse_start: Number(r.value) }); };
           return h("div", { class: "h3l-row" }, r, v);
         })()) : null,
+        h("div",{class:"h3l-lbl"},"CodecOPSD ? Ref2VA (research)"),
+        this.toggle("CodecOPSD ? video references",g.codecopsd_enabled===true,v=>set("codecopsd_enabled",!!v),
+          T("????????????????? ?????: ?????-?????????; ??????????, ????? ? ???? ???????? ??? ??????????. ?????? ????????/???? ??????. ??? ????????????.")),
+        g.codecopsd_enabled?this.field(T("?????????? ????????????"),(()=>{
+          const sel=h("select",{class:"h3l-sel"},...[["50","50% ? "+T("??????????")],["66","66% ? "+T("????????????????")],["70","70% ? "+T("???????")]].map(([v,label])=>h("option",{value:v},label)));
+          sel.value=String(g.codecopsd_drop??66);sel.onchange=()=>set("codecopsd_drop",Number(sel.value));return sel;})()):null,
+        g.codecopsd_enabled?h("div",{class:"h3l-note"},T("????? Kitchen. ????????? VEDA, Spark, Sparse, TeaCache, compile ? ???????? ?????? FFN. ?????????? ?????????? ???????????, ? ?? ????????????? ???????. LoRA ?????????????? ?????????????. ???? ?????? ? ??????? ?????? LoRA ????????? ?? ?????.")):null,
         this.toggle(T("Veda Sparse Attention (MiniMax H3)"), a.veda, (v) => put({ veda: !!v }), vedaHint, !caps.veda || a.spark),
         a.veda && caps.veda && !a.spark ? this.field(T("Предиктор Veda"), predSel) : null,
         a.veda && caps.veda && !a.spark ? h("div",null,
@@ -1268,22 +1275,34 @@ export function installSettings(Editor, { C, h, ICON }) {
         this.toggle(T("Лимитер пиков"), g.audio_limiter !== false, (v) => set("audio_limiter", !!v),
           T("Мягко опускает только то, что выше −1 dB, с отпусканием ~80 мс — вместо общего понижения всего фильма из-за одного горячего пика"))),
         h("div",{class:"h3l-lbl"},T("Стабилизация цвета сцены")),
+        (g.segmented_refine||g.piflow_steps||g.continuation_method==="h3studio"||g.final_mode==="luna")
+          ? h("div",{class:"h3l-note"},T("В выбранном архивном или специальном режиме используется собственная цветокоррекция. Эта настройка сохранится для обычной генерации, но сейчас не применяется.")):null,
         this.toggle(T("Стабилизация по первому отрезку"),g.scene_palette_anchor!==false,v=>set("scene_palette_anchor",!!v),
           T("Фиксированный эталон яркости и контраста RGB первого отрезка. Новый Cut сбрасывает эталон. Включено по умолчанию для обычной генерации; pi-Flow и архивный Studio не затрагиваются.")),
-        g.scene_palette_anchor!==false?(()=>{const r=h("input",{class:"h3l-range",type:"range",min:0,max:1,step:.05,value:g.scene_palette_strength??.5});
+        g.scene_palette_anchor!==false?(()=>{
+          const modes=[["0.50","0.50 · "+T("Мягкая")],["0.85","0.85 · "+T("Усиленная")],["1.00","1.00 · "+T("Длинная сцена")],["custom",T("Вручную")]];
+          const sel=h("select",{class:"h3l-sel","data-scene-palette-mode":"1"},modes.map(([key,label])=>h("option",{value:key},label)));
+          const r=h("input",{class:"h3l-range",type:"range",min:0,max:1,step:.05,value:g.scene_palette_strength??1,"data-scene-palette-strength":"1"});
           const v=h("div",{class:"h3l-val"},Number(r.value).toFixed(2));
-          r.oninput=()=>{v.textContent=Number(r.value).toFixed(2);set("scene_palette_strength",Number(r.value),{coalesce:"scenePalette",render:"none"});};
-          return this.field(T("Сила коррекции"),h("div",{class:"h3l-row"},r,v));})():null,
+          const modeFor=value=>{const key=Number(value).toFixed(2);return modes.some(([id])=>id===key)?key:"custom";};
+          sel.value=modeFor(g.scene_palette_strength??1);
+          sel.onchange=()=>{
+            if(sel.value==="custom"){r.focus();return;}
+            const strength=Number(sel.value);
+            r.value=String(strength);v.textContent=strength.toFixed(2);
+            set("scene_palette_strength",strength,{render:"none"});
+          };
+          r.oninput=()=>{
+            const strength=Number(r.value);
+            v.textContent=strength.toFixed(2);sel.value=modeFor(strength);
+            set("scene_palette_strength",strength,{coalesce:"scenePalette",render:"none"});
+          };
+          return h("div",null,
+            this.field(T("Режим стабилизации"),sel),
+            this.field(T("Сила коррекции"),h("div",{class:"h3l-row"},r,v)),
+            h("div",{class:"h3l-note"},T("Для длинной непрерывной сцены с постоянным светом — 1.00; для естественных изменений света — 0.50 или 0.85.")));
+        })():null,
         h("div",{class:"h3l-note"},T("Обрабатывает RGB черновика и финала независимо, без изменения AV-латентов. Изменение силы меняет ключи кэша новых дублей. Старые закреплённые дубли остаются как есть.")),
-        extGroup("Эксперименты · Geiru",
-          h("div",{class:"h3l-note"},T("Тестовые режимы. Требуется внешний Geiru Context Suite и перезапуск. Один проход, без VEDA / sparse и DWD. Все выключены по умолчанию.")),
-          this.toggle(T("Keystone · латент начала сцены"),g.geiru_anchor===true,v=>set("geiru_anchor",!!v),T("Protected / Non-DWD Protected: скрытый первый латент заменяется эталоном начала текущей сцены; AV-перекрытие восстанавливается после семплинга.")),
-          g.geiru_anchor?num("geiru_balance",T("Keystone Attention (1 = off)"),1,1,30):null,
-          g.geiru_anchor?num("geiru_late_step",T("Late Lock · шаг (0 = сразу)"),1,0,199):null,
-          num("geiru_noise",T("Context Noise (0 = off)"),.05,0,1),
-          this.toggle(T("Hybrid Windows"),g.geiru_hybrid===true,v=>set("geiru_hybrid",!!v),T("Отдельный длинный Ref2VA-отрезок без Extend; обычный Turbo. Сначала последовательные окна, потом смешанные шаги.")),
-          g.geiru_hybrid?h("div",{class:"h3l-grid2"},num("geiru_window",T("Окно, кадры"),17,22,684),num("geiru_window_overlap",T("Перекрытие, кадры"),17,5,667),num("geiru_switch_step",T("Шаг переключения"),1,1,199)):null,
-          h("div",{class:"h3l-note"},T("Side-by-Side: отдельный ComfyUI workflow в папке H3ZeroStudio Lab Experiments. Не заменяет существующий SAM/YOLO Swap."))),
         extGroup("Дополнительно · цвет на стыках",
         h("div", { class: "h3l-lbl" }, T("Картинка на стыках"), h("em", null, T("только готовые кадры — кэш и дубли не меняются"))),
         ...(g.continuation_method === "h3studio"
@@ -1309,7 +1328,6 @@ export function installSettings(Editor, { C, h, ICON }) {
             pill(g.continuation_method==="h3studio","Studio · Lab",T("Архивный режим цветокоррекции"),()=>{set("continuation_method","h3studio");set("lock_overlap",true);}),
             pill(g.continuation_method==="overlap",T("Оригинальный"),T("Совместимость старых проектов"),()=>set("continuation_method","overlap"))),
           nativeExt||nativePi?h("div",{class:"h3l-note"},T("Контекстные эксперименты недоступны вместе с нативным продлением. Для их настройки выберите архивный способ.")):h("div",null,
-        this.toggle("Geiru tail +17 (experimental)",g.motion_drop===true,v=>set("motion_drop",v),"Generate one extra H3 cycle before an Extend, crop it from the AV latent. Timeline stays unchanged; extra tokens required."),
         this.toggle("Masked Hold (experimental)",g.motion_masked_hold===true,v=>set("motion_masked_hold",v),"Native video denoise mask instead of duplicate pinned video keyframes; exact kept overlap."),
         this.toggle("Disk Decode (resume, experimental)",g.motion_disk_decode===true,v=>set("motion_disk_decode",v),"Decode one temporal chunk at a time into a disk-mapped float32 cache; resume committed chunks. Uses extra disk space."),
         this.field("Sparse Hold: dense frames after join",h("select",{class:"h3l-sel",onchange:e=>set("motion_sparse_after",Number(e.target.value))},...[0,12,24,48,72,120].map(v=>h("option",{value:v,selected:Number(g.motion_sparse_after||0)===v},v?String(v)+" frames (SOL/SLA only)":"Off")))),

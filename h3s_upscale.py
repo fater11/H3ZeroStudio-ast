@@ -367,12 +367,31 @@ def _call_node_fn(cls, method_names, *args, **kwargs):
         return fn(cls(), *args, **kwargs)
 
 
+_NATIVE_UPSCALE_CACHE = {}
+def _native_cached_model(loader, name):
+    import os
+    import folder_paths
+    try:
+        path = folder_paths.get_full_path(LEARNED_FOLDER, name)
+        stat = os.stat(path) if path else None
+        key = (loader, os.path.normcase(os.path.abspath(path)), stat.st_size, stat.st_mtime_ns) if stat else None
+    except (OSError, TypeError):
+        key = None
+    if key is not None and key in _NATIVE_UPSCALE_CACHE:
+        return _NATIVE_UPSCALE_CACHE[key]
+    _NATIVE_UPSCALE_CACHE.clear()
+    model = _unwrap_node_out(_call_node_fn(loader, ("execute",), name))
+    if key is not None and str(getattr(model, "offload_device", "")) == "cpu":
+        _NATIVE_UPSCALE_CACHE[key] = model
+    return model
+
+
 def _native_once(x, ww, hh, name):
     """Native MiniMaxH3LatentUpscaleWithModel: load model via LatentUpscaleModelLoader, target W×H (×32)."""
     loader, up = node_class(NATIVE_LOADER), node_class(NATIVE_NODE)
     if loader is None or up is None:
         raise RuntimeError("native MiniMaxH3LatentUpscaleWithModel / LatentUpscaleModelLoader missing")
-    model = _unwrap_node_out(_call_node_fn(loader, ("execute",), name))
+    model = _native_cached_model(loader, name)
     try:
         samples = {"samples": x.float()}
         lat = _unwrap_node_out(_call_node_fn(up, ("execute",), model, samples, int(ww), int(hh)))
@@ -384,6 +403,7 @@ def _native_once(x, ww, hh, name):
         try:
             comfy.model_management.unload_model_and_clones(model)
         except Exception as exc:
+            _NATIVE_UPSCALE_CACHE.clear()
             log(f"  latent upscaler: selective GPU unload skipped ({exc})")
 
 

@@ -387,6 +387,9 @@ def apply_loras(model, clip, loras):
     for l in loras:
         if not l["on"] or (not l["sm"] and not l["sc"]):
             continue
+        # CodecOPSD is a row-specific adapter, not an ordinary LoRA stack entry.
+        if l["file"].replace("\\","/").rsplit("/",1)[-1].lower()=="codecopsd_minimax_h3_ref2va.safetensors":
+            raise ValueError("CodecOPSD: remove this adapter from the ordinary LoRA list; enable CodecOPSD in acceleration settings")
         sd, meta, _ = _lora_sd(l["file"])
         key_map = {}
         if model is not None:

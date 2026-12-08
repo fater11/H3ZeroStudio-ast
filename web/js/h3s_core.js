@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
   preview_fps: 0, preview_suppress: true, preview_audio: true,
   verbose_log: true,
   // draft mode (see h3s_core.py): quality "final" | "draft"; final_mode "full" | "refine" (final from the draft)
-  quality: "final", final_mode: "full", piflow_reencode_overlap: false, context_carry: "both", legacy_continuation: false, ld_context:"off", ld_audio_frames:96, ld_shift_blocks:1, ld_anchor_strength:0, ld_refine_independent:false, latent_norm: "off", pi_masked_hold: false, pi_hold_denoise: 0, pi_dynamic_mask: false, pi_context_prepare: "off", pi_audio_guide_only: false, pi_nondwd: false, pi_scene_ref: false, piflow_max_t: 0, piflow_final_scale: 0, piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", motion_drop:false, motion_masked_hold:false, motion_decode_context:0, chain_tiled:false, motion_tile_vram:0, motion_sparse_after:0, motion_disk_decode:false, video_ramp_frames: 0, segmented_refine:false, segmented_draft_mp:.25, segmented_window_sec:5, segmented_overlap_frames:5, geiru_anchor:false, geiru_balance:1, geiru_noise:0, geiru_late_step:0, geiru_hybrid:false, geiru_window:124, geiru_window_overlap:39, geiru_switch_step:2, scene_palette_anchor:true, scene_palette_strength:.5, segmented_palette_anchor:true, segmented_palette_strength:.5, segmented_tone_strength:.25, segmented_vram_gb:16, segmented_vae_tiled:false, segmented_vae_overlap:8, draft_scale: 0.5, draft_steps: 0, draft_from_final: false, save_drafts: false, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", high_mode:"split", tile_width:896, tile_height:704, tile_overlap_x:256, tile_overlap_y:320, unload_text_encoder:false, refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
+  quality: "final", final_mode: "full", piflow_reencode_overlap: false, context_carry: "both", legacy_continuation: false, ld_context:"off", ld_audio_frames:96, ld_shift_blocks:1, ld_anchor_strength:0, ld_refine_independent:false, latent_norm: "off", pi_masked_hold: false, pi_hold_denoise: 0, pi_dynamic_mask: false, pi_context_prepare: "off", pi_audio_guide_only: false, pi_nondwd: false, pi_scene_ref: false, piflow_max_t: 0, piflow_final_scale: 0, piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", motion_drop:false, motion_masked_hold:false, motion_decode_context:0, chain_tiled:false, motion_tile_vram:0, motion_sparse_after:0, motion_disk_decode:false, video_ramp_frames: 0, segmented_refine:false, segmented_draft_mp:.25, segmented_window_sec:5, segmented_overlap_frames:5, codecopsd_enabled:false, codecopsd_drop:66, codecopsd_veda_experiment:false, scene_palette_anchor:true, scene_palette_strength:1, segmented_palette_anchor:true, segmented_palette_strength:.5, segmented_tone_strength:.25, segmented_vram_gb:16, segmented_vae_tiled:false, segmented_vae_overlap:8, draft_scale: 0.5, draft_steps: 0, draft_from_final: false, save_drafts: false, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", high_mode:"split", tile_width:896, tile_height:704, tile_overlap_x:256, tile_overlap_y:320, unload_text_encoder:false, refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
   draft_sampler: "", draft_scheduler: "", draft_cfg: 0, refine_sampler: "", refine_scheduler: "", refine_cfg: 0, settings_scope: "project",
   // «custom SIGMAS» schedules (with the scheduler of the same level): "1.0, 0.5, 0.0" — the exact list
   // replaces the model's curve, the step count is len − 1
@@ -272,8 +272,8 @@ export const RUN_KINDS = ["draft", "refine", "full"];
 export const GLOBAL_KEYS = ["final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
                "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
-               "motion_drop", "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
-               "geiru_anchor", "geiru_balance", "geiru_noise", "geiru_late_step", "geiru_hybrid", "geiru_window", "geiru_window_overlap", "geiru_switch_step", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
+               "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
+               "codecopsd_enabled", "codecopsd_drop", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
                "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg", "draft_from_final", "save_drafts",
                "refine_sigma", "refine_schedule_mode", "refine_denoise", "refine_identity_images", "refine_steps", "refine_seed", "refine_sampler", "refine_scheduler", "refine_cfg",
                "sigmas", "draft_sigmas", "refine_sigmas",
@@ -683,6 +683,7 @@ export function normalizeProject(p) {
     st.kf_pad = KF_PADS.includes(st.kf_pad) ? st.kf_pad : "blur"; }
   { const st = out.settings;
     delete st.resume_only; // discard retired setting on load
+    for(const retired of Object.keys(st))if(retired.startsWith("geiru_"))delete st[retired];
     st.quality = st.quality === "draft" ? "draft" : "final";
     st.final_mode = ["full", "refine", "luna"].includes(st.final_mode) ? st.final_mode : "full";
     st.piflow_steps = st.final_mode === "full" && [2, 4].includes(Math.trunc(num(st.piflow_steps, 0))) ? Math.trunc(num(st.piflow_steps, 0)) : 0;
@@ -693,13 +694,6 @@ export function normalizeProject(p) {
     st.ld_shift_blocks=Math.max(1,Math.min(4,Math.trunc(num(st.ld_shift_blocks,1))));
     st.ld_anchor_strength=Math.max(0,Math.min(1,num(st.ld_anchor_strength,0)));
     st.ld_refine_independent=st.ld_refine_independent===true;
-    st.geiru_anchor=st.geiru_anchor===true;st.geiru_hybrid=st.geiru_hybrid===true;
-    st.geiru_balance=Math.round(Math.max(1,Math.min(30,num(st.geiru_balance,1)))*100)/100;
-    st.geiru_noise=Math.round(Math.max(0,Math.min(1,num(st.geiru_noise,0)))*100)/100;
-    st.geiru_late_step=Math.max(0,Math.min(199,Math.trunc(num(st.geiru_late_step,0))));
-    st.geiru_window=Math.max(22,Math.min(684,Math.trunc(num(st.geiru_window,124))));
-    st.geiru_window_overlap=Math.max(5,Math.min(667,Math.trunc(num(st.geiru_window_overlap,39))));
-    st.geiru_switch_step=Math.max(1,Math.min(199,Math.trunc(num(st.geiru_switch_step,2))));
     st.latent_norm = ["off", "mean", "mean_std", "full_mean_std", "channel"].includes(st.latent_norm) ? st.latent_norm : "off";
     st.pi_masked_hold = st.pi_masked_hold === true;
     st.pi_hold_denoise = piHoldDenoise(st);
@@ -729,7 +723,8 @@ export function normalizeProject(p) {
     for(const [key,d] of [["tile_width",896],["tile_height",704]])st[key]=Math.max(256,Math.min(8192,Math.floor(num(st[key],d)/32)*32));
     for(const [key,dim,d] of [["tile_overlap_x","tile_width",256],["tile_overlap_y","tile_height",320]])st[key]=Math.max(32,Math.min(4096,st[dim]-32,Math.floor(num(st[key],d)/32)*32));
     st.unload_text_encoder=st.unload_text_encoder===true;
-    for(const k of ["motion_drop","motion_masked_hold","chain_tiled"])st[k]=st[k]===true;
+    st.motion_drop=false;
+    for(const k of ["motion_masked_hold","chain_tiled"])st[k]=st[k]===true;
     st.motion_decode_context=Math.max(0,Math.min(2,Math.trunc(num(st.motion_decode_context,0))));
     st.motion_tile_vram=[16,24,32].includes(Math.trunc(num(st.motion_tile_vram,0)))?Math.trunc(num(st.motion_tile_vram,0)):0;
     st.motion_sparse_after=Math.max(0,Math.min(120,Math.trunc(num(st.motion_sparse_after,0))));
@@ -737,8 +732,11 @@ export function normalizeProject(p) {
     st.continuation_method = ["protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method) ? st.continuation_method : "h3studio";
     if (["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method)) st.lock_overlap = true;
     if (["lf_protected","lf_guide","lf_pi_protected","lf_pi_guide"].includes(st.continuation_method)) st.context_carry="latent";
+    st.codecopsd_enabled=st.codecopsd_enabled===true;
+    st.codecopsd_veda_experiment=st.codecopsd_veda_experiment===true;
+    {const drop=Math.trunc(num(st.codecopsd_drop,66));st.codecopsd_drop=[50,66,70].includes(drop)?drop:66;}
     st.scene_palette_anchor=st.scene_palette_anchor!==false;
-    st.scene_palette_strength=roundHalf(Math.max(0,Math.min(1,num(st.scene_palette_strength,.5))),2);
+    st.scene_palette_strength=roundHalf(Math.max(0,Math.min(1,num(st.scene_palette_strength,1))),2);
     st.segmented_palette_anchor=st.segmented_palette_anchor!==false;
     st.segmented_palette_strength=roundHalf(Math.max(0,Math.min(1,num(st.segmented_palette_strength,.5))),2);
     st.segmented_refine=st.segmented_refine===true;
@@ -1406,24 +1404,14 @@ export function motionTiles(s){
   if(s.motion_tile_vram===32)return [1024,896,256,256];
   return [s.tile_width,s.tile_height,s.tile_overlap_x,s.tile_overlap_y];
 }
-export function motionTail(project,items,i){
-  if(!project.settings.motion_drop||i+1>=items.length)return 0;
-  const seg=project.segments[i],next=project.segments[i+1];
-  if(seg.source||seg.freeze||next.freeze||kfMode(project,seg)!=="t2v")return 0;
-  return items[i+1].link==="extend"&&items[i+1].overlap?17:0;
-}
+export function motionTail(project,items,i){return 0;}
 export function piSceneStart(items,i){
   while(i>0&&items[i].link==="extend"&&items[i].overlap)i--;
   return i;
 }
 export function motionKey(project,items,i,kind){
-  const s=project.settings,it=items[i],out=[],tail=motionTail(project,items,i);
-  if(kind==="full"){
-    const g=[s.geiru_anchor===true,s.geiru_balance??1,s.geiru_noise??0,s.geiru_late_step??0];
-    if(s.geiru_hybrid)out.push(["geiru_hybrid_v1",...g,s.geiru_window,s.geiru_window_overlap,s.geiru_switch_step]);
-    else if(i>0&&it.link==="extend"&&it.overlap&&(g[0]||g[2]>0))out.push(["geiru_scene_v1",...g]);
-  }
-  if(tail&&kind!=="refine")out.push(["tail_v1",tail]);
+  const s=project.settings,it=items[i],out=[];
+  if(s.codecopsd_enabled&&["full","draft"].includes(kind)&&videoRefs(project,project.segments[i]).length)out.push(["codecopsd_video_v1",s.codecopsd_drop??66]);
   if(s.motion_masked_hold&&it.overlap&&s.lock_overlap!==false)out.push(["masked_v1"]);
   if(s.motion_decode_context&&it.overlap)out.push(["decode_preroll_v1",s.motion_decode_context]);
   if(s.motion_sparse_after&&it.overlap)out.push(["sparse_hold_v1",s.motion_sparse_after]);
@@ -1752,7 +1740,7 @@ function ctlSig(project, it) {
 
 function scenePaletteStrength(s) {
   if(s.segmented_refine||s.piflow_steps||s.continuation_method==="h3studio"||s.final_mode==="luna")return 0;
-  return s.scene_palette_anchor!==false?Number(s.scene_palette_strength??.5):0;
+  return s.scene_palette_anchor!==false?Number(s.scene_palette_strength??1):0;
 }
 export function baseSigs(project, kind = null) {
   project = limitedProject(project);

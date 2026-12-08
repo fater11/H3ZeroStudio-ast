@@ -7,6 +7,15 @@ const GLYPH = /^((?:\p{Extended_Pictographic}|\p{S}|\uFE0F|\u200D)+)\s+(.+)$/u;
 export const splitGlyph = (icon, label) => { if (icon) return [icon, String(label ?? "")]; const g = GLYPH.exec(String(label ?? "")); return g ? [g[1], g[2]] : ["", String(label ?? "")]; };
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+// Locked timeline audio is supported by streaming export (mixed_audio / assembly_audio_seam).
+// It must not force the entire decoded film into RAM.
+export function needsLegacyVideoAssembly(project, items, segments = project.segments) {
+  return !!(project.regions?.length
+    || items.slice(0, segments.length).some((it) => it.gap)
+    || segments.some((s) => s.upscale || s.fr || s.ar || s.freeze
+      || (s.source && !s.source.swap && !Number(s.source.denoise))));
+}
+
 export function installMenus(Editor, { C, h, ICON }) {
   Object.assign(Editor.prototype, {
     /** Generic menu: entries = {icon, label, fn, dis, danger, hint, why, sub:[entries]} | "sep" | {el} | null. */
@@ -433,6 +442,8 @@ export function installMenus(Editor, { C, h, ICON }) {
           ratio = Math.min(1, done / total);
           label = T("Кодирование итогового MP4: {0}/{1} кадров", done, total);
           if (Number.isFinite(e.eta)) detail = T("Осталось примерно {0}", C.fmtDur(e.eta));
+          const fps = Number(e.fps);
+          if (Number.isFinite(fps) && fps > 0) detail += (detail ? " ? " : "") + fps.toFixed(1) + " FPS";
         } else if (phase === "stitch") { label = T("Склейка отрезков в один ролик…"); ratio = 0; }
         else if (phase === "audio_mix") { label = T("Сведение звуковой дорожки…"); ratio = 0; }
         else {
@@ -558,10 +569,7 @@ export function installMenus(Editor, { C, h, ICON }) {
           // Studio needs its cached Lab colour pass before the no-sampling assembly.
           // Complex edits and frozen Studio takes still require the legacy pipeline.
           const exportSegments = x.upto >= 0 ? this.p.segments.slice(0, x.upto + 1) : this.p.segments;
-          const legacy = !!(this.p.regions?.length || C.lockClips(this.p)?.length
-            || its.slice(0, exportSegments.length).some((it) => it.gap)
-            || exportSegments.some((s) => s.upscale || s.fr || s.ar || s.freeze
-              || (s.source && !s.source.swap && !Number(s.source.denoise))));
+          const legacy = needsLegacyVideoAssembly(this.p, its, exportSegments);
           // Совместимая сборка тоже уважает границу: run.upto отдаёт ядру только первые doneN отрезков
           // (h3s_core.run_items), поэтому готовый префикс сохраняется и с футажом, паузами или обработками.
           const partial = doneN && doneN < this.p.segments.length;

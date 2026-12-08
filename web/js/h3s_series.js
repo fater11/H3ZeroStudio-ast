@@ -171,7 +171,7 @@ export function installSeries(Editor, { C, h, ICON }) {
                        splitMode: "vocal", minPause: 0.35, linkMode: "mixed", words: [], manualBreaks: null,
                        reviewSeam: 1, wordBusy: false,
                        style: "", sound: "", extra: "", useLlm: true, protectSeamFace: false, plan: null, written: null, shot: 0,
-                       report: "", project: null, reviewAuto: true, reviewFix: true, reviewCycles: 2, reviewModel: "" };
+                       report: "", project: null, reviewAuto: true, reviewFix: true, reviewCycles: 2, reviewModel: "", reviewMode: "standard" };
       if (!kept) {
         const draft=this.srLoadDraft();
         if(draft)Object.assign(this.srState,draft);
@@ -217,7 +217,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       try {
         const key=this.srDraftKey();
         if(!key)return;
-        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewContext"];
+        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewMode","reviewContext"];
         const draft={};
         for(const k of fields)if(st[k]!==undefined)draft[k]=st[k];
         const raw=JSON.stringify(draft);
@@ -518,6 +518,7 @@ export function installSeries(Editor, { C, h, ICON }) {
           field(T("Автоматическое исправление"),h("input",{type:"checkbox",checked:st.reviewFix!==false,disabled:!!st.writeBusy,onchange:e=>{st.reviewFix=e.target.checked;this.srSaveDraft();}})),
           field(T("Циклы исправлений (макс.)"),h("select",{disabled:!!st.writeBusy,onchange:e=>{st.reviewCycles=Number(e.target.value);this.srSaveDraft();}},
             ...[0,1,2].map(n=>h("option",{value:n,selected:n===Number(st.reviewCycles??2)},String(n))))),
+          field(T("Review mode"),h("select",{disabled:!!st.writeBusy,onchange:e=>{st.reviewMode=e.target.value;this.srSaveDraft();}},...[["fast","Fast"],["standard","Standard"],["deep","Deep"]].map(([value,label])=>h("option",{value,selected:value===(st.reviewMode||"standard")},T(label))))),
           field(T("LLM контролёра (пусто — модель писателя)"),h("input",{value:st.reviewModel||"",disabled:!!st.writeBusy,onchange:e=>{st.reviewModel=e.target.value.trim();this.srSaveDraft();}})),
           h("button",{disabled:!!(st.writeBusy||st.wordBusy||st.audioPreparing||!plan||!plan.beats.every(b=>String(st.written?.segments?.[b.index]?.prompt||"").trim())),onclick:()=>this.srReviewManual()},T("Проверить сценарий")),
           h("div",{class:"rep"},T("Контролёр не меняет монтажную сетку, аудио и таймкоды. Спорные замечания остаются для ручной проверки."))),
@@ -1009,6 +1010,14 @@ export function installSeries(Editor, { C, h, ICON }) {
         if(body.writer_mode==="review" && this.srState===st){
           const p=job.progress||{};
           st.report=T("Контролёр: {0}/{1} · цикл {2} · {3} с",p.checked||0,p.requested||st.plan.beats.length,p.cycle||0,Math.round(job.elapsed_seconds||0))+" · "+(p.phase==="repair"?T("Исправление"):T("Проверка"))+" · "+(p.model||body.review_model||body.api_model||"");
+          if(job.state==="queued")st.report=T("Reviewer queued");
+          else {
+            if(p.indices?.length)st.report+=" | "+T("Segments")+": "+p.indices.map(i=>i+1).join(", ");
+            st.report+=" | "+T("Requests")+": "+(p.requests||0)+" | "+T("Retries")+": "+(p.retries||0);
+            if(p.request_seconds!=null&&p.indices?.length)st.report+=" | "+Math.round(p.request_seconds)+" s";
+            if(p.cache_hits)st.report+=" | cache "+p.cache_hits;
+            if(p.reason)st.report+=" | "+String(p.reason).slice(0,200);
+          }
           this.srStatus();
         }
         if(st.writeStop&&!cancelSent&&["queued","running"].includes(job.state)){
@@ -1024,7 +1033,9 @@ export function installSeries(Editor, { C, h, ICON }) {
           if(!e.transport || ++lost>=20)throw e;
         }
       }
-      throw new Error("Series writer job exceeded 20 minutes: "+id);
+      // Do not leave a timed-out job occupying the only writer worker.
+      try{await this.host.call(path+"/cancel",{id});}catch(_){}
+      throw new Error("Series writer job exceeded 20 minutes; cancellation requested: "+id);
     },
 
     srWriterStats(st=this.srState) {
@@ -1180,9 +1191,9 @@ export function installSeries(Editor, { C, h, ICON }) {
         director:st.director&&st.directorKey===this.srDirectorKey(st)?st.director:undefined,
         review_refs:plan.beats.map(b=>this.srNotes(b.index)),
         song:this.srSong()||undefined,word_timestamps:st.words||[],
-        review_fix:st.reviewFix!==false,review_cycles:Math.max(0,Math.min(2,Number(st.reviewCycles??2)||0)),
+        review_mode:st.reviewMode||"standard",review_fix:st.reviewFix!==false,review_cycles:Math.max(0,Math.min(2,Number(st.reviewCycles??2)||0)),
         use_llm:!!model,api_base:cfg.api_base,api_key:cfg.api_key,api_model:model,
-        stream_timeout:Math.min(180,Math.max(15,Number(cfg.stream_timeout)||120))};
+        stream_timeout:Math.min(st.reviewMode==="deep"?90:60,Math.max(15,Number(cfg.stream_timeout)||60))};
       st.report=T("Контролёр: проверка сценария");this.srStatus();
       try{
         const result=await this.srWriterRequest(request,st);

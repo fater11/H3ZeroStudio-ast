@@ -292,7 +292,7 @@ def video_frame(arr, pix_fmt="yuv420p"):
         return f
 
 
-def write_mp4(path, frames, fps=24, waveform=None, sample_rate=None, crf=20, max_width=None, pix_fmt="yuv420p", preset="veryfast", max_edge=None, progress=None, encoder="cpu"):
+def write_mp4(path, frames, fps=24, waveform=None, sample_rate=None, crf=20, max_width=None, pix_fmt="yuv420p", preset="veryfast", max_edge=None, progress=None, encoder="cpu", keyframes=None):
     """frames: IMAGE tensor [F,H,W,3]. waveform: tensor [C,L] (float, -1..1) or None.
     Optional progress(done_frames, total_frames) reports encoding without changing the output."""
     import av
@@ -349,6 +349,10 @@ def write_mp4(path, frames, fps=24, waveform=None, sample_rate=None, crf=20, max
     try:
         enc_opts = ({"preset": "p4", "rc": "vbr", "cq": str(crf), "b": "0", "movflags": "+faststart"}
                     if encoder == "nvenc" else {"crf": str(crf), "preset": preset, "movflags": "+faststart"})
+        if keyframes is not None:
+            if encoder != "cpu":
+                raise ValueError("Shared take requires CPU H.264 with closed GOP")
+            enc_opts.update({"x264-params": "open-gop=0:bframes=0:scenecut=0:keyint=48:min-keyint=1", "forced-idr": "1"})
         vs = video_stream(container, w2, h2, int(fps), enc_opts, pix_fmt, encoder=encoder)
         pix_fmt = vs.pix_fmt
         astream = None
@@ -361,7 +365,14 @@ def write_mp4(path, frames, fps=24, waveform=None, sample_rate=None, crf=20, max
             astream = container.add_stream("aac", rate=int(sample_rate), layout=layout)
         total_frames, last_report = int(frames.shape[0]), time.perf_counter()
         for frame_no, f in enumerate(rows(), 1):
-            for p in vs.encode(video_frame(f[:h2, :w2], pix_fmt)):
+            frame = video_frame(f[:h2, :w2], pix_fmt)
+            if keyframes is not None:
+                frame.pts = frame_no - 1
+                from fractions import Fraction
+                frame.time_base = Fraction(1, int(fps))
+                if frame_no - 1 in keyframes:
+                    frame.pict_type = av.video.frame.PictureType.I
+            for p in vs.encode(frame):
                 container.mux(p)
             if progress and (frame_no == total_frames or time.perf_counter() - last_report >= 0.7):
                 try:
@@ -425,9 +436,10 @@ def ffmpeg_concat_masters(paths, path, fps, expected_frames, waveform=None, samp
             manifest = os.path.join(work, "clips.ffconcat")
             with open(manifest, "w", encoding="utf-8", newline="\n") as f:
                 f.write("ffconcat version 1.0\n")
-                for p in paths:
+                for p, spec in zip(paths, specs):
                     quoted = p.replace("\\", "/").replace("'", "'\\''")
                     f.write("file '" + quoted + "'\n")
+                    f.write(f"duration {spec['frames'] / fps:.12f}\n")
             cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-hide_banner",
                    "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1",
                    "-safe", "0", "-f", "concat", "-i", manifest]
@@ -617,6 +629,12 @@ def export_video(src, dst, start=0, end=None, fps=24, audio=None, sample_rate=No
 
 # ---------------------------------------------------------------- video files
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif")
+
+
+def decoded_frame_count(path):
+    import av
+    with av.open(path) as c:
+        return sum(1 for _ in c.decode(video=0))
 
 
 def video_info(path, fps=24):

@@ -131,3 +131,30 @@ def test_motion_options_plan_and_cache_js_parity(tmp_path):
     assert val["keys"]==[core.motion_key(py,items,i,"draft") for i in range(len(items))]
     assert val["tiles"]==list(core.motion_tiles(py["settings"]))
     assert val["same"]
+
+@pytest.mark.skipif(NODE is None, reason="Node.js not installed")
+def test_retired_geiru_migration_and_veda_cache_parity(tmp_path):
+    from h3s import h3s_accel as accel
+    base={"id":"retired-geiru","settings":{"continuation_method":"lf_protected","final_mode":"refine","accel":{"attention":"kitchen","veda":True}},
+        "segments":[{"id":"a","frames":124},{"id":"b","frames":141,"link":"extend"}]}
+    import copy
+    legacy=copy.deepcopy(base)
+    legacy["settings"].update(geiru_anchor=True,geiru_balance=20,geiru_noise=.8,geiru_late_step=2,
+                              geiru_veda_policy="draft_5",geiru_window=124,motion_drop=True)
+    p=core.normalize_project(legacy);q=core.normalize_project(base)
+    assert p["settings"]==q["settings"]
+    assert p["settings"]["accel"]["veda"] is True
+    assert not any(k.startswith("geiru_") for k in p["settings"])
+    assert p["settings"]["motion_drop"] is False
+    assert accel.accel_sig(p["settings"])==accel.accel_sig(q["settings"])
+    assert core.scene_palette_strength(p["settings"])==1.
+    for kind in ("full","draft","refine"):
+        assert core.segment_keys(p,kind=kind)==core.segment_keys(q,kind=kind)
+    js=ROOT/"web"/"js"/"h3s_core.js";script=tmp_path/"migration.mjs"
+    script.write_text("import * as C from "+json.dumps(js.as_uri())+";\n"
+      +"const p=C.normalizeProject("+json.dumps(legacy)+"); const q=C.normalizeProject("+json.dumps(base)+");"
+      +"console.log(JSON.stringify({settings:p.settings,same:JSON.stringify(p.settings)===JSON.stringify(q.settings),keys:['full','draft','refine'].map(k=>JSON.stringify(C.segmentSigs(p,k))===JSON.stringify(C.segmentSigs(q,k)))}));",encoding="utf-8")
+    result=subprocess.run([NODE,str(script)],capture_output=True,text=True,encoding="utf-8",timeout=20)
+    assert result.returncode==0,result.stderr
+    val=json.loads(result.stdout)
+    assert val["settings"]==p["settings"] and val["same"] and all(val["keys"])

@@ -682,7 +682,7 @@ def register():
     @routes.post("/h3lab/series/write")
     async def series_write(request):
         import asyncio
-        from . import h3s_series as series, h3s_llm
+        from . import h3s_series as series, h3s_llm, h3s_review
         b = await request.json()
 
         def work():
@@ -722,15 +722,16 @@ def register():
                     attachments=b.get("attachments") or []
                     return h3s_llm.collect_chat(messages, attachments=attachments, temperature=0.2 if review_mode else float(b.get("temperature") or 0.6),
                                                 # thinking-модели тратят токены и на размышления, поэтому потолок выше
-                                                max_tokens=8192 if review_mode else series.director_token_budget(messages) if director_mode else min(6144 if b.get("only") is not None else 32000, int(b.get("max_tokens") or (4096 if b.get("only") is not None else 16000))),
-                                                max_output_chars=48000 if review_mode else 24000 if director_mode else 12000 if b.get("only") is not None else None,
+                                                max_tokens=h3s_review.token_budget(messages) if review_mode else series.director_token_budget(messages) if director_mode else min(6144 if b.get("only") is not None else 32000, int(b.get("max_tokens") or (4096 if b.get("only") is not None else 16000))),
+                                                max_output_chars=22000 if review_mode else 24000 if director_mode else 12000 if b.get("only") is not None else None,
                                                 preserve_partial=director_mode,
+                                                max_elapsed=90 if review_mode else None,
                                                 api_base_url=str(b.get("api_base") or ""),
                                                 api_key=str(b.get("api_key") or ""),
                                                 api_model=str(b.get("api_model") or ""),
                                                 should_cancel=lambda:jobs.cancelled(b.get("request_id")),
                                                 thinking=False,
-                                                stream_timeout=float(b.get("stream_timeout") or 600))
+                                                stream_timeout=min(60 if b.get("review_mode")!="deep" else 90,float(b.get("stream_timeout") or 60)) if review_mode else float(b.get("stream_timeout") or 600))
             if b.get("writer_mode")=="review":
                 from . import h3s_review
                 if b.get("review_model") and fetch:
@@ -741,7 +742,10 @@ def register():
                     style=str(b.get("style") or ""),extra=str(b.get("extra") or ""),
                     auto_fix=b.get("review_fix") is not False,max_cycles=b.get("review_cycles",2),
                     progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))),
-                    cancelled=lambda:jobs.cancelled(b.get("request_id")))
+                    cancelled=lambda:jobs.cancelled(b.get("request_id")),
+                    mode=str(b.get("review_mode") or "standard"),
+                    checkpoint=h3s_review.save_report,
+                    cache_scope=[str(b.get("api_base") or ""),str(b.get("api_model") or "")] if fetch and not b.get("attachments") else None)
                 result["review"]["model"]=str(b.get("api_model") or "") if fetch else ""
                 h3s_review.save_report(result["review"])
                 return result

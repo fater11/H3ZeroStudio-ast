@@ -121,9 +121,8 @@ DEFAULT_SETTINGS = {
     "motion_drop": False, "motion_masked_hold": False, "motion_decode_context": 0, "chain_tiled": False, "motion_tile_vram": 0, "motion_sparse_after": 0, "motion_disk_decode": False,
     "video_ramp_frames": 0,    # experimental: pixel frames at the end of the locked overlap that get re-noised (0 = off)
     "segmented_refine": False, "segmented_draft_mp": 0.25, "segmented_window_sec": 5, "segmented_overlap_frames": 5,
-    "geiru_anchor": False, "geiru_balance": 1.0, "geiru_noise": 0.0, "geiru_late_step": 0,
-    "geiru_hybrid": False, "geiru_window": 124, "geiru_window_overlap": 39, "geiru_switch_step": 2,
-    "scene_palette_anchor": True, "scene_palette_strength": 0.5,
+    "codecopsd_enabled": False, "codecopsd_drop": 66, "codecopsd_veda_experiment": False,
+    "scene_palette_anchor": True, "scene_palette_strength": 1.0,
     "segmented_palette_anchor": True, "segmented_palette_strength": 0.5,
     "segmented_tone_strength": 0.25, "segmented_vram_gb": 16, "segmented_vae_tiled": False, "segmented_vae_overlap": 8,
     "draft_scale": 0.5,        # linear size of the draft (0.5 = a quarter of the pixels)
@@ -180,8 +179,8 @@ RUN_KINDS = ("draft", "refine", "full")
 GLOBAL_KEYS = ("final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
                "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
-               "motion_drop", "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
-               "geiru_anchor", "geiru_balance", "geiru_noise", "geiru_late_step", "geiru_hybrid", "geiru_window", "geiru_window_overlap", "geiru_switch_step", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
+               "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
+               "codecopsd_enabled", "codecopsd_drop", "scene_palette_anchor", "scene_palette_strength", "segmented_palette_anchor", "segmented_palette_strength", "segmented_refine", "segmented_draft_mp", "segmented_window_sec", "segmented_overlap_frames", "segmented_tone_strength", "segmented_vram_gb", "segmented_vae_tiled", "segmented_vae_overlap",
                "draft_scale", "draft_steps", "draft_sampler", "draft_scheduler", "draft_cfg", "draft_from_final", "save_drafts",
                "refine_sigma", "refine_schedule_mode", "refine_denoise", "refine_identity_images", "refine_steps", "refine_seed", "refine_sampler", "refine_scheduler", "refine_cfg",
                "sigmas", "draft_sigmas", "refine_sigmas",
@@ -937,6 +936,10 @@ def normalize_project(p):
                 out["model_presets"][q["id"]] = q
     st = out["settings"]
     st.pop("resume_only", None)  # discard retired setting on load
+    # Retired Geiru experiments: old projects remain readable without their external nodes.
+    for retired in tuple(st):
+        if retired.startswith("geiru_"):
+            st.pop(retired,None)
     st["model_preset"] = _preset_id(st.get("model_preset"))
     st["kf_preset"] = _preset_id(st.get("kf_preset"))
     st["res_mode"] = st.get("res_mode") if st.get("res_mode") in ("mp", "custom", "ratio") else "mp"
@@ -971,14 +974,6 @@ def normalize_project(p):
     st["pi_dynamic_mask"] = st.get("pi_dynamic_mask") is True
     st["pi_context_prepare"] = st.get("pi_context_prepare") if st.get("pi_context_prepare") in ("taper_noise","color_anchor","history_anchor","history_first",'freq_anchor_h25','freq_anchor_h50','freq_anchor_midhigh','freq_anchor_midhigh_color','local_anchor_luma','local_anchor_chroma','local_anchor_hotspot','local_anchor_protect','wangp_history_window') else "off"
     st["pi_audio_guide_only"] = st.get("pi_audio_guide_only") is True
-    st["geiru_anchor"] = st.get("geiru_anchor") is True
-    st["geiru_hybrid"] = st.get("geiru_hybrid") is True
-    st["geiru_balance"] = round(max(1.,min(30.,_num(st.get("geiru_balance"),1.))),2)
-    st["geiru_noise"] = round(max(0.,min(1.,_num(st.get("geiru_noise"),0.))),2)
-    st["geiru_late_step"] = max(0,min(199,int(_num(st.get("geiru_late_step"),0))))
-    st["geiru_window"] = max(22,min(684,int(_num(st.get("geiru_window"),124))))
-    st["geiru_window_overlap"] = max(5,min(667,int(_num(st.get("geiru_window_overlap"),39))))
-    st["geiru_switch_step"] = max(1,min(199,int(_num(st.get("geiru_switch_step"),2))))
     st["pi_nondwd"] = st.get("pi_nondwd") is True
     st["pi_scene_ref"] = st.get("pi_scene_ref") is True and st["piflow_steps"] in (2, 4)
     if st["pi_scene_ref"]:
@@ -1007,15 +1002,20 @@ def normalize_project(p):
     for key,dim,default in (("tile_overlap_x","tile_width",256),("tile_overlap_y","tile_height",320)):
         st[key] = max(32,min(4096,st[dim]-32,int(_num(st.get(key),default))//32*32))
     st["unload_text_encoder"] = st.get("unload_text_encoder") is True
-    for key in ("motion_drop","motion_masked_hold","chain_tiled"):
+    st["motion_drop"] = False  # retired hidden-tail experiment
+    for key in ("motion_masked_hold","chain_tiled"):
         st[key]=st.get(key) is True
     st["motion_decode_context"]=max(0,min(2,int(_num(st.get("motion_decode_context"),0))))
     st["motion_tile_vram"]=int(_num(st.get("motion_tile_vram"),0))
     if st["motion_tile_vram"] not in (16,24,32):st["motion_tile_vram"]=0
     st["motion_sparse_after"]=max(0,min(120,int(_num(st.get("motion_sparse_after"),0))))
     st["motion_disk_decode"]=st.get("motion_disk_decode") is True
+    st["codecopsd_enabled"] = st.get("codecopsd_enabled") is True
+    st["codecopsd_veda_experiment"] = st.get("codecopsd_veda_experiment") is True
+    drop = int(_num(st.get("codecopsd_drop"),66))
+    st["codecopsd_drop"] = drop if drop in (50,66,70) else 66
     st["scene_palette_anchor"] = st.get("scene_palette_anchor") is not False
-    st["scene_palette_strength"] = _round(max(0.,min(1.,_num(st.get("scene_palette_strength"),.5))),2)
+    st["scene_palette_strength"] = _round(max(0.,min(1.,_num(st.get("scene_palette_strength"),1.))),2)
     st["segmented_palette_anchor"] = st.get("segmented_palette_anchor") is not False
     st["segmented_palette_strength"] = _round(max(0.,min(1.,_num(st.get("segmented_palette_strength"),.5))),2)
     st["segmented_refine"] = st.get("segmented_refine") is True
@@ -2235,12 +2235,8 @@ def motion_tiles(settings):
 
 
 def motion_tail(project,items,index):
-    if not project["settings"].get("motion_drop") or index+1>=len(items):return 0
-    seg=project["segments"][index]
-    nxt=project["segments"][index+1]
-    if seg.get("source") or seg.get("freeze") or nxt.get("freeze") or kf_mode(project,seg)!="t2v":return 0
-    if items[index+1]["link"]!="extend" or not items[index+1]["overlap"]:return 0
-    return 17
+    """Legacy query: hidden-tail generation has been retired."""
+    return 0
 
 
 def pi_scene_start(items,index):
@@ -2252,14 +2248,8 @@ def pi_scene_start(items,index):
 
 def motion_key(project,items,index,kind):
     s=project["settings"];it=items[index];parts=[]
-    if kind=="full":
-        g=[bool(s.get("geiru_anchor")),s.get("geiru_balance",1.),s.get("geiru_noise",0.),s.get("geiru_late_step",0)]
-        if s.get("geiru_hybrid"):
-            parts.append(["geiru_hybrid_v1",*g,s["geiru_window"],s["geiru_window_overlap"],s["geiru_switch_step"]])
-        elif it["link"]=="extend" and index>0 and it["overlap"] and (g[0] or g[2]>0):
-            parts.append(["geiru_scene_v1",*g])
-    tail=motion_tail(project,items,index)
-    if tail and kind!="refine":parts.append(["tail_v1",tail])
+    if s.get("codecopsd_enabled") and kind in ("full","draft") and video_refs(project,project["segments"][index]):
+        parts.append(["codecopsd_video_v1",s.get("codecopsd_drop",66)])
     if s.get("motion_masked_hold") and it["overlap"] and s.get("lock_overlap",True):parts.append(["masked_v1"])
     if s.get("motion_decode_context") and it["overlap"]:parts.append(["decode_preroll_v1",s["motion_decode_context"]])
     if s.get("motion_sparse_after") and it["overlap"]:parts.append(["sparse_hold_v1",s["motion_sparse_after"]])
@@ -2367,10 +2357,6 @@ def estimate(project):
     for it in items:
         seg = project["segments"][it["index"]]
         name = seg.get("name") or f"#{it['index'] + 1}"
-        tail=motion_tail(project,items,it["index"])
-        if tail:
-            warnings.append(f"{name}: Geiru experiment generates {it['frames']+tail} frames; delivers {it['frames']} (unchanged timeline)")
-            if it["frames"]+tail>TRAINED_MAX_FRAMES:warnings.append(f"{name}: Geiru tail exceeds trained H3 duration")
         if it["frames"] < TRAINED_MIN_FRAMES or it["frames"] > TRAINED_MAX_FRAMES:
             warnings.append(f"{name}: {it['frames']} кадров ({it['frames'] / FPS:.1f} с) — вне обучающего диапазона H3 "
                             f"{TRAINED_MIN_FRAMES}–{TRAINED_MAX_FRAMES} кадров")
@@ -2539,7 +2525,7 @@ def scene_palette_strength(s):
     # Experimental pi and the archive Studio already have their own treatment.
     if s.get("segmented_refine") or s.get("piflow_steps") or s.get("continuation_method")=="h3studio" or s.get("final_mode")=="luna":
         return 0.
-    return float(s.get("scene_palette_strength",.5)) if s.get("scene_palette_anchor",True) else 0.
+    return float(s.get("scene_palette_strength",1.)) if s.get("scene_palette_anchor",True) else 0.
 
 
 def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts=None, pin_ok=None):
@@ -2590,6 +2576,8 @@ def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts
         if strength>0 and not seg.get("source") and kf_mode(project,seg)=="t2v":
             data["scene_palette_v1"]=[strength]
         if mk:data["motion_v1"]=mk
+        if any(x[0]=="codecopsd_video_v1" for x in mk):
+            data["codecopsd_env"]=s.get("_codecopsd_env")
         if any(x[0]=="ld_motion_v1" and x[-1] for x in mk):
             data["ld_anchor_ref_v1"]=keys[pi_scene_start(items,i-1)]
         from .h3s_accel import accel_key
