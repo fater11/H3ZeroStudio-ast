@@ -3221,12 +3221,16 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         proj["settings"]["_pass2_external"] = pass2_sig
     if proj["settings"].get("final_mode") == "luna":
         proj["settings"]["_luna_upscale_env"] = upscale.env_tag("learned", proj["settings"].get("upscale_model") or None)
+    from . import h3s_ultraframe as ultra
+    ultra_on=ultra.active(proj["settings"])
     rk = proj["run"].get("kind")   # per-run override: ✎ draft / ✦ final from the draft of one clip, «✦ Чистовики»
     if rk == "draft":
         proj["settings"]["quality"] = "draft"
     elif rk in ("refine", "full"):
         proj["settings"]["quality"] = "final"
-        proj["settings"]["final_mode"] = rk
+        proj["settings"]["final_mode"] = "refine" if ultra_on else rk
+    if ultra_on:
+        ultra.validate(proj,model,CUSTOM)
     if not proj["segments"]:
         raise ValueError("H3ZeroStudio: на таймлайне нет отрезков. Откройте редактор и добавьте отрезок.")
     pi_n = int(proj["settings"].get("piflow_steps") or 0)
@@ -3291,6 +3295,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         vae, audio_vae = MR.vae(), MR.audio_vae()
         log("models: " + "; ".join(f"#{i + 1} «{(core.segment_preset(proj, i) or {}).get('name', 'провод')}»" for i in range(len(proj["segments"]))))
     _base_models = MR.models
+    ultra_run=ultra.Timeline(proj,vae,audio_vae,clip) if ultra_on else None
+    if ultra_run: _base_models=ultra_run.model
     _swap_models = {}
     def MC(i):
         """Per-clip Character Swap LoRA; ordinary clips keep the original model."""
@@ -3414,6 +3420,37 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         log(f"CodecOPSD research: video references, drop={s['codecopsd_drop']}%, adapter={s['_codecopsd_env'][1]}; full/draft only")
     env = [MR.env(i) for i in range(len(proj["segments"]))] if MR.any else wired_sig   # per clip with presets
     kind = core.run_kind(s)
+    from . import h3s_experimental as experimental
+    steppe_name = s.get("upscale_model")
+    if experimental.is_steppe(steppe_name) and s.get("final_mode")=="luna":
+        raise ValueError("Steppe pilot is supported in draft/refine mode only, not Low Res -> High Res")
+    if experimental.is_steppe(steppe_name) and kind == "refine":
+        experimental.tag(steppe_name)
+        fw,fh=core.work_resolution(s,"refine")
+        dw,dh=core.work_resolution(s,"draft")
+        if (fw,fh)!=(2*dw,2*dh):
+            raise ValueError("Steppe: draft scale must be 0.50 and final width/height divisible by 64")
+        if s.get("segmented_refine") or s.get("chain_tiled") or s.get("draft_from_final"):
+            raise ValueError("Steppe: use the normal draft/refine path, not segmented, tiled or draft-from-final")
+        if steppe_name == experimental.STEPPE_DIRECT:
+            if (proj.get("run") or {}).get("operation") not in ("assemble","colour") and os.environ.get("H3LAB_STEPPE_CHAIN_PILOT")!="1":
+                raise ValueError("Steppe direct is retired; select another sampling mode. Existing finished takes may still be exported.")
+            segments = proj["segments"]
+            # Separate, explicitly enabled benchmark only. Drafts carry draft latents;
+            # never feed independently upscaled final latents back into the draft chain.
+            chain_pilot = (os.environ.get("H3LAB_STEPPE_CHAIN_PILOT") == "1"
+                           and str(proj.get("id","")).startswith("bench-1080p-")
+                           and 1 < len(segments) <= 3
+                           and s.get("continuation_method") == "lf_protected"
+                           and all(x.get("link")=="extend" and x.get("overlap_blocks")==1
+                                   and not x.get("gap") for x in segments[1:])
+                           and not s.get("draft_from_final"))
+            if (len(segments)!=1 and not chain_pilot) or proj.get("regions") or any(
+                x.get("upscale") or x.get("source") or x.get("fr") or x.get("ar") or x.get("freeze") or x.get("pin")
+                for x in segments):
+                raise ValueError("Steppe direct: one fresh Ref2VA segment, or explicit isolated 3-segment chain pilot only")
+            if chain_pilot:
+                log("Steppe direct chain pilot: protected low-resolution draft continuation; independent spatial x2 on each draft")
     kparts = []
     wired_parts = model_signature_parts(model, clip, vae, audio_vae)
     env_parts = [MR.env_parts(i, wired_parts) for i in range(len(proj["segments"]))]
@@ -3532,6 +3569,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
            else (use_cache and usable_cache_file(seg_pt_path(d, k)))) and _swap_mask_complete(i, k)
               for i, k in enumerate(keys)]
     # Separate post-production operations are read-only with respect to diffusion.
+    if ultra_on:
+        # The DWD output cannot be reconstructed by Video VAE; require the actual master.
+        cached=[ok and os.path.isfile(store.master_path(d,k,run_w,run_h)) for ok,k in zip(cached,keys)]
     # Refuse an incomplete cache instead of silently sampling a missing segment.
     if operation in ("colour", "assemble"):
         if proj.get("regions") or any(x.get("upscale") or x.get("fr") or x.get("ar") for x in proj["segments"]):
@@ -3661,6 +3701,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             return base_steps
         n = core.effective_params(proj, i)["steps"]
         have_draft = use_cache and usable_cache_file(seg_pt_path(d, dkeys[i]))
+        if steppe_name==experimental.STEPPE_DIRECT:
+            return 4 + (0 if have_draft else core.pass_steps(s,n,"draft"))
         if s.get("segmented_refine"):
             return core.pass_params(proj,i,"refine")["steps"]*core.segmented_window_count(s,items[i]["frames"]) + (0 if have_draft else core.pass_params(proj,i,"draft")["steps"])
         return core.pass_steps(s, n, "refine") + (0 if have_draft else core.pass_steps(s, n, "draft"))
@@ -3768,8 +3810,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         else:
             from . import h3s_stream_export as pipe_export
             def restore_export_media(i, key, need_video, need_audio):
-                if need_video and s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd"):
-                    raise RuntimeError("pi-H3: missing DWD master; regenerate the affected take")
+                if need_video and (ultra_on or (s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd"))):
+                    raise RuntimeError("DWD: missing master; regenerate the affected take")
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 notify("phase", seg=i, phase="decode" if need_video else "audio_mix")
                 saved = load_av_cache(seg_pt_path(d, key, frozen[i]))
@@ -3825,15 +3867,20 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                         notify("phase", seg=max(0, len(items) - 1), phase="export_encode",
                                fd=done, fn=total, fps=round(done/max(spent,0.001),2),
                                eta=round(spent * (total - done) / max(1, done), 1))
+                    smart_used = None  # Cached final MP4 has no verified export-method metadata.
                     def render_export(enc):
+                        nonlocal smart_used
                         if studio_mode or export_colour is False or not core.level_lock_frames(proj):
                             try:
                                 smart = pipe_export.smart_render(plan, pipe_path, out_audio, enc, pipe_progress)
                                 if smart is not None:
+                                    smart_used = True
                                     return smart
                             except Exception as exc:
                                 comfy.model_management.throw_exception_if_processing_interrupted()
                                 log(f"Smart export unavailable ({exc}); using RGB pipe")
+                                notify("warn", msg="Smart export unavailable: "+str(exc)[:240]+"; using streaming RGB encoder.")
+                        smart_used = False
                         return pipe_export.render(plan, pipe_path, out_audio, encoder=enc, progress=pipe_progress)
 
                     if pipe_export.valid_final(pipe_path, plan):
@@ -3899,6 +3946,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                             "export_colour": bool(studio_mode), "export_encoder": encoder,
                             **({"export_film_grain":export_grain} if export_grain else {}),
                             "export_pipe": True, "export_pipe_used": True,
+                            "export_smart_used": smart_used,
                             "export_concat": bool((proj.get("run") or {}).get("export_concat")),
                             "export_concat_used": False, "count": len(items), "partial": False}
                     try:
@@ -3984,7 +4032,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
 
     def take_frames(key_, lat_, fresh_, i_, dec=None, save_master=True):
         """Frames of a finished take: from its saved master (no VAE call) unless it was sampled just now."""
-        if s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd") and dec is None:
+        if (ultra_on or (s.get("piflow_steps") in (2, 4) and not s.get("pi_nondwd"))) and dec is None:
             if fresh_:
                 fr_pi = PIFLOW_RUN["frames"].pop(i_, None)
                 if fr_pi is None:
@@ -4143,7 +4191,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             saved_ref = RUN_LATENT_STATS["ref"]
             RUN_LATENT_STATS["ref"] = draft_latent_ref
             try:
-                dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j)
+                if ultra_on:
+                    dv,da=ultra_run.draft(j,it_j,refs_j,pd,step_cb)
+                else:
+                    dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j)
             finally:
                 RUN_LATENT_STATS["ref"] = saved_ref
             if use_cache:
@@ -4411,7 +4462,13 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     from . import h3s_segmented as segmented
                     segmented.validate(proj,i,items)
                 dr = get_draft(i, step_cb, pcb)
-                if s.get("segmented_refine"):
+                if ultra_on:
+                    notify("phase",seg=i,phase="refine")
+                    v,a,pixels=ultra_run.final(i,it,refs,dr,step_cb)
+                    PIFLOW_RUN["frames"][i]=pixels
+                    log(f"UltraFrame {s['ultraframe_mode']}: DWD pixels {tuple(pixels.shape)}, no video VAE decode")
+                    del pixels
+                elif s.get("segmented_refine"):
                     from . import h3s_segmented as segmented
                     notify("phase",seg=i,phase="refine")
                     previous_draft=get_draft(i-1) if i and core.continuity_picture(proj,i) else None
@@ -4421,15 +4478,23 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     notify("phase", seg=i, phase="up_input", input=upscale.effective_input(um) or um)
                     t_in = time.perf_counter()
                     log(f"segment {i + 1}: final from its draft — upscale input {upscale.effective_input(um) or um} {tuple(dr['v'].shape[-2:])} latent -> {run_w}x{run_h} …")
-                    up = upscale_video_latent(vae, dr["v"], run_w, run_h, um, frames=dr["frames"], model=s.get("upscale_model") or None)
+                    if steppe_name == experimental.STEPPE_DIRECT:
+                        up=experimental.steppe_upscale(dr["v"],run_w,run_h,steppe_name,progress=step_cb)
+                    else:
+                        up = upscale_video_latent(vae, dr["v"], run_w, run_h, um, frames=dr["frames"], model=s.get("upscale_model") or None)
                     log(f"segment {i + 1}: upscale input done in {time.perf_counter() - t_in:.1f}s")
-                    notify("phase", seg=i, phase="refine")
-                    log(f"segment {i + 1}: final from its draft: {tuple(dr['v'].shape[-2:])} -> {tuple(up.shape[-2:])} latent ({um}), refine")
-                    refine_prev = ld.refine_predecessor(s,prev)
-                    if s.get("ld_refine_independent"):
-                        log("  LD independent Pass 2: upscaled current draft only; no previous final context; draft audio locked")
-                    v, a = sample_segment(CUSTOM["model_pass2"] or MC(i)[0], MC(i)[1], vae, proj, i, items, refine_prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
-                                          kind="refine", refine=(up, dr["a"]))
+                    if steppe_name == experimental.STEPPE_DIRECT:
+                        # Preserve draft audio exactly; only the 24-channel video latent was upscaled.
+                        v,a=up,dr["a"]
+                        log(f"segment {i + 1}: Steppe direct, no H3 refinement; draft audio unchanged")
+                    else:
+                        notify("phase", seg=i, phase="refine")
+                        log(f"segment {i + 1}: final from its draft: {tuple(dr['v'].shape[-2:])} -> {tuple(up.shape[-2:])} latent ({um}), refine")
+                        refine_prev = ld.refine_predecessor(s,prev)
+                        if s.get("ld_refine_independent"):
+                            log("  LD independent Pass 2: upscaled current draft only; no previous final context; draft audio locked")
+                        v, a = sample_segment(CUSTOM["model_pass2"] or MC(i)[0], MC(i)[1], vae, proj, i, items, refine_prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
+                                              kind="refine", refine=(up, dr["a"]))
             else:
                 if seg_i.get("source"):
                     src_i = seg_i["source"]

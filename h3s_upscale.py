@@ -45,6 +45,7 @@ import comfy.nested_tensor
 import comfy.sample
 
 from . import h3s_core as core
+from . import h3s_experimental as experimental
 
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
 LEARNED_NODE = "MinimaxH3LatentUpscaler3D"          # LBH-123-AI 3D
@@ -142,6 +143,7 @@ def capabilities():
     usable = [name for name in models if compatible_backends(name)]
     learned = bool(usable)
     return {"learned": learned, "learned_models": models, "learned_node": any_node,
+            "experimental_models": experimental.options(),
             "backends": flags, "backend": (compatible_backends(usable[0])[0] if usable else None),
             "stretch": True,   # always available: spatial trilinear when learned is missing
             "input": "learned" if learned else "stretch"}
@@ -174,6 +176,8 @@ def effective_input(method):
 def env_tag(method, model=None):
     """Part of the cache key: a fallback result must not be served once the preferred tool is installed.
     model: the picked learned upscaler (settings.upscale_model); "" / missing / absent file = the first found."""
+    if experimental.is_steppe(model):
+        return experimental.tag(model)
     eff = effective_input(method)
     if eff == "learned":
         chosen = picked_learned_model(model)
@@ -187,6 +191,8 @@ def env_tag(method, model=None):
 
 def picked_learned_model(name=None):
     """Choose an installed checkpoint with a matching registered node; retain explicit choices."""
+    if experimental.is_steppe(name):
+        return name
     models = learned_models()
     if name and name in models:
         return name
@@ -526,6 +532,8 @@ def learned_upscale(v, w, h, model=None):
     None / missing = the first found. A backend that raises (non-OOM) is logged and the next is tried
     (guards e.g. native shape issues / Pixaroma aspect checks). Out of VRAM: free memory and retry with more
     temporal pieces, then spatial tiles; then the next backend. Only when every backend fails -> None."""
+    if experimental.is_steppe(model):
+        return experimental.steppe_upscale(v,w,h,model)
     models = learned_models()
     name = picked_learned_model(model)
     backends = compatible_backends(name)
@@ -593,6 +601,8 @@ def upscale_input(vae, v, w, h, method="learned", frames=None, quality=None, mod
     (no hard abort). model: settings.upscale_model ("" = the first found).
     `quality` is ignored (legacy RTX arg). Returns (latent [1,24,T,h/16,w/16] CPU, used input)."""
     from .h3s_gen import decode_video, _resize
+    if experimental.is_steppe(model):
+        return experimental.steppe_upscale(v,w,h,model), "steppe"
     if tuple(v.shape[-2:]) == (h // 16, w // 16):
         return v.float().cpu(), "none"
     if h // 16 < v.shape[-2] or w // 16 < v.shape[-1]:

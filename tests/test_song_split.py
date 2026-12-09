@@ -291,3 +291,23 @@ def test_whisper_pyav19_compatibility_uses_ndarray_only_on_exact_error(tmp_path)
     import pytest
     with pytest.raises(TypeError,match="unrelated error"):
         A.transcribe(OtherError(),str(wav))
+
+@pytest.mark.parametrize("manual", [None, [14*17/24, 28*17/24]])
+def test_zero_cut_every_keeps_continuous_scene_even_in_long_vocal_gaps(manual):
+    words=[{"start":0.2,"end":8.5,"word":"first"},
+           {"start":11.5,"end":18.5,"word":"second"},
+           {"start":21.5,"end":28.0,"word":"third"}]
+    kwargs=dict(w=960,h=544,beats=3,budget=200000,overlap_blocks=1,
+                split_mode="vocal",word_timestamps=words,min_pause=.35,
+                manual_breaks=manual,link_mode="mixed")
+    before=S.plan_song("song",30,cut_every=3,**kwargs)
+    assert any(b.get("new_scene") for b in before["beats"][1:])
+    plan=S.plan_song("song",30,cut_every=0,**kwargs)
+    assert plan["film_frames"]==720
+    assert [b["link"] for b in plan["beats"]]==["cut","extend","extend"]
+    assert not any(b["new_scene"] for b in plan["beats"])
+    assert all(b["overlap"]==core.overlap_frames(1) for b in plan["beats"][1:])
+    assert any(b["seam"]["safe"] and b["seam"]["gap"]>=1.2 for b in plan["beats"][1:])
+    assert [b["start_frame"] for b in plan["beats"]]==[b["start_frame"] for b in before["beats"]]
+    explicit=S.plan_song("song",30,cut_every=0,**{**kwargs,"link_mode":"cut"})
+    assert all(b["link"]=="cut" for b in explicit["beats"])

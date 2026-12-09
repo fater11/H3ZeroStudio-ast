@@ -60,6 +60,16 @@
 
 <p align="center"><i>Неон, Графит, Океан, Фарфор и Закат. Переключаются в «Настройки → Тема интерфейса».</i></p>
 
+### Update: 9 December 2026 - UltraFrame and Full HD
+
+- New native timeline sampling modes **UltraFrame 3+1 / 2+1**, with a half-resolution Stage 1, learned LMS latent upscale and direct DWD pixel decoding.
+- Resolution presets up to Full HD (1920x1088 or 1088x1920 on the H3 mod-32 grid).
+- Faster cached MP4 assembly, including trimmed final segments; Series mixed mode respects zero scene changes.
+- Steppe without Refiner is retired for new runs; existing completed media is not deleted.
+
+**UltraFrame setup:** see [installation, supported models and limitations](docs/ultraframe.md). The optional upstream adapter is not bundled.
+
+
 ---
 
 ## ✨ Возможности

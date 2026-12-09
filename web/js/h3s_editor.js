@@ -1183,12 +1183,12 @@ export class H3Editor {
       wi.onchange = () => set("width", C.snap32(wi.value)); hi.onchange = () => set("height", C.snap32(hi.value));
       resRow = h("div", { class: "h3l-grid2" }, this.field(T("ширина"), wi), this.field(T("высота"), hi));
     } else {
-      const r = h("input", { class: "h3l-range", type: "range", min: 0.15, max: 1.2, step: 0.01, value: g.megapixels });
-      const setP = () => r.style.setProperty("--p", ((r.value - 0.15) / 1.05 * 100) + "%"); setP();
+      const r = h("input", { class: "h3l-range", type: "range", min: 0.15, max: 2.0, step: 0.01, value: g.megapixels });
+      const setP = () => r.style.setProperty("--p", ((r.value - 0.15) / 1.85 * 100) + "%"); setP();
       const v = h("div", { class: "h3l-val", html: `${w}×${hh} <small>${Number(g.megapixels).toFixed(2)} MP</small>` });
       r.oninput = () => { setP(); const res = C.resolution({ ...g, megapixels: Number(r.value) }); v.innerHTML = `${res[0]}×${res[1]} <small>${Number(r.value).toFixed(2)} MP</small>`; this.mutate((p) => { p.settings.megapixels = Number(r.value); }, { coalesce: "mp", render: "light" }); };
       r.onchange = () => this.renderAll();
-      const presets = h("div", { class: "h3l-qs" }, [[0.3, "~416p"], [0.5, "~544p"], [0.7, "~640p"], [0.98, T("768p (офиц.)")]].map(([m, l]) => h("span", { class: "h3l-q" + (Math.abs(g.megapixels - m) < 0.005 ? " on" : ""), onclick: () => set("megapixels", m) }, l)));
+      const presets = h("div", { class: "h3l-qs" }, [[0.3, "~416p"], [0.5, "~544p"], [0.7, "~640p"], [0.98, T("768p (офиц.)")], [1.32,"~900p"], [2.0,"1080p"]].map(([m, l]) => h("span", { class: "h3l-q" + (Math.abs(g.megapixels - m) < 0.005 ? " on" : ""), onclick: () => set("megapixels", m) }, l)));
       resRow = h("div", null, h("div", { class: "h3l-row" }, r, v), h("div", { style: { marginTop: "8px" } }, presets));
     }
     return h("div", null, h("div", { class: "h3l-lbl" }, T("Разрешение"), h("em", null, T("{0}×{1} · кратно 32", w, hh))), h("div", { style: { display: "flex", flexDirection: "column", gap: "8px" } }, asp, mode, resRow));

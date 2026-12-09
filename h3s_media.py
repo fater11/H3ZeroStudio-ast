@@ -395,6 +395,15 @@ def write_mp4(path, frames, fps=24, waveform=None, sample_rate=None, crf=20, max
     return path
 
 
+def h264_signature(path):
+    """Exact AVC decoder configuration; never accept profile alone as compatible."""
+    import av
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        cc = stream.codec_context
+        return (cc.name, cc.pix_fmt, stream.width, stream.height, bytes(cc.extradata or b""))
+
+
 def ffmpeg_concat_masters(paths, path, fps, expected_frames, waveform=None, sample_rate=None,
                           encoder="cpu", progress=None):
     """Experimental exact-timeline concat of compatible H.264 take masters.
@@ -420,14 +429,8 @@ def ffmpeg_concat_masters(paths, path, fps, expected_frames, waveform=None, samp
         raise ValueError("FFmpeg concat: master video dimensions differ")
     if sum(s["frames"] for s in specs) != int(expected_frames):
         raise ValueError("FFmpeg concat: master frames do not match the timeline")
-    import av
-    signatures = []
-    for p in paths:
-        with av.open(p) as container:
-            stream = container.streams.video[0]
-            signatures.append((stream.codec_context.name, stream.codec_context.pix_fmt,
-                               stream.width, stream.height, bytes(stream.codec_context.extradata or b"")))
-    if len(set(signatures)) != 1:
+    signatures = [h264_signature(p) for p in paths]
+    if len(set(signatures)) != 1 or signatures[0][0] != "h264" or not signatures[0][-1]:
         raise ValueError("FFmpeg concat: incompatible master H.264 streams")
     tmp_out = path + ".part.mp4"
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

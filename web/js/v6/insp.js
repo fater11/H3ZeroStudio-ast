@@ -388,8 +388,8 @@ export function installInspector(Studio, { C, h, PALETTE }) {
           kids.push(ri, quick, h("p", { class: "v6-note" + (ok ? "" : " is-warn") }, ok ? T("{0}:1 → {1}×{2} (кратно 32)", ok.toFixed(3).replace(/\.?0+$/, ""), w, hh) : T("Введите W:H от 1:4 до 4:1 — например 2.39:1, 5:4 или 1.85 (сейчас 16:9)")));
         }
         const mp = h("span", { class: "v6-cap" }, T("{0} Мп", Number(g.megapixels).toFixed(2)));
-        const r = slider({ min: 0.15, max: 1.2, step: 0.01, value: g.megapixels, onInput: (v) => { const res = C.resolution({ ...g, megapixels: v }); dim.textContent = `${res[0]}×${res[1]}`; mp.textContent = T("{0} Мп", v.toFixed(2)); this.mutate((p) => { p.settings.megapixels = v; }, { coalesce: "mp", render: "light" }); }, onChange: () => this.renderAll() });
-        const pre = [[0.3, "416p"], [0.5, "544p"], [0.7, "640p"], [0.98, "768p"]];
+        const r = slider({ min: 0.15, max: 2.0, step: 0.01, value: g.megapixels, onInput: (v) => { const res = C.resolution({ ...g, megapixels: v }); dim.textContent = `${res[0]}×${res[1]}`; mp.textContent = T("{0} Мп", v.toFixed(2)); this.mutate((p) => { p.settings.megapixels = v; }, { coalesce: "mp", render: "light" }); }, onChange: () => this.renderAll() });
+        const pre = [[0.3, "416p"], [0.5, "544p"], [0.7, "640p"], [0.98, "768p"], [1.32,"900p"], [2.0,"1080p"]];
         const cur = pre.find(([m]) => Math.abs(g.megapixels - m) < 0.005);
         kids.push(h("div", { class: "v6-sl" }, r, mp), seg(pre.map(([m, l]) => ({ value: String(m), label: l, tip: m === 0.98 ? T("Официальное разрешение H3") : "" })), cur ? String(cur[0]) : "", (v) => set("megapixels", Number(v)), { size: "sm", full: true }));
       }

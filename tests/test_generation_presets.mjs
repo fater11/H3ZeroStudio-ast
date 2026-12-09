@@ -180,3 +180,20 @@ assert.equal(e.p.settings.accel.sparse_keep,13);
 assert.equal(e.p.settings.accel.sparse_start,.2);
 assert.equal(e.p.settings.accel.attention,"kitchen");
 console.log("Original Eros and separate fast comparison: PASS");
+
+const priorModel=e.p.settings.model_preset;
+for(const [mode,steps] of [["ultra3",3],["ultra2",2]]){
+  const before=JSON.stringify(e.p.settings);
+  e.chooseGenerationMode(mode);
+  assert.equal(JSON.stringify(e.p.settings),before);
+  e.applyGenerationMode();
+  assert.equal(e.p.settings.ultraframe_mode,steps+"+1");
+  assert.equal(e.p.settings.draft_steps,steps);
+  assert.equal(e.p.settings.refine_steps,1);
+  assert.equal(e.p.settings.model_preset,priorModel);
+  assert.equal(e.p.settings.upscale_model,"h3_upscaler_lms_v0.1.safetensors");
+  assert.equal(e.generationPresetSnapshot().ultraframe_mode,steps+"+1");
+}
+e.chooseGenerationMode("full");e.applyGenerationMode();
+assert.equal(e.p.settings.ultraframe_mode,"");
+console.log("UltraFrame mode selection and generation preset: PASS");

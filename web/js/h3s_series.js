@@ -499,7 +499,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         field(T("Высота"), num(st.height, (v) => { st.height = Number(v) || 768; })),
         field(T("Отрезков (0 — авто)"), num(st.beats, (v) => { st.beats = Number(v) || 0; })),
         field(T("Перекрытие, блоков"), num(st.overlap, (v) => { st.overlap = Number(v) || 0; })),
-        field(T("Новая сцена каждые N отрезков"), num(st.cutEvery, (v) => { st.cutEvery = Number(v) || 0; }))),
+        field(T("Новая сцена каждые N отрезков"), num(st.cutEvery, (v) => { st.cutEvery = Math.max(0, Math.min(50, Math.trunc(Number(v) || 0))); this.srSaveDraft(); }, {min:0,max:50,step:1,disabled:!!(st.writeBusy||st.wordBusy||st.audioPreparing||st.projectBusy)}))),
         h("div", { class: "rep" }, T("Отрезок длиннее 13 с не планируется: время генерации почти не зависит от длины отрезка, поэтому 2×10 с выходят быстрее и ровнее, чем 1×20 с.")),
         h("div", { class: "rep" }, T("Цепочка продолжений копит материал и постепенно пережаривает картинку. Каждый N-й отрезок начинается с новой сцены: без перекрытия, со сменой плана — накопление сбрасывается. 0 — тянуть одну сцену.")),
         h("b", null, T("Референсы")),
@@ -942,6 +942,13 @@ export function installSeries(Editor, { C, h, ICON }) {
       return {...written,segments};
     },
 
+    srInvalidZeroCutPlan(st=this.srState) {
+      // Old drafts may have automatic mixed cuts even with an explicit zero.
+      return !!(st?.plan && Number(st.cutEvery)===0 &&
+        !(this.srSong() && st.splitMode==="vocal" && st.linkMode==="cut") &&
+        st.plan.beats?.some((b,i)=>i>0&&(b.new_scene||b.link!=="extend")));
+    },
+
     async srPlan() {
       const st = this.srState;
       try {
@@ -1238,8 +1245,8 @@ export function installSeries(Editor, { C, h, ICON }) {
       const render = () => { if (this.srState === st) this.srRender(); };
       const status = () => { if (this.srState === st) this.srStatus(); };
       try {
-        if (!st.plan || (st.planContext&&st.planContext!==JSON.stringify(this.srPayload()))) await this.srPlan();
-        if (!st.plan || this.srState !== st) return;
+        if (!st.plan || this.srInvalidZeroCutPlan(st) || (st.planContext&&st.planContext!==JSON.stringify(this.srPayload()))) await this.srPlan();
+        if (!st.plan || this.srState !== st || this.srInvalidZeroCutPlan(st)) return;
         const plan = st.plan, n = plan.beats.length;
         if(st.writerContext&&st.writerContext!==this.srPromptContext(st)){st.written=null;st.writerFailures={};}
         st.written ||= {segments: [], title: "", logline: ""};
@@ -1317,7 +1324,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       const st = this.srState;
       if (st.writeBusy || st.wordBusy || st.audioPreparing || st.projectBusy) return;
       if (!st.plan) { st.report = T("Сначала посчитайте план"); this.srRender(); return; }
-      if((st.planContext&&st.planContext!==JSON.stringify(this.srPayload()))||
+      if(this.srInvalidZeroCutPlan(st)||(st.planContext&&st.planContext!==JSON.stringify(this.srPayload()))||
          (st.writerContext&&st.writerContext!==this.srPromptContext(st))){
         st.report=T("\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u0441\u0435\u0440\u0438\u0438 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041e\u0431\u043d\u043e\u0432\u0438\u0442\u0435 \u043f\u043b\u0430\u043d \u0438 \u043f\u0440\u043e\u043c\u0442\u044b.");
         this.srRender();return;

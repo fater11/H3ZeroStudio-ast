@@ -406,10 +406,12 @@ def plan_song(idea, seconds, lyrics="", w=1344, h=768, split_mode="time",
             seam = song_split.gap_at(words_for_split, boundary, min_pause) if i else None
             fresh = bool(i and link_mode == "cut")
             if i and link_mode == "mixed":
-                fresh = bool((not words and plan["cut_every"] and i % plan["cut_every"] == 0)
-                             or (seam["safe"] and
-                                 ((plan["cut_every"] and i % plan["cut_every"] == 0)
-                                  or seam["gap"] >= 1.2)))
+                # Zero explicitly means one continuous scene, not automatic cuts.
+                # Vocal gaps still guide boundary placement, but cannot override zero.
+                every = plan["cut_every"]
+                fresh = bool(every and (
+                    (not words and i % every == 0)
+                    or (seam["safe"] and (i % every == 0 or seam["gap"] >= 1.2))))
             if i and link_mode == "extend":
                 fresh = False
             overlap = core.overlap_frames(plan["overlap_blocks"]) if (

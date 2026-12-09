@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
   preview_fps: 0, preview_suppress: true, preview_audio: true,
   verbose_log: true,
   // draft mode (see h3s_core.py): quality "final" | "draft"; final_mode "full" | "refine" (final from the draft)
-  quality: "final", final_mode: "full", piflow_reencode_overlap: false, context_carry: "both", legacy_continuation: false, ld_context:"off", ld_audio_frames:96, ld_shift_blocks:1, ld_anchor_strength:0, ld_refine_independent:false, latent_norm: "off", pi_masked_hold: false, pi_hold_denoise: 0, pi_dynamic_mask: false, pi_context_prepare: "off", pi_audio_guide_only: false, pi_nondwd: false, pi_scene_ref: false, piflow_max_t: 0, piflow_final_scale: 0, piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", motion_drop:false, motion_masked_hold:false, motion_decode_context:0, chain_tiled:false, motion_tile_vram:0, motion_sparse_after:0, motion_disk_decode:false, video_ramp_frames: 0, segmented_refine:false, segmented_draft_mp:.25, segmented_window_sec:5, segmented_overlap_frames:5, codecopsd_enabled:false, codecopsd_drop:66, codecopsd_veda_experiment:false, scene_palette_anchor:true, scene_palette_strength:1, segmented_palette_anchor:true, segmented_palette_strength:.5, segmented_tone_strength:.25, segmented_vram_gb:16, segmented_vae_tiled:false, segmented_vae_overlap:8, draft_scale: 0.5, draft_steps: 0, draft_from_final: false, save_drafts: false, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", high_mode:"split", tile_width:896, tile_height:704, tile_overlap_x:256, tile_overlap_y:320, unload_text_encoder:false, refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
+  quality: "final", ultraframe_mode: "", final_mode: "full", piflow_reencode_overlap: false, context_carry: "both", legacy_continuation: false, ld_context:"off", ld_audio_frames:96, ld_shift_blocks:1, ld_anchor_strength:0, ld_refine_independent:false, latent_norm: "off", pi_masked_hold: false, pi_hold_denoise: 0, pi_dynamic_mask: false, pi_context_prepare: "off", pi_audio_guide_only: false, pi_nondwd: false, pi_scene_ref: false, piflow_max_t: 0, piflow_final_scale: 0, piflow_steps: 0, piflow_lora2: "", piflow_lora4: "", motion_drop:false, motion_masked_hold:false, motion_decode_context:0, chain_tiled:false, motion_tile_vram:0, motion_sparse_after:0, motion_disk_decode:false, video_ramp_frames: 0, segmented_refine:false, segmented_draft_mp:.25, segmented_window_sec:5, segmented_overlap_frames:5, codecopsd_enabled:false, codecopsd_drop:66, codecopsd_veda_experiment:false, scene_palette_anchor:true, scene_palette_strength:1, segmented_palette_anchor:true, segmented_palette_strength:.5, segmented_tone_strength:.25, segmented_vram_gb:16, segmented_vae_tiled:false, segmented_vae_overlap:8, draft_scale: 0.5, draft_steps: 0, draft_from_final: false, save_drafts: false, lowhigh_low_steps: 0, lowhigh_scale: 0.60, lowhigh_denoise: 0.65, high_sigma_schedule: "default", high_mode:"split", tile_width:896, tile_height:704, tile_overlap_x:256, tile_overlap_y:320, unload_text_encoder:false, refine_sigma: 0.4, refine_schedule_mode: "sigma", refine_denoise: 0.30, refine_identity_images: false, refine_steps: 0, refine_seed: -1, upscale_method: "learned", upscale_rev: 5, seg_upscale: { method: "latent", scale: 2 }, upscale_chunk_sec: 5.0, upscale_chunk_overlap: 1, upscale_profiles: null,
   draft_sampler: "", draft_scheduler: "", draft_cfg: 0, refine_sampler: "", refine_scheduler: "", refine_cfg: 0, settings_scope: "project",
   // «custom SIGMAS» schedules (with the scheduler of the same level): "1.0, 0.5, 0.0" — the exact list
   // replaces the model's curve, the step count is len − 1
@@ -269,7 +269,7 @@ export const upscalable = (seg) => !!seg.upscale && !(seg.freeze && seg.freeze.u
 export const STAGE_KEYS = ["draft_sampler", "draft_scheduler", "draft_cfg", "refine_sampler", "refine_scheduler", "refine_cfg"];
 export const RUN_KINDS = ["draft", "refine", "full"];
 /** «Настройки»: set-once settings shared by all projects (mirror of h3s_core.GLOBAL_KEYS). */
-export const GLOBAL_KEYS = ["final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
+export const GLOBAL_KEYS = ["ultraframe_mode", "final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
                "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
                "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
@@ -295,6 +295,7 @@ export function workResolution(s, kind = null) {
   return [snap32(w * k), snap32(h * k)];
 }
 export function passSteps(s, steps, kind) {
+  if(s.final_mode==="refine" && ["2+1","3+1"].includes(s.ultraframe_mode)) return kind==="draft"?Number(s.ultraframe_mode[0]):kind==="refine"?1:steps;
   if (kind === "draft") return Math.trunc(Number(s.draft_steps || 0)) || steps;
   if (kind === "refine") return Math.trunc(Number(s.refine_steps || 0)) || Math.max(4, Math.floor(steps / 2));
   return steps;
@@ -686,6 +687,7 @@ export function normalizeProject(p) {
     for(const retired of Object.keys(st))if(retired.startsWith("geiru_"))delete st[retired];
     st.quality = st.quality === "draft" ? "draft" : "final";
     st.final_mode = ["full", "refine", "luna"].includes(st.final_mode) ? st.final_mode : "full";
+    st.ultraframe_mode = st.final_mode==="refine" && ["2+1","3+1"].includes(st.ultraframe_mode) ? st.ultraframe_mode : "";
     st.piflow_steps = st.final_mode === "full" && [2, 4].includes(Math.trunc(num(st.piflow_steps, 0))) ? Math.trunc(num(st.piflow_steps, 0)) : 0;
     st.piflow_reencode_overlap = st.piflow_reencode_overlap === true;
     st.context_carry = ["both", "latent", "keyframe"].includes(st.context_carry) ? st.context_carry : "both";
@@ -873,6 +875,15 @@ export function normalizeProject(p) {
     out.settings.seg_upscale = profileUpscale(out.settings, out.settings.seg_upscale.method);
     for (const seg of out.segments) seg.upscale = migrateUpscale(seg.upscale, rw, rh);
   }
+  if(out.settings.ultraframe_mode){
+    const n=Number(out.settings.ultraframe_mode[0]);
+    Object.assign(out.settings,{steps:n+1,draft_steps:n,refine_steps:1,draft_scale:.5,
+      upscale_model:"h3_upscaler_lms_v0.1.safetensors",upscale_method:"learned",
+      sampler:"euler",scheduler:"simple",cfg:1,denoise:1,shift_video:12,shift_audio:6,
+      scene_palette_anchor:false,anchor:0,latent_norm:"off",ld_context:"off",
+      ld_refine_independent:false,save_drafts:false,
+      accel:normalizeAccel({attention:"kitchen",veda:false}),cache:true});
+  }
   // v6m «Вписать кадр»: a project from before keeps the old fit of its frame clips (keys unchanged)
   if (!(p.settings && typeof p.settings === "object" && "kf_fit" in p.settings) && out.segments.some((sg) => kfMode(out, sg) !== "t2v")) out.settings.kf_fit = "legacy";
   try { migrateLegacyPins(out); dropStalePins(out); } catch (e) { /* never block loading a project */ }
@@ -973,6 +984,12 @@ export function passParams(project, index, kind = null) {
   const s = project.settings; kind = kind || runKind(s);
   const p = effectiveParams(project, index);
   p.steps = passSteps(s, p.steps, kind);
+  if(s.final_mode==="refine" && ["2+1","3+1"].includes(s.ultraframe_mode) && ["draft","refine"].includes(kind)){
+    Object.assign(p,{cfg:1,denoise:1,sampler:"euler",scheduler:"simple",shift_video:12,shift_audio:6,
+      ultraframe:["ultraframe-native-v1",s.ultraframe_mode,"f3eab37914d54842536843c2c4f509633d6dffcd"]});
+    if(kind==="refine")p.seed+=1;
+    return p;
+  }
   if (kind === "full" && [2, 4].includes(s.piflow_steps)) {
     const n = s.piflow_steps;
     Object.assign(p, { steps: n, cfg: 1, denoise: 1, sampler: "euler", scheduler: "simple", piflow: [n, ...piflowSchedule(s, n), ...(s.pi_nondwd ? ["nondwd"] : [])] });

@@ -384,7 +384,7 @@ def _copy_shared_clip(plan, entry, count, destination):
             meta = json.load(f)
         if (meta.get("shared420") != 1 or meta.get("fps") != fps
                 or start not in (0, meta.get("overlap"))
-                or count != int(entry["frames"]) - start):
+                or not 0 < count <= int(entry["frames"]) - start):
             return False
         # Strict packet sequence: no B frames, no gaps and keyframe at the trim.
         def packets(path, expected, boundary):
@@ -406,7 +406,7 @@ def _copy_shared_clip(plan, entry, count, destination):
             return False
         cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error",
                "-ss", f"{start/fps:.9f}", "-i", source, "-map", "0:v:0", "-an",
-               "-c:v", "copy", "-avoid_negative_ts", "make_zero",
+               "-c:v", "copy", "-frames:v", str(count), "-avoid_negative_ts", "make_zero",
                "-video_track_timescale", str(fps*1000), destination]
         r = subprocess.run(cmd, capture_output=True, timeout=120)
         return not r.returncode and packets(destination, count, 0)
@@ -414,7 +414,7 @@ def _copy_shared_clip(plan, entry, count, destination):
         return False
 
 
-def _export_clip(plan, entry, count, encoder):
+def _export_clip(plan, entry, count, encoder, *, force_encode=False):
     """Independent GOP, exact delivered frame interval, no audio or Python RGB tensors."""
     import imageio_ffmpeg
     start = int(entry["overlap"])
@@ -422,6 +422,8 @@ def _export_clip(plan, entry, count, encoder):
                 "path": os.path.basename(entry["path"]), "start": start, "count": count,
                 "fps": plan["fps"], "width": plan["width"], "height": plan["height"],
                 "encoder": encoder}
+    if force_encode:
+        identity["encoding_policy"] = "uniform-high-v1"
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
     folder = os.path.join(plan["project_dir"], "cache", "export_segments")
     os.makedirs(folder, exist_ok=True)
@@ -429,7 +431,9 @@ def _export_clip(plan, entry, count, encoder):
     def valid(p):
         try:
             info = media.video_info(p, plan["fps"])
-            return (info["frames"] == count and info["width"] == plan["width"]
+            sig = media.h264_signature(p)
+            return (sig[0] == "h264" and sig[1] == "yuv420p" and bool(sig[-1])
+                    and info["frames"] == count and info["width"] == plan["width"]
                     and info["height"] == plan["height"] and not info["has_audio"]
                     and abs(info["src_fps"] - plan["fps"]) < .01)
         except Exception:
@@ -439,7 +443,7 @@ def _export_clip(plan, entry, count, encoder):
         return path, True
     temp = path + f".{os.getpid()}.{threading.get_ident()}.part.mp4"
     fps = int(plan["fps"])
-    if _copy_shared_clip(plan, entry, count, temp) and valid(temp):
+    if not force_encode and _copy_shared_clip(plan, entry, count, temp) and valid(temp):
         media.replace_file(temp, path)
         return path, False
     if os.path.isfile(temp):
@@ -452,7 +456,7 @@ def _export_clip(plan, entry, count, encoder):
         command += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "16", "-b:v", "0", "-forced-idr", "1"]
     else:
         command += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-x264-params", "open-gop=0"]
-    command += ["-bf", "0", "-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+    command += ["-profile:v", "high", "-bf", "0", "-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 "-video_track_timescale", str(fps*1000), temp]
     try:
@@ -490,7 +494,9 @@ def _studio_export_path(plan, identity, count, encoder):
 def _valid_export_clip(path, plan, count):
     try:
         meta = media.video_info(path, plan["fps"])
-        return (meta["frames"] == count and not meta["has_audio"]
+        sig = media.h264_signature(path)
+        return (sig[0] == "h264" and sig[1] == "yuv420p" and bool(sig[-1])
+                and meta["frames"] == count and not meta["has_audio"]
                 and meta["width"] == plan["width"] and meta["height"] == plan["height"]
                 and abs(meta["src_fps"] - plan["fps"]) < .01)
     except Exception:
@@ -510,7 +516,7 @@ def _encode_studio_clip(plan, path, frames, encoder):
         cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "16", "-b:v", "0", "-forced-idr", "1"]
     else:
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-x264-params", "open-gop=0"]
-    cmd += ["-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+    cmd += ["-profile:v", "high", "-bf", "0", "-g", str(fps*2), "-pix_fmt", "yuv420p", "-colorspace", "bt709",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
             "-video_track_timescale", str(fps*1000), temp]
     process = None
@@ -689,6 +695,64 @@ def level_lock_pair(left, right, n):
     right[:na].copy_(window[nb:])
 
 
+def _compatible_export_parts(plan, paths, entries, encoder):
+    """Keep the largest compatible cohort. Repair only divergent parts first.
+
+    Prefer lossless packet-copy of a known closed-GOP master (including end trims).
+    If no exact compatible replacement is possible, prepare a homogeneous encoded
+    cohort from original sources. Never concatenate unequal decoder configurations.
+    """
+    from collections import Counter
+    signatures = [media.h264_signature(p) for p in paths]
+    if len(set(signatures)) <= 1:
+        return paths
+    target, frequency = Counter(signatures).most_common(1)[0]
+    repaired = list(paths)
+    fixes = 0
+    for i, ((entry, count), path, sig) in enumerate(zip(entries, paths, signatures)):
+        if sig == target:
+            continue
+        try:
+            import comfy.model_management as mm
+            mm.throw_exception_if_processing_interrupted()
+        except ImportError:
+            pass
+        temp = path + f".{os.getpid()}.{threading.get_ident()}.repair.mp4"
+        try:
+            if (media.h264_signature(entry["path"]) == target
+                    and _copy_shared_clip(plan, entry, count, temp)
+                    and _valid_export_clip(temp, plan, count)
+                    and media.h264_signature(temp) == target):
+                media.replace_file(temp, path)
+                fixes += 1
+                continue
+        finally:
+            if os.path.isfile(temp):
+                os.remove(temp)
+        candidate, _ = _export_clip(plan, entry, count, encoder, force_encode=True)
+        if media.h264_signature(candidate) == target:
+            repaired[i] = candidate
+            fixes += 1
+    if all(media.h264_signature(p) == target for p in repaired):
+        print(f"[H3ZS] Smart export compatibility: repaired {fixes}/{len(paths)} divergent parts; kept {frequency} compatible parts")
+        return repaired
+    # Mixed source encoders can have incompatible SPS/PPS even with High profile.
+    # Reuse normalized cached variants, and encode originals only as needed.
+    print(f"[H3ZS] Smart export: {len(paths)-frequency-fixes} remaining incompatible parts; preparing uniform H.264 cohort")
+    uniform = []
+    for entry, count in entries:
+        try:
+            import comfy.model_management as mm
+            mm.throw_exception_if_processing_interrupted()
+        except ImportError:
+            pass
+        candidate, _ = _export_clip(plan, entry, count, encoder, force_encode=True)
+        uniform.append(candidate)
+    if len({media.h264_signature(p) for p in uniform}) != 1:
+        raise RuntimeError("Smart export: normalized H.264 decoder configurations still differ")
+    return uniform
+
+
 def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
     """Exact trims and validated stream-copy, including eligible Studio clips."""
     import numpy as np
@@ -699,6 +763,7 @@ def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
     remaining = 0 if paths else int(plan["frames"])
     hits = 0
     done = 0
+    entries = []
     for entry in ([] if paths else plan["sources"]):
         count = min(remaining, entry["frames"] - entry["overlap"])
         if count <= 0:
@@ -710,6 +775,7 @@ def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
             pass
         path, hit = _export_clip(plan, entry, count, encoder)
         paths.append(path)
+        entries.append((entry, count))
         hits += int(hit)
         remaining -= count
         done += count
@@ -719,6 +785,8 @@ def smart_render(plan, destination, out_audio, encoder="cpu", progress=None):
             break
     if remaining or not paths:
         raise RuntimeError("Smart export timeline incomplete")
+    if entries:
+        paths = _compatible_export_parts(plan, paths, entries, encoder)
     media.ffmpeg_concat_masters(paths, destination, plan["fps"], plan["frames"],
                                 out_audio["waveform"][0], out_audio["sample_rate"],
                                 encoder="cpu")

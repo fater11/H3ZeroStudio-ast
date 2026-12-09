@@ -106,6 +106,7 @@ DEFAULT_SETTINGS = {
     # ("full", one pass) or takes each segment's draft (cached or made first), upscales its video latent and
     # refines it with a partial-denoise H3 pass ("refine"); the draft's sound is kept 1:1 (H3 audio denoise mask)
     "quality": "final",        # "final" | "draft"
+    "ultraframe_mode": "",
     "final_mode": "full",      # "full" | "refine" (switched to "refine" when the user first turns drafts on)
     "piflow_reencode_overlap": False,
     "context_carry": "both", "latent_norm": "off", "pi_masked_hold": False,
@@ -176,7 +177,7 @@ DEFAULT_SETTINGS = {
 STAGE_KEYS = ("draft_sampler", "draft_scheduler", "draft_cfg", "refine_sampler", "refine_scheduler", "refine_cfg")
 RUN_KINDS = ("draft", "refine", "full")
 # «Настройки»: set-once settings shared by all projects (unless a project keeps its own: settings_scope="project")
-GLOBAL_KEYS = ("final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
+GLOBAL_KEYS = ("ultraframe_mode", "final_mode", "piflow_reencode_overlap", "piflow_steps", "piflow_lora2", "piflow_lora4", "steps", "cfg", "denoise", "sampler", "scheduler", "shift_video", "shift_audio",
                "lowhigh_low_steps", "lowhigh_scale", "lowhigh_denoise", "high_sigma_schedule",
                "high_mode", "tile_width", "tile_height", "tile_overlap_x", "tile_overlap_y", "unload_text_encoder",
                "motion_masked_hold", "motion_decode_context", "chain_tiled", "motion_tile_vram", "motion_sparse_after", "motion_disk_decode",
@@ -487,6 +488,8 @@ def work_resolution(settings, kind=None):
 
 def pass_steps(settings, steps, kind):
     """Steps of a pass from the segment's normal steps."""
+    if settings.get("ultraframe_mode") in ("2+1","3+1") and settings.get("final_mode")=="refine":
+        return int(settings["ultraframe_mode"][0]) if kind=="draft" else 1 if kind=="refine" else steps
     if kind == "draft":
         return int(settings.get("draft_steps") or 0) or steps
     if kind == "refine":
@@ -954,6 +957,7 @@ def normalize_project(p):
     st["kf_pad"] = st.get("kf_pad") if st.get("kf_pad") in KF_PADS else "blur"
     st["quality"] = "draft" if st.get("quality") == "draft" else "final"
     st["final_mode"] = st.get("final_mode") if st.get("final_mode") in ("refine", "luna") else "full"
+    st["ultraframe_mode"] = st.get("ultraframe_mode") if st.get("ultraframe_mode") in ("2+1","3+1") and st["final_mode"]=="refine" else ""
     st["piflow_steps"] = int(_num(st.get("piflow_steps"), 0)) if int(_num(st.get("piflow_steps"), 0)) in (2, 4) and st["final_mode"] == "full" else 0
     st["piflow_reencode_overlap"] = st.get("piflow_reencode_overlap") is True
     st["context_carry"] = st.get("context_carry") if st.get("context_carry") in ("both", "latent", "keyframe") else "both"
@@ -1234,6 +1238,14 @@ def normalize_project(p):
     out["settings"]["seg_upscale"] = profile_upscale(out["settings"], out["settings"]["seg_upscale"]["method"])
     for seg in out["segments"]:
         seg["upscale"] = migrate_upscale(seg["upscale"], rw, rh)
+    if st.get("ultraframe_mode"):
+        n=int(st["ultraframe_mode"][0])
+        st.update(steps=n+1,draft_steps=n,refine_steps=1,draft_scale=.5,
+                  upscale_model="h3_upscaler_lms_v0.1.safetensors",upscale_method="learned",
+                  sampler="euler",scheduler="simple",cfg=1.0,denoise=1.0,shift_video=12.0,shift_audio=6.0,
+                  scene_palette_anchor=False,anchor=0,latent_norm="off",ld_context="off",
+                  ld_refine_independent=False,save_drafts=False,
+                  accel=normalize_accel({"attention":"kitchen","veda":False}),cache=True)
     return out
 
 
@@ -1686,6 +1698,11 @@ def pass_params(project, index, kind=None):
     kind = kind or run_kind(s)
     p = effective_params(project, index)
     p["steps"] = pass_steps(s, p["steps"], kind)
+    if s.get("ultraframe_mode") in ("2+1","3+1") and s.get("final_mode")=="refine" and kind in ("draft","refine"):
+        p.update(cfg=1.0,denoise=1.0,sampler="euler",scheduler="simple",shift_video=12.0,shift_audio=6.0,
+                 ultraframe=["ultraframe-native-v1",s["ultraframe_mode"],"f3eab37914d54842536843c2c4f509633d6dffcd"])
+        if kind=="refine":p["seed"]+=1
+        return p
     if kind == "full" and s.get("piflow_steps") in (2, 4):
         n = int(s["piflow_steps"])
         p.update(steps=n, cfg=1.0, denoise=1.0, sampler="euler", scheduler="simple",
