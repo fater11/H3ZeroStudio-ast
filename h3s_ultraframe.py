@@ -44,7 +44,6 @@ def validate(proj,model=None,custom=None):
     for it in C.plan(proj):
         if it["link"]=="extend" and it["overlap"]!=22:
             raise ValueError("UltraFrame: exactly 22-frame Lab overlap required")
-    if C.lock_clips(proj):raise ValueError("UltraFrame: locked soundtrack conditioning is not yet validated")
     if (proj.get("control") or {}).get("clips"):raise ValueError("UltraFrame: ControlNet not validated")
     w,h=C.resolution(s);dw,dh=C.work_resolution(s,"draft")
     if min(dw,dh)<256 or max(w,h)>2560:raise ValueError("UltraFrame: canvas outside supported pilot range")
@@ -59,11 +58,51 @@ def parts(z):
     v,a=z["samples"].unbind()
     return v.detach().float().cpu(),a.detach().float().cpu()
 
-def _sample(m,cond,z,sigmas,seed,callback=None):
+def lock_soundtrack(z,audio_z,start_frame,cov=None):
+    """Overlay timeline audio on the native nested mask; leave video mask intact."""
+    import torch
+    from comfy.nested_tensor import NestedTensor
+    from .h3s_gen import slice_audio_latent
+    if audio_z is None:return z,None
+    v,a=z["samples"].unbind()
+    target,weight=slice_audio_latent(audio_z,start_frame,a.shape[-1],cov)
+    keep=weight>0.5
+    if not keep.any():return z,None
+    if target.shape!=a.shape:raise ValueError("UltraFrame: soundtrack latent shape mismatch")
+    old=z.get("noise_mask")
+    if old is not None:
+        if not old.is_nested:raise ValueError("UltraFrame: expected nested AV mask")
+        vm,am=old.unbind()
+    else:
+        vm=torch.ones_like(v[:,:1])
+        am=torch.ones_like(a[:,:1])
+    vm=vm.clone()
+    am=am.expand_as(a[:,:1]).clone()
+    a=a.clone()
+    a[...,keep.to(a.device)]=target[...,keep].to(a)
+    am[...,keep.to(am.device)]=0
+    return dict(z,samples=NestedTensor((v,a)),noise_mask=NestedTensor((vm,am))), (target.float().cpu(),keep)
+
+def restore_soundtrack(z,locked):
+    if locked is None:return z
+    from comfy.nested_tensor import NestedTensor
+    v,a=z["samples"].unbind()
+    target,keep=locked
+    if target.shape!=a.shape:raise RuntimeError("UltraFrame: sampled audio shape changed")
+    a=a.clone()
+    a[...,keep.to(a.device)]=target[...,keep].to(a)
+    return dict(z,samples=NestedTensor((v,a)))
+
+def _sample(m,cond,z,sigmas,seed,callback=None,locked=None):
     import comfy.sample,comfy.samplers,comfy.model_management as mm
     from comfy_extras.nodes_custom_sampler import BasicGuider,RandomNoise
     from comfy.nested_tensor import NestedTensor
     import comfy.utils
+    if locked is not None:
+        from .h3s_gen import LockWrapper,log
+        m=m.clone()
+        m.set_model_unet_function_wrapper(LockWrapper(probe=int(locked[1].sum())))
+        log(f"UltraFrame Audio Lock: {int(locked[1].sum())}/{locked[1].numel()} latent frames kept")
     g=BasicGuider.execute(m,cond)[0]
     noise=RandomNoise.execute(int(seed))[0]
     x=comfy.sample.fix_empty_latent_channels(m,z["samples"],z.get("downscale_ratio_spacial"),z.get("downscale_ratio_temporal"))
@@ -81,11 +120,11 @@ def _sample(m,cond,z,sigmas,seed,callback=None):
     if out.is_nested and not den.is_nested:
         den=NestedTensor(comfy.utils.unpack_latents(den,[p.shape for p in out.unbind()]))
     den=m.model.process_latent_out(den.cpu())
-    return {"samples":out},{"samples":den}
+    return restore_soundtrack({"samples":out},locked),restore_soundtrack({"samples":den},locked)
 
 class Timeline:
     def __init__(self,proj,vae,avae,clip=None):
-        self.proj=proj;self.vae=vae;self.avae=avae;self.clip=clip;self.models={};self.up=None
+        self.proj=proj;self.vae=vae;self.avae=avae;self.clip=clip;self.models={};self.up=None;self.audio_z=None;self.audio_cov=None
         if vae is None or avae is None:raise ValueError("UltraFrame: video and audio VAE required")
     def model(self,i):
         from . import h3s_core as C,h3s_models as M
@@ -114,8 +153,9 @@ class Timeline:
             ext=importlib.import_module(package+".extend_nodes")
             z,trim,ov=ext.splice_stage1_continuation(z,latent(prev["v"],prev["a"]),overlap_frames=22,continue_audio=True)
             if (trim,ov)!=(0,22):raise RuntimeError("UltraFrame: unexpected timeline seam layout")
+        z,locked=lock_soundtrack(z,self.audio_z,it["start"],self.audio_cov)
         a,_=P.schedules(m,s["ultraframe_mode"])
-        _,den=_sample(m,cond,z,a,C.effective_params(self.proj,i)["seed"],callback)
+        _,den=_sample(m,cond,z,a,C.effective_params(self.proj,i)["seed"],callback,locked)
         return parts(den)
     def final(self,i,it,refs,draft,callback):
         from . import h3s_core as C
@@ -125,8 +165,9 @@ class Timeline:
         cond,_=self.conditioning(i,w,h,it["frames"],refs,c)
         if self.up is None:self.up=LatentUpscaleModelLoader.execute(UPSCALE)[0]
         z=MiniMaxH3LatentUpscaleWithModel.execute(self.up,latent(draft["v"],draft["a"]),w,h)[0]
+        z,locked=lock_soundtrack(z,self.audio_z,it["start"],self.audio_cov)
         _,sig=P.schedules(m,s["ultraframe_mode"])
-        out,_=_sample(m,cond,z,sig,C.effective_params(self.proj,i)["seed"]+1,callback)
+        out,_=_sample(m,cond,z,sig,C.effective_params(self.proj,i)["seed"]+1,callback,locked)
         pixels=P._runtime().get_dwd_pixels(out).cpu()
         if pixels.shape!=(it["frames"],h,w,3):raise RuntimeError("UltraFrame: DWD output shape mismatch")
         v,a=parts(out)

@@ -37,9 +37,9 @@ The mode is stored per project. It does not silently change the model preset.
 
 ## Scope and evidence
 
-- Image-reference Ref2VA only. Locked soundtrack, audio/video references,
-  FLF, region/Bridge, face/audio refinement and pinned/frozen takes are not
-  supported by this integration.
+- Image-reference Ref2VA with optional locked timeline soundtrack (Audio Lock).
+  Audio/video references, FLF, region/Bridge, face/audio refinement and
+  pinned/frozen takes are not supported by this integration.
 - Kitchen INT8 attention, with native sub-quadratic attention for the FP32
   exception; no SOL or PyTorch SDPA fallback in the UltraFrame attention hook.
 - Clean Stage 1 AV latents are carried across the timeline. Native Lab
@@ -54,3 +54,17 @@ plus 5-frame trim); this timing is not a measurement of the native Lab path.
 The native integration completed a two-segment 512x512 smoke test with
 56 final frames and audio, then assembled the cached movie in 1.48 s.
 Long-form visual quality with the native 22-frame seam remains to be checked.
+
+## Audio Lock update
+
+The existing timeline audio encoder supplies frame-aligned soundtrack latents
+and coverage masks to both sampling stages. Covered soundtrack tokens override
+the previous clip's audio overlap and are restored exactly after sampling.
+Unavailable soundtrack sources fail explicitly rather than generating unlocked
+audio. The normal timeline audio mix and export settings still apply.
+
+RTX 3090 smoke test: two linked 39-frame segments at 512x512, 22-frame overlap,
+56 final frames with audio. All four sampling passes received the expected
+65/65 locked audio tokens. Generation completed in 106.22 s; cached assembly
+completed in 1.33 s. The regression selection passed 116 tests. Long-form
+lip synchronization and subjective visual quality have not yet been assessed.

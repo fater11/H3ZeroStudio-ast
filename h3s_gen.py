@@ -3402,6 +3402,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     sources = audio_sources(proj, audio)
     for aid, src in sources.items():
         ref_sigs[aid] = audio_signature(src)
+    if ultra_on:
+        missing=[c["asset"] for c in core.lock_clips(proj) if c["asset"] not in sources]
+        if missing:raise ValueError("UltraFrame: soundtrack source is missing; refusing silent unlocked generation")
     tl_audio, audio_cov = timeline_audio(sources, proj, est["frames"])
     if core.lock_clips(proj):
         if tl_audio is None or audio_cov.sum() == 0:
@@ -3410,6 +3413,10 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             log("audio track needs the audio_vae input to be locked; the sound is only passed to the output")
         else:
             audio_z = encode_audio(audio_vae, tl_audio).float().cpu()
+    if ultra_run:
+        if core.lock_clips(proj) and audio_z is None:
+            raise ValueError("UltraFrame: no usable locked soundtrack latent")
+        ultra_run.audio_z,ultra_run.audio_cov=audio_z,audio_cov
     if audio_z is None:
         # nothing locked: drop the track from the keys so the segments do not depend on it
         proj["audio"]["clips"] = []

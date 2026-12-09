@@ -73,3 +73,36 @@ def test_ui_python_ultra_parity(tmp_path):
     assert d["s"]==p["settings"]
     assert d["a"]==C.pass_params(p,0,"draft") and d["b"]==C.pass_params(p,0,"refine")
     assert d["wh"]==[1088,1920]
+
+def test_soundtrack_lock_preserves_video_mask_and_overrides_previous_audio():
+    from comfy.nested_tensor import NestedTensor
+    v=torch.randn(1,24,12,4,4)
+    a=torch.full((1,32,2,65),-7.)
+    vm=torch.ones(1,1,12,1,1);vm[:,:,:7]=0
+    am=torch.ones(1,1,1,65);am[...,:37]=0
+    z=dict(U.latent(v,a),noise_mask=NestedTensor((vm,am)))
+    timeline=torch.arange(200,dtype=torch.float32).reshape(1,1,1,200).expand(1,32,2,200).clone()
+    cov=torch.zeros(200);cov[40:80]=1
+    out,locked=U.lock_soundtrack(z,timeline,17,cov)
+    zv,za=out["samples"].unbind();vv,aa=out["noise_mask"].unbind()
+    target,keep=locked
+    assert torch.equal(zv,v) and torch.equal(vv,vm)
+    assert torch.equal(za[...,keep],target[...,keep])
+    assert torch.equal(za[...,~keep],a[...,~keep])
+    assert not aa[...,keep].any()
+    assert torch.equal(aa[...,~keep],am.expand_as(aa)[...,~keep])
+    assert torch.equal(a,torch.full_like(a,-7.))
+    sampled=U.latent(v,torch.randn_like(a))
+    restored=U.restore_soundtrack(sampled,locked)["samples"].unbind()[1]
+    assert torch.equal(restored[...,keep],target[...,keep])
+    assert torch.equal(restored[...,~keep],sampled["samples"].unbind()[1][...,~keep])
+
+def test_soundtrack_lock_full_and_empty():
+    v=torch.zeros(1,24,12,4,4);a=torch.zeros(1,32,2,65)
+    z=U.latent(v,a);track=torch.randn_like(a)
+    out,locked=U.lock_soundtrack(z,track,0,torch.ones(65))
+    assert torch.equal(out["samples"].unbind()[1],track)
+    vm,am=out["noise_mask"].unbind()
+    assert vm.all() and not am.any()
+    assert U.lock_soundtrack(z,track,0,torch.zeros(65))==(z,None)
+    assert U.lock_soundtrack(z,None,0)==(z,None)
