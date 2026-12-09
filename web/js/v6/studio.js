@@ -2,7 +2,7 @@
 // run watch, takes, timeline interaction, menus) and replaces every view: shell, toolbar, pages, viewer,
 // inspector, library, assistant host, settings window, welcome, command palette and toasts.
 import * as C from "../h3s_core.js";
-import { H3Editor, PALETTE } from "../h3s_editor.js";
+import { H3Editor, PALETTE, isTyping } from "../h3s_editor.js";
 import { injectStyle } from "../h3s_style.js";
 import { T, plural, tServer, lang } from "../h3s_i18n.js";
 import { applyUiScale, uiScaleSetting, uiLayoutViewport, uiScaleFactor } from "../h3s_ui_scale.js";
@@ -61,10 +61,12 @@ export class Studio extends H3Editor {
     this.root = h("div", { class: "h3l-root v6", tabindex: "-1" });
     // keys handled inside the studio never leak to ComfyUI (they still reach the focused control first)
     this.root.addEventListener("keydown", (e) => e.stopPropagation());
+    this.root.addEventListener("keyup", (e) => e.stopPropagation());
     this.root.dataset.page = this.page;
     applyUiScale(uiScaleSetting(), false, this.root);
     this.$ = {};
     this.build();
+    this.installAlwaysClose();
     document.body.appendChild(this.root);
     this.bindGlobal();
     this.renderAll();
@@ -77,9 +79,10 @@ export class Studio extends H3Editor {
   }
   close() {
     if (!this.root) return;
+    if(this.pe){if(this.pe.confirm)return;this.closePromptEditor?.(false);if(this.pe)return;}
     closePopover(); this.prefsClose?.(true); this.paletteClose?.(); this._glyphMO?.disconnect();
     super.close();
-    delete document.documentElement.dataset.v6;
+    if(!this.root){this._toolbarObserver?.disconnect();this._tlToolbarObserver?.disconnect();delete document.documentElement.dataset.v6;}
   }
 
   /** The engine parks focus on a hidden sink for its hotkeys; menus, windows and keyboard-focused v6 controls keep theirs. */
@@ -195,6 +198,7 @@ export class Studio extends H3Editor {
 
   // ------------------------------------------------------------------ navigation
   setPage(p, sec = null) {
+    if(p!==this.page)this.stopAllMedia(false);
     if (sec && LIB.has(sec)) this.libSec = sec;
     const changed = this.page !== p; this.page = p;
     this.root.dataset.page = p;
@@ -286,7 +290,7 @@ export class Studio extends H3Editor {
       requestAnimationFrame(() => $.tbPages.place(false));
     };
     this._tbFit = fit;
-    try { new ResizeObserver(fit).observe(tb); } catch {}
+    try { this._toolbarObserver?.disconnect();this._toolbarObserver=new ResizeObserver(fit);this._toolbarObserver.observe(tb); } catch {}
   }
   syncToolbar() { const $ = this.$; $.tbPages?.set(this.page, true); }
 
@@ -442,7 +446,7 @@ export class Studio extends H3Editor {
     $.dynHold.append(this.buildDyn());
     $.stage.addEventListener("dblclick", (e) => { if (e.target.closest("button, a, input")) return; this.viewerFromPlayer(); });
     this.applyVolume();
-    try { new ResizeObserver(() => this.layoutStage()).observe($.stage); } catch {}
+    try { this._stageObserver?.disconnect();this._stageObserver=new ResizeObserver(()=>{if(this.root&&$.stage.isConnected)this.layoutStage();});this._stageObserver.observe($.stage); } catch {}
   }
   saveVol() { try { localStorage.setItem("h3ls.volume", JSON.stringify(this.vol)); } catch {} }
   applyVolume() {
@@ -557,7 +561,7 @@ export class Studio extends H3Editor {
       const tb = $.tlBar, [L, C, R] = tb.children;
       const natural = (el) => { let w = 0, n = 0; for (const c of el.children) { if (c.offsetWidth) { w += c.offsetWidth; n++; } } return w + Math.max(0, n - 1) * 6; };
       const fit = () => { const W = tb.clientWidth - 18 - 24; for (const sz of ["", "s", "xs"]) { tb.dataset.size = sz; if (2 * Math.max(natural(L), natural(R)) + C.offsetWidth <= W) break; } };
-      this._tlFit = fit; try { new ResizeObserver(fit).observe(tb); } catch {}
+      this._tlFit=fit;try{this._tlToolbarObserver?.disconnect();this._tlToolbarObserver=new ResizeObserver(fit);this._tlToolbarObserver.observe(tb);}catch{}
     }
     // the engine toggles .on on $.endAuto children: give it an invisible mirror
     $.endAuto = h("div", { hidden: true }, h("div", { "data-m": "auto" }), h("div", { "data-m": "fixed" }));
@@ -577,12 +581,17 @@ export class Studio extends H3Editor {
   onKey(e) {
     if (!this.root) return;
     const ctrl = e.ctrlKey || e.metaKey, k = e.key;
+    // Modal and text input checks precede quick-preview and global hotkeys.
+    if(this.pe||this.ae)return super.onKey(e);
+    if(isTyping(e)&&k!=="Escape")return super.onKey(e);
+    if(this._qp&&k==="Escape"){e.preventDefault();e.stopPropagation();this.qpClose(true);return;}
     if (this._tour) { this._tour.key(e); return; }   // «Обучение» owns the keyboard while open
     if (this._palette) { e.stopPropagation(); this._palette.key?.(e); return; }   // the palette owns the keyboard
     if (this.$.saveModal && k === "Escape") { e.preventDefault(); e.stopPropagation(); this.closeSaveDialog?.(); return; }   // also from inside its fields
     if (this._qp && (k === "Escape" || (k === " " && !/^(INPUT|TEXTAREA)$/.test(e.target?.tagName || "")))) {
       e.preventDefault(); e.stopPropagation();
       const m = this._qp.querySelector("video, audio");
+      if(e.repeat)return;
       if (k === " " && m && !e.target?.closest?.(".v6-dcard")) { m.paused ? m.play().catch(() => {}) : m.pause(); } else this.qpClose();
       return;
     }

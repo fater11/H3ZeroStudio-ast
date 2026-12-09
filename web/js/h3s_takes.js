@@ -83,10 +83,23 @@ export function installTakes(Editor, { C, h, ICON }) {
       this.selectTake(i, s.takes[nx].id);
     },
 
-    deleteTake(i, id) {
-      this.mutate((p) => { const s = p.segments[i]; s.takes = s.takes.filter((t) => t.id !== id); }, { render: "none" });
-      this.renderInspector(); this.renderTimeline();
-      this.toast(T("Дубль убран из списка (файлы остаются в кэше)"));
+    async deleteTake(i,id) {
+      const project=this.p, seg=project.segments[i], take=seg?.takes?.find(t=>t.id===id);
+      if(!take||seg.active_take===id||this.run?.active||this._takeDeleting)return;
+      if(!window.confirm(T("Delete this inactive take and its unreferenced files? This cannot be undone. Protected takes will be kept.")))return;
+      this._takeDeleting=true;
+      try{
+        const result=await this.host.call("/h3lab/take/delete",{project,segment_id:seg.id,take_id:id});
+        if(this.p===project){
+          // A physical deletion is intentionally not an undoable edit.
+          seg.takes=seg.takes.filter(t=>t.id!==id);
+          this.undoStack=[];this.redoStack=[];this.lastCoalesce=null;
+          this.flushSave();
+          if(this.root){this.renderInspector();this.renderTimeline();this.renderHeader();}
+          this.toast(T("Take removed: {0} files",result?.removed||0));
+        }else this.toast(T("Take files removed; reload the project before using the old take list."),true);
+      }catch(e){this.toast(T("Take kept: {0}",String(e.message||e)),true);}
+      finally{this._takeDeleting=false;}
     },
 
     /** Out of date = the take no longer matches the settings of ITS pass kind (a valid draft stays a
@@ -208,7 +221,7 @@ export function installTakes(Editor, { C, h, ICON }) {
           h("span", { class: "k" }, k + 1), h("span", { class: "sd" }, T("сид {0}", t.seed ?? "?")),
           t.result?.fr ? h("span", { class: "fb", title: T("Рефайн лица: {0} шаг., денойз {1}", t.result.fr.steps, t.result.fr.denoise) }, T("ЛИЦО")) : null);
         el.onclick = () => { if (!on) this.selectTake(i, t.id); else { this.pvMode = "segment"; this.renderPreview(); } };
-        if (!on) { const x = h("span", { class: "x", title: T("Убрать дубль из списка") }, "✕"); x.onclick = (e) => { e.stopPropagation(); this.deleteTake(i, t.id); }; el.append(x); }
+        if (!on) { const x = h("span", { class: "x", title: T("Delete take and unreferenced files") }, "✕"); x.onclick = (e) => { e.stopPropagation(); this.deleteTake(i, t.id); }; el.append(x); }
         row.append(el);
       });
       const st = this.segGenState(i);

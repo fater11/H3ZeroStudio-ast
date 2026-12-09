@@ -257,9 +257,12 @@ _LAST_RUN: dict[str, object] = {}          # чем закончился пос�
 
 
 def series_cpu_options(options=None):
-    """Series supports only Faster Whisper CPU; ignore obsolete client engine settings."""
+    """ASR remains CPU-only; legacy options cannot activate a GPU backend."""
     options=options if isinstance(options,dict) else {}
-    return {"mode":"fast","device":"cpu","batch":False,"force":bool(options.get("force"))}
+    result={"mode":"fast","device":"cpu","batch":False,"force":bool(options.get("force"))}
+    if options.get("asr_engine") in ("auto","whisper","gigaam","hybrid"):
+        result["asr_engine"]=options["asr_engine"]
+    return result
 
 
 def start_words_job(song, language="auto", options=None):
@@ -273,8 +276,11 @@ def start_words_job(song, language="auto", options=None):
                 key=lambda k:_WORDS_JOBS[k]["at"],reverse=True)
     for k in done[63:]:_WORDS_JOBS.pop(k,None)
     jid = uuid.uuid4().hex
+    from . import h3s_vocal
+    engine=h3s_vocal.resolve_engine(language,options or {})
+    model=h3s_vocal.model_label(engine)
     _WORDS_JOBS[jid] = {"status": "running", "words": [], "lyrics": "", "error": "", "progress": 0.0,
-                        "at": __import__("time").time(), "model": os.path.basename(local_model_dir() or ""),
+                        "at": __import__("time").time(), "model": model, "asr_engine":engine, "backend":engine+" CPU",
                         "device": "cpu", "compute": ""}
     from . import h3s_gen
 
@@ -294,7 +300,7 @@ def start_words_job(song, language="auto", options=None):
                 words = clean_words(transcribe_words(path, language=str(language or "auto"), on_progress=step, device="cpu"),
                                     float(song.get("seconds") or 36000))
             job.update({"status": "done", "progress": 1.0, "words": words,
-                        "lyrics": lyrics_from_words(words),
+                        "lyrics": job.get("lyrics") or lyrics_from_words(words),
                         "device": (job.get("device") if options else _LAST_RUN.get("device")) or "cpu",
                         "compute": (job.get("compute") if options else _LAST_RUN.get("compute")) or "",
                         "language": (job.get("language") if options else _LAST_RUN.get("language")) or (language if language!="auto" else None)})
@@ -313,8 +319,8 @@ def words_job_state(job_id):
             "error": job["error"], "progress": job.get("progress") or 0.0,
             "model": job.get("model") or "", "device": job.get("device") or job.get("device_hint") or "",
             "compute": job.get("compute") or "",
-            "backend": "faster-whisper " + (job.get("device") or ""),
-            **{k:job[k] for k in ("cached","activity","rhythm","warnings","language","language_probability") if k in job}}
+            "backend": job.get("backend") or ("faster-whisper " + (job.get("device") or "")),
+            **{k:job[k] for k in ("cached","activity","rhythm","warnings","language","language_probability","asr_engine","asr_details") if k in job}}
 
 
 import threading as _threading

@@ -108,7 +108,11 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 // zoom slider 0..100 <-> zoom ZMIN..ZMAX (log scale)
 const zoomOf = (v) => Math.pow(2, Math.log2(ZMIN) + v / 100 * (Math.log2(64) - Math.log2(ZMIN)));
 const zoomPos = (z) => Math.round((Math.log2(z) - Math.log2(ZMIN)) / (Math.log2(64) - Math.log2(ZMIN)) * 100);
-const isTyping = (e) => { const t = e.target; return !!t && !t.classList?.contains("h3l-sink") && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); };
+export const isTyping = e => {
+  const elements=[...(e.composedPath?.()||[]),e.target,globalThis.document?.activeElement];
+  return !!(e.isComposing||e.keyCode===229||elements.some(t=>t&&!t.classList?.contains("h3l-sink")&&
+    (["INPUT","TEXTAREA","SELECT"].includes(t.tagName)||t.isContentEditable||t.closest?.("[contenteditable]:not([contenteditable=false]),[role=textbox],.cm-editor"))));
+};
 const isAudio = (f) => (f.type || "").startsWith("audio/") || /\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i.test(f.name || "");
 const isImage = (f) => (f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name || "");
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -156,6 +160,7 @@ export class H3Editor {
     applyUiScale(uiScaleSetting(), false, this.root); // before first paint
     this.$ = {};
     this.build();
+    this.installAlwaysClose();
     document.body.appendChild(this.root);
     try { labFx.attach(this); } catch (e) { console.warn("[H3 Lab] fx attach", e); }   // LAB: effects layer
     this.bindGlobal();
@@ -177,10 +182,19 @@ export class H3Editor {
     })).catch(() => {});
   }
 
+  installAlwaysClose() {
+    this.root.append(h("button",{class:"h3l-btn icon h3l-always-close",title:T("Collapse editor"),"aria-label":T("Collapse editor"),onclick:()=>this.close()},"?"));
+  }
+
   close() {
     if (!this.root) return;
+    if(this.pe){if(this.pe.confirm)return;if(this.pe.loading&&!this.pe.el)this.pe=null;else{this.closePromptEditor?.(false);if(this.pe)return;}}
     this.flushSave();
-    this.stopPlayback();
+    this.stopAllMedia(true);
+    this._tlDragEnd?.();this._tlObserver?.disconnect();this._stageObserver?.disconnect();
+    for(const id of [this._rsz,this._rszT,this._zRaf])if(id)cancelAnimationFrame(id);
+    this._rsz=this._rszT=this._zRaf=0;this._zReq=null;this._ppfLock=0;this._ptrDown=false;
+    clearTimeout(this._sinkT);
     this.monitorStop?.();
     this.disposeAssist?.();
     this.unbindGlobal();
@@ -220,6 +234,7 @@ export class H3Editor {
       const el = node && (node.nodeType === 1 ? node : node.parentElement);
       if (el && this.root.contains(el)) return;
     }
+    if(this.ae||this.viewer||this._qp||this.$.galModal||this.$.saveModal||this.$.setWin?.isConnected||this.$.faceMount||isTyping({target:a}))return;
     this.$.sink.focus({ preventScroll: true });
   }
 
@@ -343,6 +358,8 @@ export class H3Editor {
       clearTimeout(this._sinkT);
       this._keepChatSelect = !!e.target?.closest?.(".h3l-ast-bubble,.h3l-ast-reasonbody,.h3l-final");
     });
+    this.root.addEventListener("keydown",e=>e.stopPropagation());
+    this.root.addEventListener("keyup",e=>e.stopPropagation());
     this.root.addEventListener("focusout", () => this.scheduleFocusSink());
     this.root.addEventListener("pointerup", () => this.scheduleFocusSink());
     this.buildCenter();
@@ -416,7 +433,7 @@ export class H3Editor {
 
   bindGlobal() {
     this._key = (e) => this.onKey(e);
-    this._keyup = (e) => { if (this.root) e.stopPropagation(); };
+    this._keyup = (e) => { if (this.root&&!isTyping(e)&&!this.pe&&!this.ae) e.stopPropagation(); };
     this._paste = (e) => this.onPaste(e);
     this._resize = () => { if (this._rsz) return; this._rsz = requestAnimationFrame(() => { this._rsz = 0; if (this.root) { applyUiScale(uiScaleSetting(), false, this.root); this.applyLayout(); this.renderTimeline(); this.layoutStage(); } }); };
     this._ptrEnd = () => {
@@ -424,6 +441,8 @@ export class H3Editor {
       this._ptrDown = false;
       this.scheduleFocusSink();
     };
+    this._blur=()=>{this._ptrDown=false;this._tlDragEnd?.();this._ppfLock=0;this.stopAllMedia(false);};
+    window.addEventListener("blur",this._blur);
     window.addEventListener("keydown", this._key, true);
     window.addEventListener("keyup", this._keyup, true);
     document.addEventListener("paste", this._paste, true);
@@ -432,6 +451,7 @@ export class H3Editor {
     window.addEventListener("pointercancel", this._ptrEnd, true);
   }
   unbindGlobal() {
+    window.removeEventListener("blur",this._blur);
     window.removeEventListener("keydown", this._key, true);
     window.removeEventListener("keyup", this._keyup, true);
     document.removeEventListener("paste", this._paste, true);
@@ -579,6 +599,7 @@ export class H3Editor {
     const L = this.$.left;
     // a change inside the panel re-renders it: keep scroll positions and focus of the same tab (settings, gallery…)
     const snap = this._leftTool === this.tool ? this.uiSnap(L) : null; this._leftTool = this.tool;
+    this.pauseMediaIn(L);
     L.innerHTML = "";
     if (this.tool !== "settings" && this.$.setWin) { this.$.setWin.remove(); this.$.setWin = null; }
     L.closest(".h3l-body")?.classList.toggle("h3l-mtwide", this.tool === "models");
@@ -1216,7 +1237,7 @@ export class H3Editor {
     // вернуть — дописать this.buildDyn() в конец append выше, код панели целиком живёт в h3s_dyn.js
     $.stage.addEventListener("dblclick", (e) => { if (e.target.closest("button, a, input")) return; this.viewerFromPlayer(); });
     this.applyVolume();
-    try { new ResizeObserver(() => this.layoutStage()).observe($.stage); } catch (e) {}
+    try { this._stageObserver?.disconnect();this._stageObserver=new ResizeObserver(()=>{if(this.root&&$.stage.isConnected)this.layoutStage();});this._stageObserver.observe($.stage); } catch(e) {}
   }
 
   /** Player + track volume. Muted only by the user, or while the browser blocks sound before the first gesture. */
@@ -1404,6 +1425,21 @@ export class H3Editor {
     this._raf = requestAnimationFrame(tick);
   }
 
+  pauseMediaIn(root) {
+    for(const m of root?.querySelectorAll?.("video,audio")||[]){try{m.pause();}catch{}}
+  }
+
+  stopAllMedia(closeDialogs=false) {
+    this.stopPlayback();this.hideHover?.();
+    this.qpClose?.(true);
+    if(this.viewer){this.viewer.want=false;this.viewer.d?.pause();if(closeDialogs)this.closeViewer?.();}
+    if(this.ae){this.ae.playing=false;this.ae.$?.media?.pause?.();if(closeDialogs)this.closeAssetEditor?.();}
+    if(closeDialogs)this.galClose?.();
+    if(this._previewEl){try{this._previewEl.onended=null;this._previewEl.pause();this._previewEl.removeAttribute("src");this._previewEl.load?.();}catch{}}
+    this._previewEl=null;this._previewId=null;
+    this.pauseMediaIn(this.root);this.audioStop?.();
+  }
+
   stopPlayback() {
     this.playing = false;
     cancelAnimationFrame(this._raf);
@@ -1545,19 +1581,22 @@ export class H3Editor {
     // rebuild so the content width and the ruler never lag behind the viewport (grey void on the right)
     try {
       let lw = 0, lh = 0;
-      new ResizeObserver(() => {
+      this._tlObserver?.disconnect();
+      this._tlObserver=new ResizeObserver(()=>{
+        if(!this.root||!$.tscroll.isConnected)return;
         const w = $.tscroll.clientWidth, hh = $.tscroll.clientHeight;
         if (Math.abs(w - lw) < 2 && Math.abs(hh - lh) < 2) return;
         lw = w; lh = hh;
         if (this._rszT) return;
         this._rszT = requestAnimationFrame(() => { this._rszT = 0; if (this.root && !this._ppfLock) this.renderTimeline(); });
-      }).observe($.tscroll);
+      });this._tlObserver.observe($.tscroll);
     } catch (e) {}
   }
 
   /** Timeline drag helpers: frozen scale + gentle edge auto-scroll (re-sends the last pointer position so the
    *  dragged item follows the cursor while the view scrolls). */
   tlDragBegin(e) {
+    this._tlDragEnd?.();
     const $ = this.$; this._ppfLock = this.ppf;
     const st = { x: e.clientX, y: e.clientY, sx: e.clientX, moved: false, last: null, raf: 0 };
     const EDGE = 36, MAXV = 14;
@@ -1586,8 +1625,9 @@ export class H3Editor {
       window.removeEventListener("pointermove", move, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true);
       if (st.raf) cancelAnimationFrame(st.raf);
       // keep the scale the drag ended with (zoom follows the new length) — no jump on release
-      setTimeout(() => { this._ppfLock = 0; }, 0);
+      this._ppfLock=0;this._tlDragEnd=null;
     };
+    this._tlDragEnd=up;
     window.addEventListener("pointermove", move, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
   }
 
@@ -1607,7 +1647,7 @@ export class H3Editor {
     const zr = this._zReq;
     // the anchor frame comes from what is on screen now (or from the pending request inside the same frame)
     const fx = zr && zr.cx === cx ? zr.fx : ($.tscroll.scrollLeft + cx) / this.ppf;
-    this.zoom = clamp(z, ZMIN, ZMAX);
+    this.zoom=Number.isFinite(z)?clamp(z,ZMIN,ZMAX):1;
     this.syncZoomUI();
     if (this._ppfLock) { this._zReq = null; this.renderTimeline(); $.tscroll.scrollLeft = fx * this.ppf - cx; after?.(); return; }
     this._zReq = { fx, cx, after };
@@ -1689,30 +1729,32 @@ export class H3Editor {
 
   renderTimeline() {
     this.$.magBtn?._paint?.(); // undo / settings may have flipped «∩ Магнит»
-    const $ = this.$; if (!$.tinner) return;
+    const $ = this.$; if (!$.tinner || !$.tscroll?.clientWidth) return;
     this.syncTimelineMetrics();
     queueMicrotask(() => { if (this._hoverT && !this._hoverT.isConnected) this.hideHover?.(); });   // its clip was re-built / removed
     const its = this.items(), sigs = this.sigs(), nGen = sigs.length;
     const vEnd = this.totalFrames(), hasEnd = this.p.end > 0;
-    const ext = this.extentFrames(), total = ext > 0 ? Math.max(ext, 24) : 24 * 5;   // v6l: all content (CN / audio too), not only the movie
+    const ext = this.extentFrames(), total = Number.isFinite(ext) && ext > 0 ? Math.max(ext,24) : 24*5;   // v6l: all content (CN / audio too), not only the movie
     if (this.playhead > Math.max(ext, 0)) { this.playhead = Math.max(0, ext); queueMicrotask(() => this.updateTime?.()); }   // content got shorter (a long CN / audio clip removed)
-    const viewW = Math.max(200, $.tscroll.clientWidth - 170);
-    let ppf = Math.max(0.002, viewW / total * this.zoom);
+    this.zoom=Number.isFinite(this.zoom)?clamp(this.zoom,ZMIN,ZMAX):1;
+    if(!Number.isFinite(this._ppfLock))this._ppfLock=0;
+    const viewW=Math.max(200,Math.min($.tscroll.clientWidth,this.root?.clientWidth||$.tscroll.clientWidth)-170);
+    let ppf = Math.max(Number.EPSILON, viewW / total * this.zoom);
     if (this._ppfLock) {   // during a timeline drag: same scale; the zoom absorbs the length change (no jump after it)
       ppf = this._ppfLock;
       this.zoom = clamp(ppf * total / viewW, ZMIN, ZMAX);
-      ppf = Math.max(0.002, viewW / total * this.zoom);   // = the lock unless the zoom limits were hit
+      ppf = Math.max(Number.EPSILON, viewW / total * this.zoom);   // = the lock unless the zoom limits were hit
       this.syncZoomUI();
     }
     this._ppf = ppf;
-    const W = Math.max($.tscroll.clientWidth, Math.ceil(total * ppf) + 150);
+    const W=Math.max(Math.min($.tscroll.clientWidth,this.root?.clientWidth||$.tscroll.clientWidth),Math.ceil(total*ppf)+150);
     const inner = $.tinner, frag = document.createDocumentFragment();
     // build off-DOM first: a mid-build failure keeps the previous (good) frame instead of a wiped grey strip
     try {
     // ruler
     const ruler = h("div", { class: "h3l-ruler", title: T("Клик / перетаскивание — переместить плейхед") });
     const pps = ppf * C.FPS;
-    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120].find((s) => s * pps >= 70) || 300;   // deep zoom: 0.1 s labels, minor ticks every 25 ms
+    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120].find((s) => s * pps >= 70) || Math.max(300,Math.ceil(70/pps));   // deep zoom: 0.1 s labels, minor ticks every 25 ms
     for (let k = 0, t = 0; t * pps < W; t = ++k * step) {
       if (t * pps > W - 36) { ruler.append(h("div", { class: "h3l-tick", style: { left: t * pps + "px" } })); continue; }   // no label hanging past the edge (it widened the scroll)
       ruler.append(h("div", { class: "h3l-tick", style: { left: t * pps + "px" } }, h("span", null, C.fmtTime(t).replace(/\.0$/, ""))));
@@ -1849,11 +1891,7 @@ export class H3Editor {
     }
     inner.innerHTML = ""; inner.style.width = W + "px"; inner.style.transform = "";
     inner.append(frag);
-    { // v6m hotfix: anything still poking past W (a flag label, a long name) would widen the scroll area beyond the
-      // drawn background — a grey strip at the right after zooming in. Grow the background with it.
-      const sw = inner.scrollWidth;
-      if (sw > W + 1) { inner.style.width = sw + "px"; const bz = inner.querySelector(":scope > .h3l-beyond"); if (bz) bz.style.width = Math.max(0, sw - vEnd * ppf) + "px"; }
-    }
+    // The scroller owns its width; overflowing labels are clipped.
     const est = C.estimate(this.p);
     $.tlInfo.textContent = T("{0} кадров · сетка H3: 17 кадров", est.frames) + (nGen < its.length ? T(" · {0} отр. за концом", its.length - nGen) : "");
     this.updatePlayhead();
@@ -2050,12 +2088,21 @@ export class H3Editor {
     if (!this.root) return;
     if (this.pe) { if (!this.pe.el?.contains(e.target)) { e.stopPropagation(); e.preventDefault(); } return; }   // prompt editor: its modal routes and stops the keys
     if (e.target?.closest?.(".h3l-lp")) { e.stopPropagation(); e.target.dispatchEvent(new CustomEvent("h3lkey", { detail: e })); return; }   // LoRA picker
-    e.stopPropagation(); // keep ComfyUI shortcuts (Del = delete node, Ctrl+Z on graph, space-drag…) away from the editor
+    if(this.ae)return;
+    if(isTyping(e)){
+      if(e.key==="Escape"&&!e.isComposing&&e.keyCode!==229)this.stopAllMedia(false);
+      const ta=e.target?.closest?.("textarea.h3l-ast-input,.h3l-ast-compose textarea,.h3l-ast-inputbox textarea");
+      if(ta&&e.key==="Enter"&&!e.isComposing&&e.keyCode!==229&&!(e.shiftKey&&!e.ctrlKey&&!e.metaKey)){
+        e.preventDefault();e.stopPropagation();if(!this._ast?.busy)this.astSend();return;
+      }
+      return;
+    }
+    e.stopPropagation();
     if (this.$?.faceMount) { // modern Swap face-refine dialog owns the keys
       if (e.key === "Escape") { e.preventDefault(); this.$.faceModal?.close(); }
       return;
     }
-    if (this.tool === "swap") return; // Swap form owns typing, search and dropdown shortcuts
+    if(this.tool==="swap"){if(e.key==="Escape"){e.preventDefault();this.closeSwapWorkspace(false);}return;}
     // a modal on top owns the keyboard: the asset editor has its own window listener (registered later, so it
     // runs after this one) and the save dialog listens on its box — the timeline must not react (Esc closed it all)
     if (this.ae) return;
@@ -2086,9 +2133,11 @@ export class H3Editor {
         return;
       }
     }
+    if(this.$.galModal){if(e.key==="Escape"){e.preventDefault();this.galClose();}return;}
     if (this.$.saveModal) { if (e.key === "Escape" && !isTyping(e)) { e.preventDefault(); this.closeSaveDialog(); } return; }
     if (this.$.setWin?.isConnected && e.key === "Escape" && !isTyping(e)) { e.preventDefault(); this.$.setWin.querySelector(".h3l-setwin-hd .h3l-btn")?.click(); return; }
     const k = e.key, ctrl = e.ctrlKey || e.metaKey;
+    if(k==="Escape")this.stopAllMedia(false);
     if (k === "Escape") { e.preventDefault(); if (isTyping(e)) { e.target.blur(); this.focusSink(); } else if (this.$.menu) this.closeMenu(); else if (this.$.pop) this.toggleWarnings(); else if (this.regionMode) this.toggleRegionMode(false); else if (this.selRegion) { this.selRegion = null; this.renderTimeline(); } else if (this.selMarker) { this.selMarker = null; this.renderInspector(); this.renderTimeline(); } else if (this.selAudio) { this.selAudio = null; this.renderTimeline(); this.renderLeft(); } else this.close(); return; }
     if (ctrl && k === "Enter") { e.preventDefault(); this.generate(); return; }
     if (isTyping(e)) return;
@@ -2104,7 +2153,7 @@ export class H3Editor {
       BracketLeft: () => this.jumpSeg(-1), BracketRight: () => this.jumpSeg(1),
       Equal: () => this.setZoomBy(1.25), NumpadAdd: () => this.setZoomBy(1.25), Minus: () => this.setZoomBy(0.8), NumpadSubtract: () => this.setZoomBy(0.8),
     };
-    if (map[e.code]) { e.preventDefault(); map[e.code](); }
+    if(map[e.code]){e.preventDefault();if(!e.repeat||["ArrowLeft","ArrowRight"].includes(e.code))map[e.code]();}
   }
 
   // ------------------------------------------------------------------ run

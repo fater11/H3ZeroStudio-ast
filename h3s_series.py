@@ -2187,7 +2187,7 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
                 raise ValueError(f"Segment {i+1}: <{kind} {number}> has no matching reference")
     # Carry the audit with the project only when it describes the actual prompt set.
     review=(written or {}).get("review")
-    if isinstance(review,dict) and review.get("version")==1:
+    if isinstance(review,dict) and review.get("version") in (1,2):
         expected=[str((prompt_items.get(i) or {}).get("prompt") or "") for i in range(len(segments))]
         from .h3s_review import layout_fingerprint
         if expected==[s["prompt"] for s in project["segments"]] and review.get("layout_hash")==layout_fingerprint(plan,expected):

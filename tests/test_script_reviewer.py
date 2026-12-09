@@ -92,7 +92,7 @@ def test_failed_reverification_rolls_back():
     calls=[]
     def fetch(messages):
         calls.append(1)
-        if len(calls)==2:raise RuntimeError("offline")
+        if len(calls)>=2:raise RuntimeError("offline")
         return answer(messages,[issue(1,"lifts the keys","holds the keys")])
     r=R.review(plan,w,refs,fetch)
     assert r["review"]["status"]=="incomplete" and r["review"]["rolled_back"]
@@ -167,7 +167,7 @@ def test_adaptive_incomplete_keeps_audit_and_real_progress():
         return '{"checked":[],"issues":[]}'
     r=R.review(plan,w,refs,fetch,progress=progress.append)
     report=r["review"]
-    assert report["status"]=="incomplete" and report["rolled_back"]
+    assert report["status"]=="incomplete" and not report["rolled_back_indices"]
     assert report["checked_indices"]==list(range(8))
     assert report["unverified_indices"]==list(range(8,20))
     assert progress[-1]["phase"]=="incomplete" and progress[-1]["checked"]==8
@@ -234,3 +234,58 @@ def test_review_deadline_preserves_partial(monkeypatch):
     report=R.review(plan,w,refs,fetch)["review"]
     assert report["status"]=="incomplete" and report["checked_indices"]==list(range(8))
     assert "time budget" in report["error"]
+
+
+def test_partial_findings_survive_and_resume_only_missing():
+    plan,w,refs=fixture(17)
+    calls=[]
+    def fetch(m):
+        ids=json.loads(m[1]["content"])["requested_indices"]
+        calls.append(ids)
+        if ids==[16]:return '{"checked":[],"issues":[]}'
+        return answer(m,[issue(3,"lifts the keys","holds the keys")] if 3 in ids else [])
+    scope=["local","partial_test"]
+    r=R.review(plan,w,refs,fetch,auto_fix=False,cache_scope=scope)
+    assert r["review"]["checked_indices"]==list(range(16))
+    assert r["review"]["critical"]==1
+    assert r["review"]["unverified_indices"]==[16]
+    assert not r["review"]["complete"]
+    next_calls=[]
+    def finish(m):
+        next_calls.append(json.loads(m[1]["content"])["requested_indices"])
+        return answer(m)
+    result=R.review(plan,r["written"],refs,finish,auto_fix=False,cache_scope=scope,resume=r["review"])
+    assert next_calls==[[16]]
+    assert result["review"]["complete"] and result["review"]["critical"]==1
+    assert result["review"]["resumed_indices"]==list(range(16))
+
+
+def test_keep_independent_verified_repair_when_other_group_fails():
+    plan,w,refs=fixture(12)
+    calls=[]
+    def fetch(m):
+        ids=json.loads(m[1]["content"])["requested_indices"];calls.append(ids)
+        if len(calls)<=2:return answer(m,[issue(i,"lifts the keys","holds the keys") for i in (1,9) if i in ids])
+        if 9 in ids:return '{"checked":[],"issues":[]}'
+        return answer(m)
+    r=R.review(plan,w,refs,fetch)
+    assert r["review"]["status"]=="incomplete"
+    assert r["review"]["changed_indices"]==[1]
+    assert r["review"]["rolled_back_indices"]==[9]
+    assert "holds the keys" in r["written"]["segments"][1]["prompt"]
+    assert "lifts the keys" in r["written"]["segments"][9]["prompt"]
+    assert any(x["index"]==9 for x in r["review"]["issues"])
+
+
+def test_resume_invalidated_when_script_or_model_changes():
+    plan,w,refs=fixture(3)
+    r=R.review(plan,w,refs,lambda m:answer(m),cache_scope=["local","m1"])
+    calls=[]
+    def fetch(m):
+        calls.append(json.loads(m[1]["content"])["requested_indices"])
+        return answer(m)
+    R.review(plan,w,refs,fetch,cache_scope=["local","m2"],resume=r["review"])
+    assert calls==[[0,1,2]]
+    w["segments"][0]["prompt"]+=" Extra movement."
+    R.review(plan,w,refs,fetch,cache_scope=["local","m1"],resume=r["review"])
+    assert len(calls)==2

@@ -745,6 +745,7 @@ def register():
                     cancelled=lambda:jobs.cancelled(b.get("request_id")),
                     mode=str(b.get("review_mode") or "standard"),
                     checkpoint=h3s_review.save_report,
+                    resume=h3s_review.load_resume(b.get("review_resume_id")),
                     cache_scope=[str(b.get("api_base") or ""),str(b.get("api_model") or "")] if fetch and not b.get("attachments") else None)
                 result["review"]["model"]=str(b.get("api_model") or "") if fetch else ""
                 h3s_review.save_report(result["review"])
@@ -1389,6 +1390,23 @@ def register():
         from . import h3s_library as lib
         b = await request.json()
         return await _json_call(lib.gallery_update, b.get("pid"), b.get("id"), b.get("fields") or {})
+
+    @routes.post("/h3lab/take/delete")
+    async def take_delete(request):
+        from . import h3s_take_delete as td, h3s_gen
+        from server import PromptServer
+        b = await request.json()
+        def remove_idle():
+            if not h3s_gen._GENERATION_LOCK.acquire(blocking=False):
+                raise RuntimeError("Generation is active; take deletion is disabled")
+            try:
+                running,pending = PromptServer.instance.prompt_queue.get_current_queue()
+                if running or pending:
+                    raise RuntimeError("ComfyUI queue must be idle before deleting take files")
+                return td.remove(b.get("project") or {},b.get("segment_id"),b.get("take_id"))
+            finally:
+                h3s_gen._GENERATION_LOCK.release()
+        return await _json_call(remove_idle)
 
     @routes.post("/h3lab/gallery/delete")
     async def gallery_delete(request):

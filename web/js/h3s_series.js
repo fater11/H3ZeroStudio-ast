@@ -167,7 +167,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       // При переключении вкладок состояние «Серии» не теряется: возвращаемся к тем же словам и плану.
       const kept = this.srSaved && this.srSavedFor === (this.p?.id || "");
       this.srState = kept ? this.srSaved : { idea: "", seconds: 30, width: w, height: hh, beats: 0, overlap: 1, cutEvery: 3, refIds: [], refRoles: {},
-                       cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "auto",
+                       cardIds: [], cardSnaps: {}, songId: "", lyrics: "", vocalLang: "auto", asrEngine: "auto",
                        splitMode: "vocal", minPause: 0.35, linkMode: "mixed", words: [], manualBreaks: null,
                        reviewSeam: 1, wordBusy: false,
                        style: "", sound: "", extra: "", useLlm: true, protectSeamFace: false, plan: null, written: null, shot: 0,
@@ -217,7 +217,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       try {
         const key=this.srDraftKey();
         if(!key)return;
-        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewMode","reviewContext"];
+        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","asrEngine","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewMode","reviewContext"];
         const draft={};
         for(const k of fields)if(st[k]!==undefined)draft[k]=st[k];
         const raw=JSON.stringify(draft);
@@ -348,6 +348,10 @@ export function installSeries(Editor, { C, h, ICON }) {
                 .map(([v, label]) => h("option", { value: v, selected: v === st.linkMode }, label)))),
           ] : []),
           h("div", {class:"rep"}, "Faster Whisper CPU"),
+          field(T("\u0414\u0432\u0438\u0436\u043e\u043a \u0440\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u0432\u0430\u043d\u0438\u044f"), h("select",{class:"h3l-sel",disabled:!!(st.wordBusy||st.audioPreparing||st.writeBusy),
+            onchange:e=>{st.asrEngine=e.target.value;st.detectedLang=null;st.words=[];st.activity=[];st.rhythm={};st.audioCached=false;st.audioWarnings=[];st.manualBreaks=null;st.plan=null;this.srSaveDraft();this.srRender();}},
+            ...[["auto","Auto (GigaAM RU/EN when installed)"],["gigaam","GigaAM-v4 RNN-T (CPU)"],["whisper","Faster Whisper (CPU)"],["hybrid","Hybrid (GigaAM + Whisper)"]]
+            .map(([value,label])=>h("option",{value,selected:value===(st.asrEngine||"auto")},T(label))))),
           st.audioMore?field(T("Игнорировать кэш"),h("input",{type:"checkbox",checked:!!st.audioForce,onchange:e=>{st.audioForce=e.target.checked;}})):null,
           st.audioCached?h("div",{class:"rep ok"},"Audio cache HIT"):null,
           ...(st.audioWarnings||[]).map(w=>h("div",{class:"rep err"},w)),
@@ -385,7 +389,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         songSections.push(h("section",{class:"h3l-sr-section"},...songBlock.slice(0,4),
           h("div",{class:"h3l-sr-grid"},...songBlock.slice(4,audioStart))));
         songSections.push(h("section",{class:"h3l-sr-section"},
-          h("b",null,"Faster Whisper CPU"),h("div",{class:"h3l-sr-grid"},...fields),
+          h("b",null,T("\u0420\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u0432\u0430\u043d\u0438\u0435 \u0430\u0443\u0434\u0438\u043e (CPU)")),h("div",{class:"h3l-sr-grid"},...fields),
           h("div",{class:"h3l-sr-actions"},...info),
           ...controls.slice(endSettings).filter(Boolean)));
       } else songSections.push(h("section",{class:"h3l-sr-section"},...songBlock));
@@ -765,13 +769,14 @@ export function installSeries(Editor, { C, h, ICON }) {
       st.wordProgress = 0;
       st.stampMsg = "";                               // старые сообщения не переезжают в новый прогон
       const t0 = Date.now();
-      st.report = T("Whisper анализирует вокал (CPU int8); видеокарта не используется.");
+      st.report = T("\u0420\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u0432\u0430\u043d\u0438\u0435 \u0430\u0443\u0434\u0438\u043e (CPU)");
       this.srRender();
       const apply = (result) => {
         const current=this.srSong();
         if(this.srState!==st || !current || current.asset!==song.asset || current.file!==song.file || current.subfolder!==song.subfolder) return;
         st.words = result.words || [];
         st.detectedLang=result.language||null;
+        st.wordModel=result.model||st.wordModel;
         st.activity=result.activity||[]; st.rhythm=result.rhythm||{}; st.audioCached=!!result.cached; st.audioWarnings=result.warnings||[]; st.audioForce=false;
         if (!st.lyrics.trim() && result.lyrics) {
           st.lyrics = result.lyrics;
@@ -785,7 +790,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         return st.words.length>0;
       };
       try {
-        const started = await this.host.call("/h3lab/series/words", { song, language: st.vocalLang||"auto", options:{mode:"fast",device:"cpu",batch:false,force:!!st.audioForce} });
+        const started = await this.host.call("/h3lab/series/words", { song, language: st.vocalLang||"auto", options:{mode:"fast",device:"cpu",batch:false,asr_engine:st.asrEngine||"auto",force:!!st.audioForce} });
         if (started && started.model) {                 // какая именно модель и на чём считается
           st.wordModel = started.model + " · " + (String(started.device||"").startsWith("cuda") ? T("GPU") : T("CPU"));
           st.report = T("Модель: {0}", st.wordModel);
@@ -796,14 +801,14 @@ export function installSeries(Editor, { C, h, ICON }) {
           await new Promise((r) => setTimeout(r, 2000));
           const s = await this.host.get("/h3lab/series/words/state", { id: started.job_id });
           if (s.status === "done") { return apply(s); }
-          if (s.status === "error") throw new Error(s.error || T("Whisper: ошибка распознавания"));
+          if (s.status === "error") throw new Error(s.error || T("ASR: ошибка распознавания"));
           if (s.status === "unknown") throw new Error(T("Задание не найдено — нажмите кнопку ещё раз"));
           st.wordProgress = Number(s.progress || 0);
           const el = Math.round((Date.now() - t0) / 1000);
           const eta = st.wordProgress > 0.02 ? Math.max(1, Math.round(el * (1 - st.wordProgress) / st.wordProgress)) : null;
           st.wordModel = [s.model, String(s.device||"").startsWith("cuda") ? T("GPU") : (s.device ? T("CPU") : "")]
             .filter(Boolean).join(" · ");
-          st.report = T("Whisper: {0}% · прошло {1} с{2}", Math.round(st.wordProgress * 100), el,
+          st.report = T("ASR: {0}% · прошло {1} с{2}", Math.round(st.wordProgress * 100), el,
                         eta !== null ? T(" · осталось ~{0} с", eta) : "")
             + (st.wordModel ? " · " + st.wordModel : "");
           this.srTick();                                 // только полоска и процент, панель не перестраивается
@@ -1168,6 +1173,10 @@ export function installSeries(Editor, { C, h, ICON }) {
           r.status==="incomplete"?T("Проверка не завершена"):T("Остались замечания")),
         h("div",{class:"rep"},T("Сегментов: {0} · исправлений: {1} · циклов: {2} · критических: {3} · замечаний: {4}",r.segments||0,(r.changed_indices||[]).length,r.cycles||0,r.critical||0,r.warnings||0)),
         r.model?h("div",{class:"rep"},r.model):null,
+        h("div",{class:"rep"},"Verified: "+(r.checked_indices||[]).length+"/"+(r.segments||0)+" | Resumed: "+(r.resumed_indices||[]).length),
+        (r.unverified_indices||[]).length?h("div",{class:"rep err"},"Unverified: "+r.unverified_indices.map(i=>i+1).join(", ")):null,
+        (r.rolled_back_indices||[]).length?h("div",{class:"rep err"},"Reverted repairs: "+r.rolled_back_indices.map(i=>i+1).join(", ")):null,
+
         r.error?h("div",{class:"rep err"},r.error):null,
         r.rolled_back?h("div",{class:"rep err"},T("Исправления отменены: повторная проверка не завершена.")):null,
         r.file?h("div",{class:"rep"},r.file):null,
@@ -1194,6 +1203,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         review_mode:st.reviewMode||"standard",review_fix:st.reviewFix!==false,review_cycles:Math.max(0,Math.min(2,Number(st.reviewCycles??2)||0)),
         use_llm:!!model,api_base:cfg.api_base,api_key:cfg.api_key,api_model:model,
         stream_timeout:Math.min(st.reviewMode==="deep"?90:60,Math.max(15,Number(cfg.stream_timeout)||60))};
+      if(st.written.review?.status==="incomplete"&&st.reviewContext===context)request.review_resume_id=st.written.review.id;
       st.report=T("Контролёр: проверка сценария");this.srStatus();
       try{
         const result=await this.srWriterRequest(request,st);

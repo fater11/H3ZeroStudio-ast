@@ -17,7 +17,7 @@ export function installDock(Studio, { C, h }) {
     renderDock() {
       const $ = this.$, D = $.dock; if (!D || this.page !== "edit" || this.root.classList.contains("v6-dock-off")) return;
       const snap = this._dockTabR === this.dockTab ? this.uiSnap(D) : null; this._dockTabR = this.dockTab;
-      D.innerHTML = "";
+      this.pauseMediaIn?.(D);D.innerHTML = "";
       const tabs = seg([{ value: "media", label: T("Медиа") }, { value: "gallery", label: T("Галерея") }], this.dockTab, (v) => { this.dockTab = v; this.renderDock(); }, { size: "sm", full: true, label: T("Медиа и галерея") });
       D.append(h("div", { class: "v6-dock-h" }, tabs));   // v6f: one dock toggle only — the button in the player bar (Ctrl+B)
       const body = h("div", { class: "v6-dock-b", tabindex: "-1" });

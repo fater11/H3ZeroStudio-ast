@@ -1,6 +1,7 @@
 import json
 
 from . import h3s_core as core
+from . import h3s_external_output as external
 
 NODE_ID = "ZL_H3ZeroStudioLab"  # unique id: other packs already use "H3Studio*" names
 
@@ -27,13 +28,20 @@ class ZL_H3ZeroStudioLab:
                 "model_pass2": ("MODEL", {"tooltip": "Optional model for Stage 2 (clean/refine and segment upscale); does not replace the draft model."}),
                 "sampler_pass2": ("SAMPLER", {"tooltip": "Optional sampler for Stage 2 only."}),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "AUDIO")
     RETURN_NAMES = ("images", "audio")
-    OUTPUT_TOOLTIPS = ("Full/Assemble: all movie frames (24 fps). Generate/Colour: one preview frame; the complete movie is built separately.",
-                       "Full/Assemble: movie sound. Generate/Colour: last clip sound (or silence if not cached).")
+    OUTPUT_TOOLTIPS = ("Connected IMAGE: complete movie at 24 fps. Large batches require RAM; internal export stays available.",
+                       "Connected AUDIO: assembled movie sound.")
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        # PROMPT is absent during ComfyUI's IS_CHANGED calculation. Its downstream
+        # links can change without any visible node inputs changing. Rely on our
+        # own AV cache instead of allowing an old single-frame result to be reused.
+        return float("nan")
+
     FUNCTION = "run"
     OUTPUT_NODE = True
     CATEGORY = "MiniMax H3/H3ZeroStudio Lab"
@@ -42,11 +50,13 @@ class ZL_H3ZeroStudioLab:
 
     # assembly_mode remains a Python argument for existing workflows; the user-facing
     # switch now lives in Save Video and is passed in project.run.export_stream.
-    def run(self, project, model=None, clip=None, vae=None, audio_vae=None, audio=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, assembly_mode="Обычный (IMAGE)", unique_id=None):
+    def run(self, project, model=None, clip=None, vae=None, audio_vae=None, audio=None, sampler=None, model_pass2=None, sampler_pass2=None, global_seed=-1, assembly_mode="Обычный (IMAGE)", unique_id=None, prompt=None):
         from . import h3s_gen
         factory = None  # live preview comes from h3s_gen.LivePreview (ComfyUI's own pbar would fight ours)
-        images, out_audio, _, info = h3s_gen.run_project(model, clip, vae, project, audio_vae, audio,
-                                                              unique_id, factory, sampler=sampler, model_pass2=model_pass2, sampler_pass2=sampler_pass2, global_seed=global_seed, stream_output=assembly_mode.startswith("Потоковый"), return_latent=False)
+        def execute(project_value):
+            return h3s_gen.run_project(model, clip, vae, project_value, audio_vae, audio,
+                                                                  unique_id, factory, sampler=sampler, model_pass2=model_pass2, sampler_pass2=sampler_pass2, global_seed=global_seed, stream_output=assembly_mode.startswith("Потоковый"), return_latent=False)
+        images, out_audio, _, info = external.run(execute, project, prompt, unique_id)
         return {"ui": {"h3s": [json.dumps(info, ensure_ascii=False)]}, "result": (images, out_audio)}
 
 

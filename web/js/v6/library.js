@@ -22,7 +22,7 @@ export function installLibrary(Studio, { C, h }) {
         h("h5", null, T("Библиотека")), item("chars", I.people, T("Персонажи"), this._chars?.cards?.length || 0), item("gallery", I.gallery, T("Галерея")), item("projects", I.folder, T("Проекты")));
       // content (keep scroll / focus of the same section)
       const L = $.libMain, snap = this._libSec === sec ? this.uiSnap(L) : null; this._libSec = sec;
-      L.innerHTML = ""; L.dataset.sec = sec;
+      this.pauseMediaIn?.(L);L.innerHTML = ""; L.dataset.sec = sec;
       if (sec !== "help") this.helpHide?.();
       try {
         if (sec === "assets") this.libMedia(L);

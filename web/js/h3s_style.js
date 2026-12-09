@@ -255,7 +255,7 @@ details.h3l-det > .in { margin-top:10px; display:flex; flex-direction:column; ga
 .h3l-thead svg { width:15px; height:15px; }
 .h3l-thead.v { height:118px; } .h3l-thead.a { height:46px; }
 .h3l-tscroll { position:relative; overflow-x:auto; overflow-y:hidden; min-height:0; }
-.h3l-tinner { position:relative; height:100%; min-width:100%; }
+.h3l-tinner { position:relative; height:100%; min-width:100%; overflow-x:clip; overflow-y:visible; }
 .h3l-ruler { position:absolute; left:0; right:0; top:0; height:28px; cursor:pointer; border-bottom:1px solid var(--line); }
 .h3l-tick { position:absolute; top:0; bottom:0; border-left:1px solid rgba(200,208,224,.16); }
 .h3l-tick span { position:absolute; left:5px; top:6px; font-size:10.5px; color:var(--mut); font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -872,6 +872,9 @@ details.h3l-det > .in { margin-top:10px; display:flex; flex-direction:column; ga
 .h3l-regpop .ft { display:flex; align-items:center; gap:10px; }
 /* ---- fit-to-screen: the grid column must never grow past the window (wide header / long text pushed the UI off the right edge) ---- */
 .h3l-root { grid-template-columns:minmax(0,1fr); }
+.h3l-root > .h3l-always-close {position:absolute;top:4px;right:4px;z-index:10001;width:30px;height:30px;background:var(--panel,#242830);box-shadow:0 1px 5px #0008;}
+.h3l-root > .h3l-head,.h3l-root > .v6-tb {padding-right:40px!important;min-width:0;}
+.h3l-tscroll,.h3l-tl,.h3l-tl-main {min-width:0;max-width:100%;}
 .h3l-root > * { min-width:0; }
 .h3l-head { overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
 .h3l-head::-webkit-scrollbar { display:none; }

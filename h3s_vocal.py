@@ -1,4 +1,4 @@
-"""Portable, local audio analysis for Series. Faster Whisper CPU only."""
+"""Portable local CPU audio analysis: Whisper, GigaAM, conservative hybrid."""
 import os
 import json
 import hashlib
@@ -6,12 +6,15 @@ import tempfile
 import importlib.util
 from pathlib import Path
 
-VERSION = 7
+VERSION = 8
 
 def capabilities():
-    from . import h3s_song_split as ss
+    from . import h3s_song_split as ss, h3s_gigaam as gigaam
     return {"devices":[{"id":"cpu","name":"CPU"}],"model":os.path.basename(ss.local_model_dir() or ""),
-            "cpu_threads":ss._cpu_threads(),"optional":{},"models":{}}
+            "cpu_threads":ss._cpu_threads(),"optional":{},"models":{},
+            "asr_engines":[{"id":"whisper","ready":bool(ss.local_model_dir())},
+                           {"id":"gigaam","ready":gigaam.ready()},
+                           {"id":"hybrid","ready":gigaam.ready() and bool(ss.local_model_dir())}]}
 
 def cache_dir():
     from . import h3s_library
@@ -24,7 +27,8 @@ def key_for(path, language, options, model):
         for block in iter(lambda:f.read(1024*1024),b""):
             h.update(block)
     h.update(json.dumps([VERSION,language,options,os.path.basename(model or ""),
-                         ss._model_files(model) if model else []],sort_keys=True).encode())
+                         ss._model_files(model) if model else [],
+                         _giga_stamp(options)],sort_keys=True).encode())
     return h.hexdigest()
 
 def read_cache(key):
@@ -68,24 +72,115 @@ def rhythm(path):
     return {"energy":energy,"bpm":round(float(np.asarray(tempo).reshape(-1)[0]),2),
             "beats":[round(float(t),3) for t in librosa.frames_to_time(frames,sr=sr)]}
 
+def resolve_engine(language, options):
+    from . import h3s_gigaam as gigaam
+    engine=(options or {}).get("asr_engine","whisper")
+    language=str(language or "auto").lower()
+    if engine=="auto":
+        return "gigaam" if language in ("ru","auto","en") and gigaam.ready() else "whisper"
+    return engine if engine in ("gigaam","hybrid") else "whisper"
+
+
+def model_label(engine):
+    from . import h3s_song_split as ss
+    from . import h3s_gigaam as gigaam
+    whisper=os.path.basename(ss.local_model_dir() or "") or "Faster Whisper"
+    return gigaam.NAME if engine=="gigaam" else gigaam.NAME+" + "+whisper if engine=="hybrid" else whisper
+
+
+def _giga_stamp(options):
+    if options.get("asr_engine") in ("gigaam","hybrid"):
+        from . import h3s_gigaam as gigaam
+        return gigaam.stamp()
+    return None
+
+
+def _norm_word(value):
+    from . import h3s_song_split as ss
+    return ss._norm_word(value)
+
+
+def conservative_words(raw, formatted):
+    """Use RAW words, extending a span only if the matching E2E word agrees."""
+    from . import h3s_song_split as ss
+    rows=ss.clean_words(raw,36000)
+    other=ss.clean_words(formatted,36000)
+    for row in rows:
+        candidates=[w for w in other if _norm_word(w["word"])==_norm_word(row["word"])
+                    and abs(w["start"]-row["start"])<=.20
+                    and w["end"]>row["start"] and abs(w["end"]-row["end"])<=1.0]
+        if candidates:
+            match=min(candidates,key=lambda w:abs(w["start"]-row["start"]))
+            row["start"]=min(row["start"],match["start"])
+            row["end"]=max(row["end"],match["end"])
+    return ss.clean_words(rows,36000)
+
+
+def hybrid_words(primary, backup):
+    """Only add unsupported, non-overlapping runs; conflicts stay for manual review."""
+    from . import h3s_song_split as ss
+    a=ss.clean_words(primary,36000)
+    b=ss.clean_words(backup,36000)
+    missing=[];group=[];groups=[];conflicts=0
+    for w in b:
+        overlapping=[x for x in a if x["start"]<w["end"]+.10 and x["end"]>w["start"]-.10]
+        if overlapping:
+            if not any(_norm_word(x["word"])==_norm_word(w["word"]) for x in overlapping):
+                conflicts+=1
+            if group:groups.append(group);group=[]
+            continue
+        if group and w["start"]-group[-1]["end"]>.9:groups.append(group);group=[]
+        group.append(w)
+    if group:groups.append(group)
+    for run in groups:
+        if len(run)>=2:missing.extend(run)
+    return ss.clean_words(a+missing,36000),{"backup_added":len(missing),"conflicts":conflicts,
+                                           "unconfirmed_singletons":sum(len(r)==1 for r in groups)}
+
+
 def analyze(path, language, options, progress):
     from . import h3s_song_split as ss
+    from . import h3s_gigaam as gigaam
     opts=ss.series_cpu_options(options)
     force=opts.pop("force")
-    model=ss.local_model_dir()
+    language=str(language or "auto").lower()
+    engine=resolve_engine(language,opts)
+    opts["asr_engine"]=engine
+    model=ss.local_model_dir() if engine in ("whisper","hybrid") else None
     key=key_for(path,language,opts,model)
     if not force:
         hit=read_cache(key)
         if hit is not None:return {**hit,"cached":True}
-    with ss._MODEL_LOCK:
-        words=ss.transcribe_words(path,language=language,on_progress=progress,device="cpu")
-        info=dict(ss._LAST_RUN)
-    warnings=list(info.get("warnings",[]))
+    warnings=[];details={};lyrics="";info={}
+    if engine in ("gigaam","hybrid"):
+        if engine=="hybrid" and not model:raise FileNotFoundError("Hybrid requires a local Faster Whisper model.")
+        g=gigaam.transcribe(path,language,lambda v:progress(v*(.5 if engine=="hybrid" else 1)),threads=min(4,ss._cpu_threads()))
+        raw=g["heads"]["raw"]["words"];formatted=g["heads"]["e2e"]["words"]
+        words=conservative_words(raw,formatted)
+        lyrics=ss.lyrics_from_words(formatted or raw)
+        details={"raw_words":len(raw),"e2e_words":len(formatted),"gigaam_seconds":g.get("seconds")}
+        warnings.append("GigaAM: word boundaries and draft lyrics are ASR estimates; verify short intervals and missed singing.")
+        if engine=="hybrid":
+            with ss._MODEL_LOCK:
+                backup=ss.transcribe_words(path,language=language,on_progress=lambda v:progress(.5+.4*v),device="cpu")
+                info=dict(ss._LAST_RUN)
+            words,merge=hybrid_words(words,backup);details.update(merge)
+            lyrics=ss.lyrics_from_words(words)
+            warnings.append("Hybrid: added %d non-overlapping Whisper words; %d differing words and %d isolated candidates require manual review."%
+                            (merge["backup_added"],merge["conflicts"],merge["unconfirmed_singletons"]))
+    else:
+        with ss._MODEL_LOCK:
+            words=ss.transcribe_words(path,language=language,on_progress=progress,device="cpu")
+            info=dict(ss._LAST_RUN)
+    warnings.extend(info.get("warnings",[]))
     try: music=rhythm(path)
     except Exception:
         music={"bpm":0,"beats":[]}
+    progress(.97)
     result={"words":words,"activity":[],"rhythm":music,"warnings":warnings,
-            "device":"cpu","compute":"int8","cached":False,
+            "lyrics":lyrics or ss.lyrics_from_words(words),
+            "model":model_label(engine),"asr_engine":engine,"asr_details":details,
+            "backend":engine+" CPU","device":"cpu","compute":"int8" if engine=="whisper" else "fp32" if engine=="gigaam" else "fp32 + int8","cached":False,
             "language":info.get("language") or (language if language!="auto" else None),
             "language_probability":info.get("language_probability")}
     if words:

@@ -212,61 +212,120 @@ def _apply(issue, plan, prompts, refs, song):
     return new, ""
 
 
+def _neighbors(indices,n):
+    return {j for i in indices for j in (i-1,i,i+1) if 0<=j<n}
+
+
+def _scope_hash(cache_scope):
+    return hashlib.sha256(json.dumps(cache_scope,sort_keys=True).encode("utf8")).hexdigest() if cache_scope else None
+
+
+def load_resume(report_id):
+    """Only reopen an existing local report by its exact UUID; no paths from clients."""
+    if not isinstance(report_id,str) or not re.fullmatch(r"[0-9a-f]{32}",report_id):return None
+    from pathlib import Path
+    from . import h3s_library as lib
+    try:
+        p=Path(lib._out())/lib.ROOT/"_review_reports"/(report_id+".json")
+        if p.stat().st_size>16*1024*1024:return None
+        r=json.loads(p.read_text(encoding="utf8"))
+        return r if r.get("id")==report_id else None
+    except (OSError,ValueError,TypeError):return None
+
+
 def review(plan, written, refs_by_index, fetch=None, *, song=None, director=None, style="", extra="",
-           auto_fix=True, max_cycles=2, progress=None, cancelled=None, mode="standard", checkpoint=None, cache_scope=None):
-    """Return copy of written plus a report; two repair rounds maximum, then final audit."""
-    n = len(plan.get("beats") or [])
-    if not 1 <= n <= MAX_SEGMENTS:
-        raise ValueError("Reviewer requires 1–120 planned segments.")
-    if not isinstance(refs_by_index, list) or len(refs_by_index)!=n or any(not isinstance(x,list) for x in refs_by_index):
+           auto_fix=True, max_cycles=2, progress=None, cancelled=None, mode="standard", checkpoint=None,
+           cache_scope=None, resume=None):
+    """Retain verified coverage, resume exact scripts, and commit only re-audited repair groups."""
+    n=len(plan.get("beats") or [])
+    if not 1<=n<=MAX_SEGMENTS:raise ValueError("Reviewer requires 1-120 planned segments.")
+    if not isinstance(refs_by_index,list) or len(refs_by_index)!=n or any(not isinstance(x,list) for x in refs_by_index):
         raise ValueError("Reviewer needs reference slots for every segment.")
-    rows = (written or {}).get("segments")
+    rows=(written or {}).get("segments")
     if not isinstance(rows,list) or len(rows)!=n or any(not isinstance(s,dict) or s.get("index")!=i or not str(s.get("prompt") or "").strip() for i,s in enumerate(rows)):
         raise ValueError("Write every prompt before review.")
-    output = copy.deepcopy(written)
-    output.pop("review", None)
-    prompts = [str(x["prompt"]) for x in output["segments"]]
-    if any(len(x)>20000 for x in prompts):
-        raise ValueError("Reviewer prompt exceeds size limit.")
-    original = prompts[:]
-    max_cycles = max(0, min(2, int(max_cycles))) if auto_fix else 0
+    output=copy.deepcopy(written);output.pop("review",None)
+    prompts=[str(x["prompt"]) for x in rows]
+    if any(len(x)>20000 for x in prompts):raise ValueError("Reviewer prompt exceeds size limit.")
+    original=prompts[:]
     mode=mode if mode in MODES else "standard"
     batch_limit,char_limit,time_limit,cycle_limit=MODES[mode]
-    max_cycles=min(max_cycles,cycle_limit)
-    start = time.monotonic()
-    report = {"version":1,"id":uuid.uuid4().hex,"created":int(time.time()),"segments":n,
-              "max_cycles":max_cycles,"cycles":0,"checks":0,"changes":[],"rejected":[],"history":[],
-              "complete":False,"status":"running","mode":"llm" if fetch else "static",
-              "requests":0,"retries":0,"cache_hits":0,"review_mode":mode,"batch_history":[],"checked_indices":[],"unverified_indices":list(range(n)),
-              "input_hash":fingerprint(plan,original,refs_by_index,song,director,style,extra)}
-    pending = list(range(n))
-    semantic = []
+    max_cycles=min(cycle_limit,max(0,min(2,int(max_cycles)))) if auto_fix else 0
+    start=time.monotonic()
+    def fp(values):return fingerprint(plan,values,refs_by_index,song,director,style,extra)
+    report={"version":2,"id":uuid.uuid4().hex,"created":int(time.time()),"segments":n,
+            "max_cycles":max_cycles,"cycles":0,"checks":0,"changes":[],"rejected":[],"history":[],
+            "complete":False,"status":"running","mode":"llm" if fetch else "static",
+            "requests":0,"retries":0,"cache_hits":0,"review_mode":mode,"batch_history":[],
+            "checked_indices":[],"unverified_indices":list(range(n)),"input_hash":fp(original),
+            "rolled_back_indices":[],"failed_indices":[],"resumed_indices":[]}
+    scope=_scope_hash(cache_scope)
+    semantic=[];verified=set();transaction=None;failures={}
+    # A resume is valid only for the exact text, plan, references, song, model and mode.
+    state=(resume or {}).get("resume_state") or {}
+    if fetch and scope and state.get("hash")==report["input_hash"] and state.get("scope")==scope and state.get("mode")==mode:
+        ids=state.get("checked",[]);found=state.get("issues",[])
+        if isinstance(ids,list) and all(type(i) is int and 0<=i<n for i in ids) and isinstance(found,list):
+            try:
+                if ids:
+                    _,semantic=_parse(json.dumps({"checked":ids,"issues":found}),ids,allow_partial=True)
+                verified=set(ids)
+                report["resumed_indices"]=sorted(verified)
+                report["resumed_from"]=(resume or {}).get("id")
+            except (ValueError,TypeError):semantic=[];verified=set()
+    pending=sorted(set(range(n))-verified)
     def check_cancel():
-        if cancelled and cancelled():
-            raise RuntimeError("Reviewer cancelled")
+        if cancelled and cancelled():raise RuntimeError("Reviewer cancelled")
+    def update():
+        report["checked_indices"]=sorted(verified)
+        report["unverified_indices"]=sorted(set(range(n))-verified)
+        report["failed_indices"]=sorted(failures)
+        report["issues"]=static_issues(plan,prompts,refs_by_index,song)+copy.deepcopy(semantic)
+        report["critical"]=sum(x["severity"]=="critical" for x in report["issues"])
+        report["warnings"]=sum(x["severity"]=="warning" for x in report["issues"])
     def persist():
+        update()
+        # Persist only a stable audit snapshot, never a speculative repair.
+        if scope:
+            stable=transaction if transaction is not None else (prompts,verified,semantic,set())
+            report["resume_state"]={"hash":fp(stable[0]),"scope":scope,"mode":mode,
+                "checked":sorted(stable[1]),"issues":copy.deepcopy(stable[2])}
         report["seconds"]=round(time.monotonic()-start,2)
         if checkpoint:checkpoint(report)
     def emit(phase, **data):
-        if progress: progress(dict(phase=phase, total=n, cycle=report["cycles"], requests=report["requests"], cache_hits=report["cache_hits"], **data))
+        if progress:progress(dict(phase=phase,total=n,cycle=report["cycles"],requests=report["requests"],cache_hits=report["cache_hits"],**data))
     def bounded():
         check_cancel()
         if time.monotonic()-start>=time_limit:raise RuntimeError("Reviewer time budget exhausted; partial report saved")
         if report["requests"]>=max(12,3*n):raise RuntimeError("Reviewer request budget exhausted; partial report saved")
+    def finish_transaction():
+        nonlocal transaction,semantic,verified
+        if transaction is None:return
+        before,old_verified,old_semantic,changed=transaction
+        # Merge overlapping repair neighborhoods: a failed member invalidates its group.
+        groups=[]
+        for i in sorted(changed):
+            region=_neighbors({i},n);members={i}
+            for g,r in groups[:]:
+                if r&region:members|=g;region|=r;groups.remove((g,r))
+            groups.append((members,region))
+        for members,region in groups:
+            if region<=verified:continue
+            for i in members:prompts[i]=before[i]
+            report["rolled_back_indices"].extend(sorted(members))
+            report["rolled_back"]=True
+            for change in report["changes"]:
+                if change["index"] in members and change["cycle"]>=report["cycles"]:change["rolled_back"]=True
+            # Restore findings for the original text, but keep failed rechecks explicit.
+            semantic=[x for x in semantic if x["index"] not in region]+[x for x in old_semantic if x["index"] in region]
+            verified=(verified-region)|(old_verified&region)
+        transaction=None
     try:
         for iteration in range(max_cycles+1):
             check_cancel()
-            static = static_issues(plan,prompts,refs_by_index,song)
+            static=static_issues(plan,prompts,refs_by_index,song)
             if fetch:
-                semantic = [x for x in semantic if x["index"] not in pending]
-                remaining=list(pending)
-                covered=set()
-                report["checked_indices"]=[]
-                report["unverified_indices"]=list(pending)
-                batch=batch_limit
-                singleton_retries={}
-                # Successful responses cover only explicitly checked indices.
-                # Malformed responses are never trusted; bisect and retry.
+                remaining=list(pending);batch=batch_limit;singleton_retries={}
                 while remaining:
                     bounded()
                     targets=remaining[:batch]
@@ -274,17 +333,14 @@ def review(plan, written, refs_by_index, fetch=None, *, song=None, director=None
                     while len(targets)>1 and sum(len(m["content"]) for m in messages)>char_limit:
                         targets=targets[:max(1,len(targets)//2)]
                         messages=_messages(plan,prompts,refs_by_index,targets,song,director,style,extra,static,mode=mode)
-                    if sum(len(m["content"]) for m in messages)>100000:
-                        raise ValueError("Reviewer context too large; split the series or shorten its prompts.")
-                    emit("review",checked=len(covered),requested=len(pending),indices=targets,
-                         retries=report["retries"])
+                    if sum(len(m["content"]) for m in messages)>100000:raise ValueError("Reviewer context too large")
+                    emit("review",checked=len(verified),requested=n,indices=targets,retries=report["retries"])
                     key=_cache_key(messages,cache_scope) if cache_scope else None
                     cached=_cached(key) if key else None
                     request_start=time.monotonic()
                     try:
                         if cached is not None:
-                            checked,found=cached
-                            report["cache_hits"]+=1
+                            checked,found=cached;report["cache_hits"]+=1
                         else:
                             report["requests"]+=1
                             checked,found=_parse(fetch(messages),targets,allow_partial=True)
@@ -292,86 +348,78 @@ def review(plan, written, refs_by_index, fetch=None, *, song=None, director=None
                         check_cancel()
                     except (ValueError,RuntimeError,OSError) as exc:
                         check_cancel()
-                        report["batch_history"].append(dict(cycle=iteration,requested=targets,
-                            checked=[],status="retry",error=str(exc)[:300],seconds=round(time.monotonic()-request_start,2)))
+                        report["batch_history"].append(dict(cycle=iteration,requested=targets,checked=[],status="retry",error=str(exc)[:300],seconds=round(time.monotonic()-request_start,2)))
                         report["retries"]+=1
-                        persist()
-                        emit("review",checked=len(covered),requested=len(pending),indices=targets,retries=report["retries"],reason=str(exc)[:200])
-                        if len(targets)>1:
-                            batch=max(1,len(targets)//2)
+                        if len(targets)>1:batch=max(1,len(targets)//2)
                         else:
-                            i=targets[0]
-                            singleton_retries[i]=singleton_retries.get(i,0)+1
+                            i=targets[0];singleton_retries[i]=singleton_retries.get(i,0)+1
                             if singleton_retries[i]>=2:
-                                raise ValueError(f"Reviewer could not verify segment {i+1}: {exc}") from exc
+                                failures[i]=str(exc)[:300];remaining.remove(i)
+                                report["batch_history"][-1]["status"]="unverified"
+                                batch=batch_limit
+                        persist()
+                        emit("review",checked=len(verified),requested=n,indices=[],retries=report["retries"],reason=str(exc)[:200])
                         continue
-                    semantic.extend(found)
-                    covered.update(checked)
-                    remaining=[i for i in remaining if i not in covered]
+                    semantic=[x for x in semantic if x["index"] not in checked]+found
+                    verified.update(checked)
+                    for i in checked:failures.pop(i,None)
+                    remaining=[i for i in remaining if i not in checked]
                     report["checks"]+=1
-                    report["checked_indices"]=sorted(covered)
-                    report["unverified_indices"]=remaining[:]
-                    report["batch_history"].append(dict(cycle=iteration,requested=targets,
-                        checked=checked,status="complete" if set(checked)==set(targets) else "partial",
-                        issues=copy.deepcopy(found),seconds=round(time.monotonic()-request_start,2),cached=cached is not None))
+                    report["batch_history"].append(dict(cycle=iteration,requested=targets,checked=checked,status="complete" if set(checked)==set(targets) else "partial",issues=copy.deepcopy(found),seconds=round(time.monotonic()-request_start,2),cached=cached is not None))
                     if set(checked)!=set(targets):
-                        report["retries"]+=1
-                        batch=max(1,min(batch,len(checked)))
+                        report["retries"]+=1;batch=max(1,min(batch,len(checked)))
                     persist()
-                    emit("review",checked=len(covered),requested=len(pending),indices=[],
-                         retries=report["retries"])
+                    emit("review",checked=len(verified),requested=n,indices=[],retries=report["retries"])
+                finish_transaction()
                 check_cancel()
-            issues=static+semantic
-            report["history"].append({"cycle":iteration,"checked":list(pending),"issues":copy.deepcopy(issues)})
-            report["issues"]=issues
-            if not fetch or iteration>=max_cycles or not issues:
-                break
+            update()
+            report["history"].append({"cycle":iteration,"checked":sorted(verified),"issues":copy.deepcopy(report["issues"])})
+            if not fetch or iteration>=max_cycles or not semantic:break
+            # Do not retry a failed repair in the same run. Resume later.
+            if report["rolled_back_indices"]:break
             if iteration>=1 and mode!="deep" and not any(x["severity"]=="critical" and not x["manual"] for x in semantic):break
+            before=prompts[:];old_verified=set(verified);old_semantic=copy.deepcopy(semantic)
             changed=set()
-            emit("repair",checked=len(pending),requested=len(pending))
+            transaction=(before,old_verified,old_semantic,changed)
+            emit("repair",checked=len(verified),requested=n)
             for issue in semantic:
                 check_cancel()
-                if issue["manual"] or (iteration>=1 and mode!="deep" and issue["severity"]!="critical"):
-                    continue
+                if issue["manual"] or (iteration>=1 and mode!="deep" and issue["severity"]!="critical"):continue
+                if not _neighbors({issue["index"]},n)<=old_verified:continue
                 new,reason=_apply(issue,plan,prompts,refs_by_index,song)
                 if new is None:
-                    report["rejected"].append({"index":issue["index"],"reason":reason,"message":issue["message"]})
-                    continue
+                    report["rejected"].append({"index":issue["index"],"reason":reason,"message":issue["message"]});continue
                 i=issue["index"]
                 report["changes"].append({"index":i,"cycle":iteration+1,"message":issue["message"],"before":prompts[i],"after":new})
-                prompts[i]=new
-                changed.add(i)
+                prompts[i]=new;changed.add(i)
+                verified.difference_update(_neighbors({i},n))
             if not changed:
+                transaction=None
                 break
             report["cycles"]+=1
-            pending=sorted({j for i in changed for j in (i-1,i,i+1) if 0<=j<n})
-        report["complete"]=bool(fetch)
-        report["status"]="static_only" if not fetch else "issues" if report["issues"] else "passed"
+            pending=sorted(_neighbors(changed,n))
+            verified.difference_update(pending)
+            semantic=[x for x in semantic if x["index"] not in pending]
+            persist()
     except (ValueError,RuntimeError,OSError) as exc:
-        if cancelled and cancelled():
-            raise
-        # A failed verification must not commit unverified changes.
-        report.update(status="incomplete",error=str(exc)[:1000],complete=False)
-        report["rolled_back"]=True
-        prompts=original[:]
-        report["issues"]=static_issues(plan,prompts,refs_by_index,song)
-    for i, (before,after) in enumerate(zip(original,prompts)):
+        if cancelled and cancelled():raise
+        report["error"]=str(exc)[:1000]
+        finish_transaction()
+    update()
+    if failures and not report.get("error"):
+        report["error"]="Unverified segments: "+", ".join(str(i+1) for i in sorted(failures))+" ("+next(iter(failures.values()))+")"
+    report["complete"]=bool(fetch and len(verified)==n and not failures and not report.get("error"))
+    report["status"]="static_only" if not fetch else "incomplete" if not report["complete"] else "issues" if report["issues"] else "passed"
+    for i,(before,after) in enumerate(zip(original,prompts)):
         if before!=after:
-            row=output["segments"][i]
-            row["prompt"]=after
-            for key in ("scene_state","story_event","state_prompt"):
-                row.pop(key,None)
+            row=output["segments"][i];row["prompt"]=after
+            for k in ("scene_state","story_event","state_prompt"):row.pop(k,None)
     report["changed_indices"]=[i for i in range(n) if original[i]!=prompts[i]]
-    report["output_hash"]=fingerprint(plan,prompts,refs_by_index,song,director,style,extra)
-    report["layout_hash"]=layout_fingerprint(plan,prompts)
-    report["seconds"]=round(time.monotonic()-start,2)
-    report["critical"]=sum(x["severity"]=="critical" for x in report["issues"])
-    report["warnings"]=sum(x["severity"]=="warning" for x in report["issues"])
+    report["rolled_back_indices"]=sorted(set(report["rolled_back_indices"]))
+    report["output_hash"]=fp(prompts);report["layout_hash"]=layout_fingerprint(plan,prompts)
     output["review"]=report
     persist()
-    emit("complete" if report["complete"] else report["status"],
-         checked=len(report["checked_indices"]),
-         requested=len(pending), retries=report["retries"])
+    emit("complete" if report["complete"] else report["status"],checked=len(verified),requested=n,retries=report["retries"])
     return {"written":output,"review":report}
 
 

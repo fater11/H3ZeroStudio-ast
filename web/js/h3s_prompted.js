@@ -144,6 +144,7 @@ export function installPromptEditor(Editor, { C, h, ICON }) {
 
     async openPromptEditor(spec) {
       if (this.pe) return;
+      this.stopAllMedia?.(true);
       peEnsureStyle();   // v6 opens the editor directly (no peButton), so the stylesheet must load here too
       this.closeMenu?.();
       const pe = this.pe = { spec, orig: String(spec.value ?? ""), prefs: loadPrefs(), loading: true };
