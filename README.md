@@ -12,7 +12,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-6c47ff.svg)](https://github.com/comfyanonymous/ComfyUI)
 [![MiniMax H3](https://img.shields.io/badge/model-MiniMax%20H3-ff6a3d.svg)](#-модели)
 [![Plain JS](https://img.shields.io/badge/UI-plain%20JS%20·%20offline-f7df1e.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-1044%20functions-2ea44f.svg)](#-тесты)
+[![Tests](https://img.shields.io/badge/tests-1048%20functions-2ea44f.svg)](#-тесты)
 
 [Возможности](#-возможности) · [Установка](#-установка) · [Модели](#-модели) · [Как пользоваться](#-как-пользоваться) · [Два прохода](#two-pass) · [Серия](#series) · [Продление](#continuation) · [Горячие клавиши](#-горячие-клавиши) · [FAQ](#-faq) · [English](#-english) · [Благодарности](#-благодарности-и-лицензии)
 
@@ -663,7 +663,7 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 ## 🧪 Тесты
 
-В наборе **1044** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
+В наборе **1048** тестовых функций (параметризация раскрывается при запуске, поэтому pytest насчитывает больше) — число считает `tools/tests_badge.py`, руками его не правим.
 
 ```bash
 python -m pip install pytest
