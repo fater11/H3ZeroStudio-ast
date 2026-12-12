@@ -467,8 +467,8 @@ def test_level_lock_direct_pipe(tmp_path, monkeypatch):
     assert media.video_info(target)["has_audio"]
     assert not list(tmp_path.rglob("*.frames"))
     assert not list(tmp_path.glob(".h3zs_pipe_export_*"))
-    assert not pipe.level_lock_eligible(plan["sources"], 50,12)
-    assert not pipe.level_lock_eligible(plan["sources"],68,48)
+    assert pipe.level_lock_eligible(plan["sources"], 50,12)
+    assert pipe.level_lock_eligible(plan["sources"],68,48)
 
 
 def test_ram_rgb_scratch_has_no_files_and_refuses_low_memory(monkeypatch, tmp_path):
@@ -489,3 +489,28 @@ def test_ram_rgb_scratch_has_no_files_and_refuses_low_memory(monkeypatch, tmp_pa
     with pytest.raises(RuntimeError,match="SSD spill is disabled"):
         dc.require_frame_ram(1024,"test")
     assert not list(tmp_path.iterdir())
+
+def test_level_lock_bounded_windows_exact():
+    from h3s import h3s_seams
+    g = torch.Generator().manual_seed(91)
+    for total, joins, n in [(37,[3,7,9,24,35],12),(37,[4,5,12,30,36],48),(37,[15,35],2),(37,[],12)]:
+        raw = torch.rand(total, 12, 16, 3, generator=g)
+        expected = raw.clone()
+        for at in joins:
+            h3s_seams.level_lock(expected, at, n)
+        actual = torch.cat(list(pipe.level_lock_stream((raw[i:i+3] for i in range(0,total,3)), joins,total,n)))
+        assert torch.equal(actual,expected)
+
+
+def test_level_lock_pipe_trim_and_short_segments(tmp_path):
+    sizes = [15,8,19]
+    entries = []
+    for i, size in enumerate(sizes):
+        path = str(tmp_path / f"part{i}.mp4")
+        media.write_mp4(path, torch.ones(size,64,96,3)*(0.2+i*.2),fps=24)
+        entries.append({"path":path,"frames":size,"overlap":0 if i==0 else 4,"link":"start" if i==0 else "extend","colour_key":None})
+    plan = {"project_dir":str(tmp_path),"sources":entries,"width":96,"height":64,"fps":24,"frames":30,"studio":False,"level_lock_frames":12}
+    target = str(tmp_path/"trim.mp4")
+    pipe.render(plan,target,{"waveform":torch.zeros(1,2,60000),"sample_rate":48000})
+    info = media.video_info(target)
+    assert info["frames"]==30 and info["has_audio"]

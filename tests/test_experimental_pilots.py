@@ -47,14 +47,19 @@ class Model:
     model_options={"_h3lab_ultraframe_pilot":True}
     def get_model_object(self,name):return Sampling()
 
-@pytest.mark.parametrize("mode,n",[("2+1",2),("3+1",3)])
-def test_ultra_schedule_and_grid(mode,n):
+def test_ultra_schedule_and_grid():
+    mode="3+1"
     a,b=P.schedules(Model(),mode)
-    assert len(a)==n+1 and len(b)==2 and a[-1]==b[0] and b[-1]==0
+    assert len(a)==4 and len(b)==2 and a[-1]==b[0] and b[-1]==0
     assert torch.all(a[:-1]>a[1:])
     assert P.ZL_H3UltraFramePilotConfig().configure(Model(),mode,384,672,768,1344,124)[:5]==(384,672,768,1344,124)
     with pytest.raises(ValueError,match="grid"):
         P.ZL_H3UltraFramePilotConfig().configure(Model(),mode,384,672,768,1344,120)
+
+def test_retired_ultra_schedule_rejected():
+    assert P.ZL_H3UltraFramePilotConfig.INPUT_TYPES()["required"]["mode"][0]==["3+1"]
+    with pytest.raises(ValueError,match="only 3"):
+        P.schedules(Model(),"2+1")
 
 def test_ultra_refuses_turbo_merge(monkeypatch):
     monkeypatch.setattr(P,"stock_models",lambda:[])

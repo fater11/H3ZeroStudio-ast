@@ -61,8 +61,8 @@ def strict_kitchen(q,k,v,heads,mask=None,attn_precision=None,skip_reshape=False,
 
 def schedules(model,mode):
     import torch
-    if mode not in ("2+1","3+1"):raise ValueError("Choose 2+1 or 3+1")
-    n,split,scale=(3,2,.45) if mode=="2+1" else (4,3,.70)
+    if mode!="3+1":raise ValueError("UltraFrame supports only 3+1")
+    n,split,scale=4,3,.70
     raw=torch.linspace(.96,.96*scale/(n-1+scale),n)
     sampling=model.get_model_object("model_sampling")
     sigmas=torch.tensor([sampling.percent_to_sigma(1-float(t)) for t in raw],dtype=torch.float32)
@@ -122,7 +122,7 @@ class ZL_H3UltraFramePilotConfig:
     @classmethod
     def INPUT_TYPES(cls):
         dim=lambda v:("INT",{"default":v,"min":256,"max":2560,"step":32})
-        return {"required":{"model":("MODEL",),"mode":(["2+1","3+1"],),
+        return {"required":{"model":("MODEL",),"mode":(["3+1"],),
             "low_width":dim(384),"low_height":dim(672),"high_width":dim(768),"high_height":dim(1344),
             "frames":("INT",{"default":124,"min":22,"max":362,"step":17})}}
     def configure(self,model,mode,low_width,low_height,high_width,high_height,frames):
@@ -163,5 +163,5 @@ class ZL_H3UltraFramePilotExtend:
 
 NODE_CLASS_MAPPINGS={c.__name__:c for c in (ZL_H3UltraFramePilotLoader,ZL_H3UltraFramePilotConfig,ZL_H3UltraFramePilotDecode,ZL_H3UltraFramePilotExtend)}
 NODE_DISPLAY_NAME_MAPPINGS={"ZL_H3UltraFramePilotLoader":"UltraFrame Ref2VA Loader (pilot)",
-"ZL_H3UltraFramePilotConfig":"UltraFrame 2+1 / 3+1 Config (pilot)",
+"ZL_H3UltraFramePilotConfig":"UltraFrame 3+1 Config (pilot)",
 "ZL_H3UltraFramePilotDecode":"UltraFrame DWD Pixels (pilot)"}

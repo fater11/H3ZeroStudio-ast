@@ -488,8 +488,8 @@ def work_resolution(settings, kind=None):
 
 def pass_steps(settings, steps, kind):
     """Steps of a pass from the segment's normal steps."""
-    if settings.get("ultraframe_mode") in ("2+1","3+1") and settings.get("final_mode")=="refine":
-        return int(settings["ultraframe_mode"][0]) if kind=="draft" else 1 if kind=="refine" else steps
+    if settings.get("ultraframe_mode")=="3+1" and settings.get("final_mode")=="refine":
+        return 3 if kind=="draft" else 1 if kind=="refine" else steps
     if kind == "draft":
         return int(settings.get("draft_steps") or 0) or steps
     if kind == "refine":
@@ -957,7 +957,9 @@ def normalize_project(p):
     st["kf_pad"] = st.get("kf_pad") if st.get("kf_pad") in KF_PADS else "blur"
     st["quality"] = "draft" if st.get("quality") == "draft" else "final"
     st["final_mode"] = st.get("final_mode") if st.get("final_mode") in ("refine", "luna") else "full"
-    st["ultraframe_mode"] = st.get("ultraframe_mode") if st.get("ultraframe_mode") in ("2+1","3+1") and st["final_mode"]=="refine" else ""
+    # Migrate retired UltraFrame projects to the only supported schedule.
+    # The new mode has different cache keys; old media is not removed.
+    st["ultraframe_mode"] = "3+1" if st.get("ultraframe_mode") in ("2+1","3+1") and st["final_mode"]=="refine" else ""
     st["piflow_steps"] = int(_num(st.get("piflow_steps"), 0)) if int(_num(st.get("piflow_steps"), 0)) in (2, 4) and st["final_mode"] == "full" else 0
     st["piflow_reencode_overlap"] = st.get("piflow_reencode_overlap") is True
     st["context_carry"] = st.get("context_carry") if st.get("context_carry") in ("both", "latent", "keyframe") else "both"
@@ -1238,10 +1240,9 @@ def normalize_project(p):
     out["settings"]["seg_upscale"] = profile_upscale(out["settings"], out["settings"]["seg_upscale"]["method"])
     for seg in out["segments"]:
         seg["upscale"] = migrate_upscale(seg["upscale"], rw, rh)
-    if st.get("ultraframe_mode"):
-        n=int(st["ultraframe_mode"][0])
-        st.update(steps=n+1,draft_steps=n,refine_steps=1,draft_scale=.5,
-                  upscale_model="h3_upscaler_lms_v0.1.safetensors",upscale_method="learned",
+    if st.get("ultraframe_mode")=="3+1":
+        st.update(steps=4,draft_steps=3,refine_steps=1,draft_scale=.5,
+                  upscale_model=st.get("upscale_model") or "h3_upscaler_lms_v0.1.safetensors",upscale_method="learned",
                   sampler="euler",scheduler="simple",cfg=1.0,denoise=1.0,shift_video=12.0,shift_audio=6.0,
                   scene_palette_anchor=False,anchor=0,latent_norm="off",ld_context="off",
                   ld_refine_independent=False,save_drafts=False,
@@ -1698,10 +1699,12 @@ def pass_params(project, index, kind=None):
     kind = kind or run_kind(s)
     p = effective_params(project, index)
     p["steps"] = pass_steps(s, p["steps"], kind)
-    if s.get("ultraframe_mode") in ("2+1","3+1") and s.get("final_mode")=="refine" and kind in ("draft","refine"):
+    if s.get("ultraframe_mode")=="3+1" and s.get("final_mode")=="refine" and kind in ("draft","refine"):
         p.update(cfg=1.0,denoise=1.0,sampler="euler",scheduler="simple",shift_video=12.0,shift_audio=6.0,
                  ultraframe=["ultraframe-native-v1",s["ultraframe_mode"],"f3eab37914d54842536843c2c4f509633d6dffcd"])
-        if kind=="refine":p["seed"]+=1
+        if kind=="refine":
+            p["seed"]+=1
+            if s.get("upscale_model") != "h3_upscaler_lms_v0.1.safetensors":p["ultraframe_upscaler"]=s.get("upscale_model")
         return p
     if kind == "full" and s.get("piflow_steps") in (2, 4):
         n = int(s["piflow_steps"])
@@ -2737,6 +2740,8 @@ def _refine_keys(project, draft_keys, full_keys, up_env="", parts=None, dparts=N
     from .h3s_accel import accel_key
     rp = [s.get("refine_sigma"), s.get("upscale_method"), list(resolution(s))] + ([up_env] if up_env else []) + refine_extra(s)
     rp.append(["accel_v1", accel_key(s)])
+    if s.get("ultraframe_mode")=="3+1" and s.get("upscale_model") not in ("",None,"h3_upscaler_lms_v0.1.safetensors"):
+        rp.append(["ultraframe_upscaler_v1",s["upscale_model"]])
     if s.get("ld_refine_independent"): rp.append(["ld_independent_refine_v1"])
     if s.get("chain_tiled"):rp += [["chain_tiled_v1",*motion_tiles(s)]]
     if s.get("segmented_refine"):

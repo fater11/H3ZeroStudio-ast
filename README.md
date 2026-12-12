@@ -60,9 +60,15 @@
 
 <p align="center"><i>Неон, Графит, Океан, Фарфор и Закат. Переключаются в «Настройки → Тема интерфейса».</i></p>
 
+### Update: 12 December 2026 - cached streaming export and UltraFrame
+
+- UltraFrame 3+1 only; selectable compatible spatial latent upscaler with independent refine cache keys.
+- Level Lock streaming supports trimmed timelines and short segments using bounded seam windows. RAM fallback checks memory before loading the RGB chain.
+- Verified cached 1843-frame 1088x1920 export at 24 fps with H.264/AAC and NVIDIA NVENC, Level Lock enabled, no resampling; 11 targeted regression tests passed.
+
 ### Update: 9 December 2026 - UltraFrame and Full HD
 
-- New native timeline sampling modes **UltraFrame 3+1 / 2+1**, with a half-resolution Stage 1, learned LMS latent upscale and direct DWD pixel decoding.
+- New native timeline sampling modes **UltraFrame 3+1**, with a half-resolution Stage 1, selectable spatial H3 latent upscale (LMS default) and direct DWD pixel decoding.
 - Resolution presets up to Full HD (1920x1088 or 1088x1920 on the H3 mod-32 grid).
 - Faster cached MP4 assembly, including trimmed final segments; Series mixed mode respects zero scene changes.
 - Steppe without Refiner is retired for new runs; existing completed media is not deleted.

@@ -250,7 +250,7 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
         return None, "пустое видео после обрезки"
     level_n = 0 if studio_mode else int(level_lock_frames or 0)
     if not level_lock_eligible(sources, total, level_n):
-        return None, "Level Lock: short segments or trim require RAM assembly"
+        return None, "Level Lock: invalid frame window or timeline"
     tag = hashlib.sha256(json.dumps(
         {"keys": keys, "fps": fps, "frames": total, "studio": prev_studio,
          "sources": [(s["frames"], s["overlap"], s["link"], s["colour_key"],
@@ -259,7 +259,7 @@ def prepare(project_dir, project, keys, items, width, height, fps, studio_mode=F
          "audio_stamps": audio_stamps,
          "version": "ffmpeg-pipe-v7"}, sort_keys=True).encode()).hexdigest()[:16]
     if level_n:
-        tag=hashlib.sha256((tag+f"|level-lock-pipe-v1:{level_n}").encode()).hexdigest()[:16]
+        tag=hashlib.sha256((tag+f"|level-lock-pipe-v2:{level_n}").encode()).hexdigest()[:16]
     from . import h3s_grain
     grain=h3s_grain.normalize((project.get("run") or {}).get("export_film_grain"))
     if grain:tag=hashlib.sha256((tag+h3s_grain.tag(grain)).encode()).hexdigest()[:16]
@@ -675,12 +675,70 @@ def _studio_parts(plan, encoder, progress):
 def level_lock_eligible(sources, total, n):
     if not n:
         return True
-    if not 2 <= n <= 48:
-        return False
-    if not any(e["link"] == "extend" and e["overlap"] for e in sources[1:]):
-        return True
+    counts = [int(e["frames"]) - int(e["overlap"]) for e in sources]
+    return 2 <= n <= 48 and bool(counts) and all(c > 0 for c in counts) and 0 < total <= sum(counts)
+
+
+def _level_lock_simple(sources, total, n):
     counts = [e["frames"] - e["overlap"] for e in sources]
     return total == sum(counts) and all(c >= n for c in counts)
+
+
+def level_lock_stream(blocks, joins, total, n):
+    """Apply classic joins in timeline order, holding only the unresolved window.
+    The input blocks are already overlap-trimmed. Future joins may reach back
+    across short takes; never emit frames that such a join can still modify.
+    """
+    from . import h3s_seams
+    joins = iter(sorted(set(j for j in joins if 0 < j < total)))
+    at = next(joins, None)
+    base = 0
+    buffer = None
+    for block in blocks:
+        if not len(block):
+            continue
+        buffer = block.clone() if buffer is None else torch.cat((buffer, block), dim=0)
+        while len(buffer):
+            loaded = base + len(buffer)
+            safe = min(loaded, max(base, at - n)) if at is not None else loaded
+            if safe > base:
+                count = safe - base
+                yield buffer[:count]
+                buffer = buffer[count:].clone()
+                base = safe
+                if not len(buffer):
+                    buffer = None
+                    break
+            if at is None or loaded < min(total, at + n):
+                break
+            # At this point buffer includes the exact classic left and right
+            # windows, even when either side spans several short takes.
+            lo, hi = max(0, at - n), min(total, at + n)
+            assert lo >= base
+            h3s_seams.level_lock(buffer[lo-base:hi-base], at-lo, n)
+            at = next(joins, None)
+    if buffer is not None and len(buffer):
+        raise RuntimeError("Incomplete Level Lock streaming window")
+    if base != total or at is not None:
+        raise RuntimeError(f"Level Lock timeline incomplete: {base}/{total}")
+
+
+def _level_lock_blocks(plan):
+    """Read each master once; keep only one decoded take plus seam windows."""
+    left = int(plan["frames"])
+    for entry in plan["sources"]:
+        if left <= 0:
+            break
+        frames = media.read_frames(entry["path"])
+        if len(frames) != entry["frames"]:
+            raise RuntimeError("Segment frame count changed during export")
+        current = frames[entry["overlap"]:entry["overlap"]+left]
+        for offset in range(0, len(current), 8):
+            yield current[offset:offset+8]
+        left -= len(current)
+        del current, frames
+    if left:
+        raise RuntimeError("Level Lock source frames missing")
 
 
 def level_lock_pair(left, right, n):
@@ -813,7 +871,7 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
     rate = int(plan["fps"])
     level_n = 0 if plan.get("studio") else int(plan.get("level_lock_frames") or 0)
     if not level_lock_eligible(plan["sources"], total, level_n):
-        raise ValueError("Level Lock needs RAM assembly for this timeline")
+        raise ValueError("Invalid Level Lock timeline")
     tail_frames = max(TAIL, level_n)
     if encoder not in ("cpu", "nvenc"):
         raise ValueError("Unsupported pipe export encoder")
@@ -877,7 +935,19 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                                 pass
                             reported = now
 
-                for no, entry in enumerate(plan["sources"]):
+                if level_n and not _level_lock_simple(plan["sources"], total, level_n):
+                    joins = []
+                    cursor = 0
+                    for entry in plan["sources"]:
+                        if cursor and entry["link"] == "extend" and entry["overlap"]:
+                            joins.append(cursor)
+                        cursor += entry["frames"] - entry["overlap"]
+                    for block in level_lock_stream(_level_lock_blocks(plan), joins, total, level_n):
+                        if preview is None:
+                            preview = block[:1].clone()
+                        write_frames(block)
+                    print(f"[H3ZS] Level Lock bounded-window export: {done}/{total} frames")
+                for no, entry in enumerate([] if done == total else plan["sources"]):
                     if done >= total:
                         break
                     if held is not None and done + len(held) >= total:

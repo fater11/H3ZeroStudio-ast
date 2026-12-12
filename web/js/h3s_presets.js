@@ -179,20 +179,27 @@ export function installPresets(Editor, { C, h, ICON }) {
     /** «LATENT-АПСКЕЙЛЕР H3» under the preset editor: which learned upscaler model upscales the clips
      *  (project setting upscale_model, "" = the first found; the choice is in the upscale cache keys). */
     mpUpscalerBlock() {
-      const models = this.opts?.upscale?.learned_models || [];
+      const caps = this.upCaps?.() || this.opts?.upscale || {};
+      const ultra = this.p.settings.ultraframe_mode === "3+1";
+      const models = [...new Set([...(caps.learned_models || []), ...(ultra ? [] : (caps.experimental_models || []))])].filter(n => !n.endsWith("::direct") && (!ultra || !/temporal|steppe/i.test(n)));
       const cur = this.p.settings.upscale_model || "";
       const miss = cur && !models.includes(cur);
-      const known = this.upKnown ? this.upKnown() : false, caps = this.upCaps ? this.upCaps() : null;
-      const sel = h("select", { class: "h3l-sel" + (miss ? " miss" : ""), title: T("Модель обученного латентного апскейлера H3 (models/latent_upscale_models). «Авто» — первая найденная. Выбор влияет на «Апскейл отрезка» и чистовик из черновика.") },
-        h("option", { value: "", selected: !cur }, T("авто (первая модель)")),
+      const known = !!this.opts?.upscale;
+      const sel = h("select", { class: "h3l-sel" + (miss ? " miss" : ""), "data-model-upscaler": "", disabled: false, title: T("Модель обученного латентного апскейлера H3 (models/latent_upscale_models). «Авто» — первая найденная. Выбор влияет на «Апскейл отрезка» и чистовик из черновика.") },
+        h("option", { value: "", selected: !cur }, ultra ? "LMS (default)" : T("авто (первая модель)")),
         models.map((m) => h("option", { value: m, selected: m === cur }, m)),
         miss ? h("option", { value: cur, selected: true }, T("⚠ нет файла: {0}", cur)) : null);
-      sel.onchange = () => this.setOnce("upscale_model", sel.value);
+      sel.value = cur;
+      sel.onchange = () => {
+
+        this.setOnce("upscale_model", sel.value);
+      };
       sel.addEventListener("keydown", (e) => e.stopPropagation());
       return h("div", { class: "h3l-mp-ed", style: "margin-top:12px" },
         h("div", { class: "h3l-lbl" }, "LATENT-" + T("АПСКЕЙЛЕР") + " H3",
           h("em", null, known ? (caps?.learned ? T("нода и модели на месте") : T("ноды или модели нет")) : T("проверка…"))),
         sel,
+        ultra ? h("div", { class: "h3l-note" }, "UltraFrame 3+1: spatial H3 latent upscaler; LMS default.") : null,
         models.length ? null : h("div", { class: "h3l-note warn" }, T("В models/latent_upscale_models нет моделей — положите файл и нажмите «⟳ Обновить списки».")));
     },
     /** Gallery / takes label of a result's models record. */
@@ -288,6 +295,18 @@ export function installPresets(Editor, { C, h, ICON }) {
       catch (e) { this.toast(T("Не удалось выгрузить: ") + (e.message || e), true); }
       this.mpRefreshManager();
     },
+    async mpRefreshUpscalers() {
+      try {
+        const raw = await this.host.options?.();
+        const o = raw?.data || raw;
+        if (!o?.upscale) throw new Error("Missing upscale capabilities");
+        this.opts = { ...this.opts, ...o };
+        return true;
+      } catch (e) {
+        this.toast(T("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0441\u043f\u0438\u0441\u043e\u043a \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440\u043e\u0432") + ": " + (e.message || e), true);
+        return false;
+      }
+    },
     mpRefreshManager() {
       const old = this.$.mpMgr; if (!old?.isConnected) return;
       const nu = this.mpManager(); old.replaceWith(nu);
@@ -328,13 +347,13 @@ export function installPresets(Editor, { C, h, ICON }) {
           btn(T("✕ Удалить"), T("Удалить пресет из библиотеки"), () => this.mpDelete(sel.id), !sel),
           btn(T("⇩ Экспорт"), T("Скачать пресет как JSON (Shift+клик — все)"), (e) => this.mpExport(e.shiftKey), !sel),
           btn(T("⇧ Импорт"), T("Загрузить пресеты из JSON (совпадающие id получат новые)"), () => this.mpImport()),
-          btn(T("⟳ Обновить списки"), T("Перечитать папки моделей ComfyUI (новые файлы без перезапуска)"), async () => { await this.mpLoad(true); this.mpRefreshManager(); this.renderInspector(); this.toast(T("Списки моделей обновлены")); }),
+          btn(T("⟳ Обновить списки"), T("Перечитать папки моделей ComfyUI (новые файлы без перезапуска)"), async () => { await this.mpLoad(true); const ok = await this.mpRefreshUpscalers(); this.mpRefreshManager(); this.renderInspector(); if (ok && this._mp?.ok) this.toast(T("Списки моделей обновлены")); }),
           sel && sel.id !== projId ? btn(T("● В проект"), T("Сделать редактируемый пресет пресетом проекта"), () => { this.setProjPreset(sel.id); this.mpRefreshManager(); }, false, "primary") : null),
         clipOwn ? h("div", { class: "h3l-mt-note" }, T("Клип {0} использует свой пресет «{1}». ", i + 1, clipOwn.name),
           h("a", { href: "#", onclick: (e) => { e.preventDefault(); this._mpSel = clipOwn.id; this.mpRefreshManager(); } }, T("Редактировать его"))) : null,
         h("div", { class: "h3l-mt-note" }, sel ? (sel.id === projId ? T("Правки сразу действуют на проект (все клипы без своего пресета).") : T("Этот пресет не назначен проекту") + (this.p.segments.some((x) => x.model_preset === sel.id) ? T(" — его используют клипы.") : "."))
           + T(" Свой пресет клипа выбирается в карточке клипа.") : T("Пресетов пока нет. «＋ Новый» — модель, энкодер, VAE и LoRA из папок ComfyUI. Без пресета берутся провода ноды."))));
-      if (!sel) return box;
+      if (!sel) { box.append(this.mpUpscalerBlock()); return box; }
       const ed = (fn, msg) => this.mpEdit(sel.id, fn, msg);
       const miss = new Set(this.mpMissing(sel).map((m) => m[1]));
       const left = h("div", { class: "h3l-mt-col" }, h("div", { class: "h3l-lbl" }, "LoRA", h("em", null, T("до {0} · выключенные не входят в ключ кэша", C.MAX_PRESET_LORAS))), this.mpLoraStack(sel, ed, miss));

@@ -10,15 +10,21 @@ from . import h3s_ultraframe_pilot as P, h3s_experimental as E
 
 UPSCALE="h3_upscaler_lms_v0.1.safetensors"
 VERSION="ultraframe-native-v1"
-MODES=("2+1","3+1")
+
+def selected_upscaler(s):
+    name = s.get("upscale_model") or UPSCALE
+    if "temporal" in name.lower() or "steppe" in name.lower():
+        raise ValueError("UltraFrame: select a spatial H3 latent upscaler")
+    return name
 
 def active(s):
-    return s.get("final_mode")=="refine" and s.get("ultraframe_mode") in MODES
+    return s.get("final_mode")=="refine" and s.get("ultraframe_mode")=="3+1"
 
 def validate(proj,model=None,custom=None):
     from . import h3s_core as C
     s=proj["settings"]
     if not active(s):return
+    selected_upscaler(s)
     if not E.ready("UltraFrame"):raise RuntimeError("UltraFrame: install verified adapter and runtime")
     if model is not None or any(v is not None for v in (custom or {}).values()):
         raise ValueError("UltraFrame: use model presets; disconnect MODEL, SAMPLER and external Stage 2 inputs")
@@ -163,8 +169,17 @@ class Timeline:
         from comfy_extras.nodes_hunyuan import LatentUpscaleModelLoader
         s=self.proj["settings"];m,c=self.model(i);w,h=C.resolution(s)
         cond,_=self.conditioning(i,w,h,it["frames"],refs,c)
-        if self.up is None:self.up=LatentUpscaleModelLoader.execute(UPSCALE)[0]
-        z=MiniMaxH3LatentUpscaleWithModel.execute(self.up,latent(draft["v"],draft["a"]),w,h)[0]
+        name=selected_upscaler(s)
+        if name == UPSCALE:
+            if self.up is None:self.up=LatentUpscaleModelLoader.execute(UPSCALE)[0]
+            z=MiniMaxH3LatentUpscaleWithModel.execute(self.up,latent(draft["v"],draft["a"]),w,h)[0]
+        else:
+            from . import h3s_upscale as up
+            if name not in up.learned_models():raise ValueError("UltraFrame: missing upscaler "+name)
+            v=up.learned_upscale(draft["v"],w,h,model=name)
+            if v is None or v.shape[:3]!=draft["v"].shape[:3] or v.shape[-2:]!=(h//16,w//16):
+                raise RuntimeError("UltraFrame: invalid spatial upscale output for "+name)
+            z=latent(v,draft["a"])
         z,locked=lock_soundtrack(z,self.audio_z,it["start"],self.audio_cov)
         _,sig=P.schedules(m,s["ultraframe_mode"])
         out,_=_sample(m,cond,z,sig,C.effective_params(self.proj,i)["seed"]+1,callback,locked)

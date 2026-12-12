@@ -3977,6 +3977,16 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             log(f"FFmpeg pipe unavailable: {reason}; falling back to classic assembly")
             notify("warn", msg=f"Потоковый экспорт v2 недоступен ({reason}). Используем обычную сборку.")
     from .h3s_disk_chain import DiskTensorList, MemoryFrameList, require_frame_ram
+    if operation == "assemble":
+        # Fail before loading the RGB chain if even the final compatible
+        # assembly allocation cannot fit. Never silently spill raw frames.
+        frames_needed = sum(int(it["frames"]) - (int(it.get("overlap") or 0) if i else 0)
+                            + int(it.get("gap") or 0) for i, it in enumerate(items))
+        end_limit = int(proj.get("end") or 0)
+        if end_limit > 0:
+            frames_needed = min(frames_needed, end_limit)
+        require_frame_ram(max(0, frames_needed) * run_w * run_h * 3 * 4 * 3,
+                          "compatible video assembly preflight; use streaming export")
     chain_dir = os.path.join(d, 'cache')
     seg_v, seg_a = DiskTensorList(chain_dir, 'video'), DiskTensorList(chain_dir, 'audio')
     # RAM-only RGB scratch; latents/audio retain their existing disk cache.

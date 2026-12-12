@@ -32,8 +32,8 @@ Use a recent ComfyUI build with native H3 and Kitchen INT8 attention.
 
 Restart ComfyUI and refresh the browser. Create a model preset with the above
 components and no extra LoRA stack. Disconnect wired MODEL and SAMPLER
-overrides. Select UltraFrame 3+1 or 2+1 in Settings > Generation, then Apply.
-The mode is stored per project. It does not silently change the model preset.
+overrides. Select UltraFrame 3+1 in Settings > Generation, then Apply.
+The retired 2+1 setting is migrated to 3+1. Select a compatible spatial H3 latent upscaler; LMS remains the default. Temporal and Steppe upscalers are excluded. Changing the upscaler invalidates only the refine cache, not the draft. The mode is stored per project. It does not silently change the model preset.
 
 ## Scope and evidence
 
@@ -68,3 +68,7 @@ RTX 3090 smoke test: two linked 39-frame segments at 512x512, 22-frame overlap,
 65/65 locked audio tokens. Generation completed in 106.22 s; cached assembly
 completed in 1.33 s. The regression selection passed 116 tests. Long-form
 lip synchronization and subjective visual quality have not yet been assessed.
+
+## 12 December update
+
+The spatial upscaler selector is unlocked. Five short RTX 3090 tests completed at 1088x1920, and LMS, 2D Conv v1 and 3D Conv v2 completed 719-frame native timeline tests. Visual preference was LMS and 3D Conv v2; this is a subjective assessment, not a general quality guarantee. Experimental K3/Capstone and VEDA combinations are not enabled in the production UltraFrame mode.

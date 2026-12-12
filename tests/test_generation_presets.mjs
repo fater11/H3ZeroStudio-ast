@@ -182,7 +182,7 @@ assert.equal(e.p.settings.accel.attention,"kitchen");
 console.log("Original Eros and separate fast comparison: PASS");
 
 const priorModel=e.p.settings.model_preset;
-for(const [mode,steps] of [["ultra3",3],["ultra2",2]]){
+for(const [mode,steps] of [["ultra3",3]]){
   const before=JSON.stringify(e.p.settings);
   e.chooseGenerationMode(mode);
   assert.equal(JSON.stringify(e.p.settings),before);

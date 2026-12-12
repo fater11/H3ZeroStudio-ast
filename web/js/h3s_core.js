@@ -295,7 +295,7 @@ export function workResolution(s, kind = null) {
   return [snap32(w * k), snap32(h * k)];
 }
 export function passSteps(s, steps, kind) {
-  if(s.final_mode==="refine" && ["2+1","3+1"].includes(s.ultraframe_mode)) return kind==="draft"?Number(s.ultraframe_mode[0]):kind==="refine"?1:steps;
+  if(s.final_mode==="refine" && s.ultraframe_mode==="3+1") return kind==="draft"?3:kind==="refine"?1:steps;
   if (kind === "draft") return Math.trunc(Number(s.draft_steps || 0)) || steps;
   if (kind === "refine") return Math.trunc(Number(s.refine_steps || 0)) || Math.max(4, Math.floor(steps / 2));
   return steps;
@@ -687,7 +687,8 @@ export function normalizeProject(p) {
     for(const retired of Object.keys(st))if(retired.startsWith("geiru_"))delete st[retired];
     st.quality = st.quality === "draft" ? "draft" : "final";
     st.final_mode = ["full", "refine", "luna"].includes(st.final_mode) ? st.final_mode : "full";
-    st.ultraframe_mode = st.final_mode==="refine" && ["2+1","3+1"].includes(st.ultraframe_mode) ? st.ultraframe_mode : "";
+    // Migrate old projects; keep Python/JS cache identity in sync.
+    st.ultraframe_mode = st.final_mode==="refine" && ["2+1","3+1"].includes(st.ultraframe_mode) ? "3+1" : "";
     st.piflow_steps = st.final_mode === "full" && [2, 4].includes(Math.trunc(num(st.piflow_steps, 0))) ? Math.trunc(num(st.piflow_steps, 0)) : 0;
     st.piflow_reencode_overlap = st.piflow_reencode_overlap === true;
     st.context_carry = ["both", "latent", "keyframe"].includes(st.context_carry) ? st.context_carry : "both";
@@ -875,10 +876,9 @@ export function normalizeProject(p) {
     out.settings.seg_upscale = profileUpscale(out.settings, out.settings.seg_upscale.method);
     for (const seg of out.segments) seg.upscale = migrateUpscale(seg.upscale, rw, rh);
   }
-  if(out.settings.ultraframe_mode){
-    const n=Number(out.settings.ultraframe_mode[0]);
-    Object.assign(out.settings,{steps:n+1,draft_steps:n,refine_steps:1,draft_scale:.5,
-      upscale_model:"h3_upscaler_lms_v0.1.safetensors",upscale_method:"learned",
+  if(out.settings.ultraframe_mode==="3+1"){
+    Object.assign(out.settings,{steps:4,draft_steps:3,refine_steps:1,draft_scale:.5,
+      upscale_model:out.settings.upscale_model || "h3_upscaler_lms_v0.1.safetensors",upscale_method:"learned",
       sampler:"euler",scheduler:"simple",cfg:1,denoise:1,shift_video:12,shift_audio:6,
       scene_palette_anchor:false,anchor:0,latent_norm:"off",ld_context:"off",
       ld_refine_independent:false,save_drafts:false,
@@ -984,10 +984,10 @@ export function passParams(project, index, kind = null) {
   const s = project.settings; kind = kind || runKind(s);
   const p = effectiveParams(project, index);
   p.steps = passSteps(s, p.steps, kind);
-  if(s.final_mode==="refine" && ["2+1","3+1"].includes(s.ultraframe_mode) && ["draft","refine"].includes(kind)){
+  if(s.final_mode==="refine" && s.ultraframe_mode==="3+1" && ["draft","refine"].includes(kind)){
     Object.assign(p,{cfg:1,denoise:1,sampler:"euler",scheduler:"simple",shift_video:12,shift_audio:6,
       ultraframe:["ultraframe-native-v1",s.ultraframe_mode,"f3eab37914d54842536843c2c4f509633d6dffcd"]});
-    if(kind==="refine")p.seed+=1;
+    if(kind==="refine"){p.seed+=1;if(s.upscale_model!=="h3_upscaler_lms_v0.1.safetensors")p.ultraframe_upscaler=s.upscale_model;}
     return p;
   }
   if (kind === "full" && [2, 4].includes(s.piflow_steps)) {
@@ -1799,6 +1799,7 @@ export function baseSigs(project, kind = null) {
 function refineSigs(project, draft, full) {
   const s = project.settings, items = plan(project), rp = [s.refine_sigma, s.upscale_method, resolution(s)].concat(refineExtra(s));
   rp.push(["accel_v1",accelKey(s)]);
+  if(s.ultraframe_mode==="3+1" && s.upscale_model && s.upscale_model!=="h3_upscaler_lms_v0.1.safetensors")rp.push(["ultraframe_upscaler_v1",s.upscale_model]);
   if(s.ld_refine_independent)rp.push(["ld_independent_refine_v1"]);
   if(s.chain_tiled)rp.push(["chain_tiled_v1",...motionTiles(s)]);
   if(s.segmented_refine){

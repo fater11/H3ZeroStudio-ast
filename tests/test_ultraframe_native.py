@@ -15,8 +15,8 @@ def project(mode="3+1"):
         "segments":[{"id":"a","frames":243,"link":"cut","refs":["ref"]},
                     {"id":"b","frames":260,"link":"extend","overlap_blocks":1,"refs":["ref"]}]})
 
-@pytest.mark.parametrize("mode,n",[("2+1",2),("3+1",3)])
-def test_ultra_mode_normalize_keys_and_validation(monkeypatch,mode,n):
+def test_ultra_mode_normalize_keys_and_validation(monkeypatch):
+    mode,n="3+1",3
     monkeypatch.setattr(E,"ready",lambda name:True)
     p=project(mode);s=p["settings"]
     assert U.active(s)
@@ -29,9 +29,12 @@ def test_ultra_mode_normalize_keys_and_validation(monkeypatch,mode,n):
     assert C.plan(p)[1]["overlap"]==22
     U.validate(p)
     before=C.segment_keys(p)
-    changed=copy.deepcopy(p);changed["settings"]["ultraframe_mode"]="3+1" if mode=="2+1" else "2+1"
+    changed=copy.deepcopy(p);changed["settings"]["ultraframe_mode"]="2+1"
     changed=C.normalize_project(changed)
-    assert all(a!=b for a,b in zip(before,C.segment_keys(changed)))
+    assert changed["settings"]["ultraframe_mode"]=="3+1"
+    assert C.seg_steps(changed,0)==4
+    assert C.segment_keys(changed)==before
+    assert not U.active(dict(s,ultraframe_mode="2+1"))
     ordinary=copy.deepcopy(p);ordinary["settings"]["ultraframe_mode"]=""
     assert all(a!=b for a,b in zip(before,C.segment_keys(ordinary)))
     bad=copy.deepcopy(p);bad["model_presets"]["pr"]["model"]="Turbo.safetensors"
@@ -106,3 +109,15 @@ def test_soundtrack_lock_full_and_empty():
     assert vm.all() and not am.any()
     assert U.lock_soundtrack(z,track,0,torch.zeros(65))==(z,None)
     assert U.lock_soundtrack(z,None,0)==(z,None)
+
+def test_ultra_selected_upscaler_preserves_draft_and_invalidates_refine():
+    p=project()
+    q=copy.deepcopy(p)
+    q['settings']['upscale_model']='minimax_h3_latent_upscaler_2d_conv_v1_bf16.safetensors'
+    q=C.normalize_project(q)
+    assert U.selected_upscaler(q['settings'])==q['settings']['upscale_model']
+    assert C.segment_keys(p,kind='draft')==C.segment_keys(q,kind='draft')
+    assert C.segment_keys(p,kind='refine')!=C.segment_keys(q,kind='refine')
+    for name in ('steppe_h3.safetensors','minimax_h3_latent_upscaler_3d_conv_v2_temporal_bf16.safetensors'):
+        with pytest.raises(ValueError,match='spatial'):
+            U.selected_upscaler({'upscale_model':name})
