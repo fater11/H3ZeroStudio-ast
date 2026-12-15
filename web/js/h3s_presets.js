@@ -191,7 +191,7 @@ export function installPresets(Editor, { C, h, ICON }) {
         miss ? h("option", { value: cur, selected: true }, T("⚠ нет файла: {0}", cur)) : null);
       sel.value = cur;
       sel.onchange = () => {
-
+        
         this.setOnce("upscale_model", sel.value);
       };
       sel.addEventListener("keydown", (e) => e.stopPropagation());

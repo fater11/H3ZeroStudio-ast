@@ -360,17 +360,15 @@ export function installMenus(Editor, { C, h, ICON }) {
       const music = C.musicClips(this.p).length > 0 || (this.p.audio.video_volume ?? 1) !== 1;
       const mixT = this.toggle(T("Микс: музыка + звук видео ") + Math.round((this.p.audio.video_volume ?? 1) * 100) + "%", this._exportMix !== false, (v) => { this._exportMix = v; mixT.classList.toggle("on", v); }, T("Дорожка «Музыка» и громкость звука видео применяются к файлу"));
       mixT.onclick = () => { this._exportMix = this._exportMix === false; mixT.classList.toggle("on", this._exportMix !== false); };
-      // Saved per project, but not in generation settings: it affects only the
+      // Explicit per-export choice, not a generation setting: it affects only the
       // assembled/exported video, never the original take masters or H3 sampling.
-      const colourKey = "h3ls.exportColour." + this.p.id;
-      let exportColour = ld(colourKey, this.p.settings?.continuation_method === "h3studio" ? "1" : "0") === "1";
+      let exportColour = false; // Explicit opt-in for each Save Video dialog.
       const colourT = this.toggle(T("Цветокоррекция Studio (Lab)"), exportColour, null,
         T("Включить выравнивание яркости и цвета при сохранении. Исходные сегменты не изменяются."));
       colourT.onclick = () => {
         if (saving) return;
         exportColour = !exportColour;
         colourT.classList.toggle("on", exportColour);
-        try { localStorage.setItem(colourKey, exportColour ? "1" : "0"); } catch (e) {}
         upd();
       };
       let grainEnabled=false, exportGrain=null;
@@ -618,13 +616,18 @@ export function installMenus(Editor, { C, h, ICON }) {
         catch (e) { fail(e); }
         finally { saving = false; go.disabled = false; go.classList.remove("busy"); }
       };
+      const relayBtn=h("button",{class:"h3l-btn",title:T("Апскейл готового MP4 без повторной генерации"),onclick:()=>{
+        const full=this.fullCurrent()&&this.p.result?.full;
+        if(!full?.video||full.partial)return this.toast(T("Сначала соберите итоговое видео"),true);
+        this.relayFinalDialog({pid:this.p.id,project:this.p.name,video:full.video,kind:"final"});
+      }}, "RelayVSR");
       fIn.onchange = upd; fOut.onchange = upd;
       const box = h("div", { class: "h3l-save h3l-glass" },
         h("div", { class: "hd" }, h("b", null, T("⤓ Сохранить видео")), h("i", { class: "grow" }), h("button", { class: "h3l-btn sm icon", onclick: () => this.closeSaveDialog() }, "✕")),
         this.field(T("Что сохранить"), pills), rowR, rowC,
         this.field(T("Папка"), this.folderPicker(folder)), this.field(T("Имя файла (.mp4)"), name),
         modernExport ? pathPreview : null,
-        colourT, grainT, grainControls, music ? mixT : null, info, meter,
+        colourT, grainT, grainControls, music ? mixT : null, relayBtn, info, meter,
         modernExport ? exportSteps : null,
         modernExport ? this.field(T("Последние сохранения · клик — скопировать путь"), historyList) : null,
         h("div", { class: "h3l-row" }, h("i", { class: "grow" }), h("button", { class: "h3l-btn", onclick: () => this.closeSaveDialog() }, T("Закрыть")), go));

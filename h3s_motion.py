@@ -90,12 +90,10 @@ def sparse_hold(model,overlap,dense_after):
 
 
 def tiled_refine(model,positive,video,audio,vmask,amask,sigmas,seed,tiles):
-    import nodes
     import comfy.nested_tensor
     import comfy.patcher_extension as pe
-    node=nodes.NODE_CLASS_MAPPINGS.get("DenoMiniMaxH3TiledSampler")
-    if node is None or not callable(getattr(node,"sample",None)):
-        raise RuntimeError("Chain Tiled Refine requires DENO MiniMax H3 Tiled Sampler")
+    from .h3s_backends import registry
+    node=registry.tiled_sampler()
     if model.get_callbacks(pe.CallbacksMP.ON_CLEANUP,"block_sparse_attention"):
         raise ValueError("Chain Tiled Refine does not support core BlockSparseAttention")
     if any(any(meta.get(k) is not None for k in ("area","mask","control")) for _,meta in positive):

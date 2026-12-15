@@ -1370,7 +1370,90 @@ DIRECTOR_CONTINUITY_RULES = (
 )
 
 
-def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),indices=None,bible="",accepted=(),refs=()):
+
+def normalize_visual_contract(value):
+    """Validate director-owned invariant descriptions, independent of shot-local reference slots."""
+    if value is None:
+        return {}
+    if not isinstance(value,dict) or not isinstance(value.get("subjects"),dict):
+        raise ValueError("Director: visual_contract requires a subjects object")
+    subjects=value["subjects"]
+    if len(subjects)>16:
+        raise ValueError("Director: visual_contract supports up to 16 recurring subjects")
+    clean={}
+    for key,text in subjects.items():
+        key=str(key)
+        if not re.fullmatch(r"[1-9]\d?",key) or not isinstance(text,str) or not text.strip() or len(text)>800:
+            raise ValueError("Director: invalid canonical subject")
+        text=" ".join(text.split())
+        if text.casefold() in {"exact invariant english identity and appearance","appearance and identity in english","canonical description","..."} or _foreign_script(text) or re.search(r"<(?:Subject|Picture|Video|Audio|d)\b",text,re.I) or any(x in text for x in PROMPT_SECTIONS):
+            raise ValueError("Director: canonical subjects must be English, without shot-local labels")
+        clean[key]=text
+    world=value.get("world","")
+    if not isinstance(world,str) or len(world)>1800 or not world.strip():
+        raise ValueError("Director: invalid or empty visual world")
+    return {"subjects":clean,"world":" ".join(world.split())}
+
+
+def contract_subject_issues(subject,contract):
+    """Exact invariant wording catches drift; semantic contradictions in action need review."""
+    registry=(contract or {}).get("subjects",{})
+    if not registry:
+        return []
+    found={}
+    for line in str(subject or "").splitlines():
+        m=re.match(r"^\s*<Subject (\d+)>\s*[:\-]?\s*(.*)$",line)
+        if m:
+            found[m[1]]=" ".join(m[2].split())
+    issues=[f"Subject {key} differs from director's canonical description; copy it verbatim."
+            for key,desc in registry.items() if key in found and found[key]!=desc]
+    for key,desc in found.items():
+        other=next((k for k,v in registry.items() if k!=key and v==desc),None)
+        if other is not None:
+            issues.append(f"Subject {key} uses the canonical description of Subject {other}; retain the stable ID.")
+    return issues
+
+
+_STATE_FIELDS=("location","wardrobe","cast","props","hands","pose","camera","movement","lighting")
+
+
+def continuity_state_issues(data,previous,continuing,strict=False):
+    """Opening state is a literal snapshot of the preceding END, not a second action."""
+    if not strict:return []
+    issues=[]
+    end=data.get("state")
+    required=("location","wardrobe","cast","props","hands","pose","camera","movement")
+    def valid(state):
+        return isinstance(state,dict) and all(isinstance(state.get(k),str) and state[k].strip() and len(state[k])<=400 for k in required)
+    if not valid(end):
+        issues.append(("Final state must contain short concrete location, wardrobe, cast, props, hands, pose, camera and movement.",["state"]))
+    if continuing and isinstance(previous,dict) and any(previous.get(k) for k in _STATE_FIELDS):
+        opening=data.get("opening_state")
+        if not valid(opening):
+            issues.append(("Extend requires opening_state with the same concrete state fields.",["opening_state","opening","state"]))
+        else:
+            mismatch=[k for k in _STATE_FIELDS if isinstance(previous.get(k),str) and previous[k].strip()
+                      and " ".join(str(opening.get(k) or "").split())!=" ".join(re.sub(r"<d\b[^>]*>.*?</d\s*>","",re.sub(r"<(?:Picture|Video|Audio) \d+>","reference from the preceding shot",previous[k]),flags=re.I|re.S).split())]
+            if mismatch:
+                issues.append(("Extend opening_state must copy preceding final state verbatim: "+", ".join(mismatch),
+                               ["opening_state","opening","action","ending","state"]))
+    return issues
+
+
+def exact_song_cue_issues(prompt,beat):
+    """Compare every planned lyric occurrence and local timestamp, not a substring search."""
+    scope=_section_body(prompt,"detailed_description:")
+    planned=[(round(float(x["t"]),3),str(x["text"]).strip()) for x in vocal_lines(beat)]
+    actual=[]
+    for m in re.finditer(r"(?m)^\s*At ([\d.]+)s:\s*\[singing\]\s*<d>\[[^\]\n]+\]\s*(.*?)</d>\s*\.?\s*$",scope):
+        actual.append((round(float(m[1]),3),m[2].strip()))
+    total=len(_DIALOGUE_LITERAL.findall(prompt))
+    if actual!=planned or total!=len(planned):
+        return ["Recorded vocal cues differ from the plan (words, order, local timestamps, duplicate or extra dialogue). Restore exact planned cues; do not rewrite the recording."]
+    return []
+
+
+def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),indices=None,bible="",accepted=(),refs=(),visual_contract=None):
     rows=[]
     for b in plan["beats"]:
         text=" / ".join(str(x["text"]) for x in vocal_lines(b))
@@ -1380,12 +1463,14 @@ def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),i
                      "protected":bool(seam_camera_windows(plan,b["index"])) if song else False})
     selected=list(range(len(rows))) if indices is None else list(indices)
     example={"bible":"Recurring character, outfit, visual world and story arc.",
-             "beats":[{"index":i,"goal":"Visible event.","handoff":"Final physical state."} for i in selected]}
+             "beats":[{"index":i,"goal":"Visible event.","handoff":"Final physical state."} for i in selected],
+             "visual_contract":{"subjects":{},"world":""}}
     system=("Plan a coherent film before writing individual shots. Return ONLY one valid JSON object. "
             "Use exactly these keys and types: "+json.dumps(example)+". "
             "Replace the example sentences with distinct scene events. Return exactly one complete row for EACH requested index, in order: "
             +json.dumps(selected)+". Each goal and handoff is one short English sentence (at most 18 words each). "
             "Keep the bible under 100 words. If an established bible is supplied, return it unchanged. Do not change timing, links, lyrics or references. "
+            "Return a visual_contract object: subjects is a map from stable numeric Subject IDs (strings) to exact English invariant identity and appearance descriptions; world is a concise description of fixed geography, palette, lighting and prop layout per recurring location. Inspect actual attached images, distinguish face identity from appearance. Record garment length, material, color, trim, footwear, hair and accessories only when visible or explicitly specified. If pixels are unavailable, preserve the reference without inventing those details. For deliberate user-requested wardrobe changes, put only invariant identity in the canonical description and describe the authorized changes in the beats at motivated transitions. Do not put Picture numbers, pose, momentary action or filenames in canonical descriptions. Keep the whole contract compact. Each recurring individual has one stable Subject ID; stable ensemble counts and fixed props are part of the world. If the film has no recurring characters, return an empty subjects map and a concrete nonempty world; never invent people. Return the established visual_contract unchanged if provided. "
             "Develop distinct events and maintain physical continuity on extend links. "
             "Existing accepted scenes are fixed. Preserve the established bible if provided. "
             "The roadmap is context only, not additional requested rows. Reserve the final resolution for the last segment unless the user explicitly asks otherwise. Never replace user-specified appearance or locations with invented alternatives. Reference descriptions are authoritative; do not infer appearance from filenames. No markdown or commentary.")
@@ -1396,7 +1481,7 @@ def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),i
           "song":bool(song),"segments":[rows[i] for i in selected],"requested_indices":selected,
           "roadmap":[{"index":x["index"],"link":x["link"],"music_section":x["music_section"]} for x in rows],
           "existing":[x for x in prior or [] if isinstance(x,dict) and x.get("index") in selected],
-          "established_bible":bible,"approved_plan":list(accepted or []),"reference_notes":list(refs or []),"resolved_reference_roles":connected_reference_roles(refs)}
+          "established_bible":bible,"approved_plan":list(accepted or []),"reference_notes":list(refs or []),"resolved_reference_roles":connected_reference_roles(refs),"established_visual_contract":visual_contract or {}}
     return [{"role":"system","content":system},{"role":"user","content":json.dumps(info,ensure_ascii=False)}]
 
 def validate_director(data,plan):
@@ -1411,7 +1496,10 @@ def validate_director(data,plan):
         if not all(isinstance(x,str) and x.strip() and len(x)<=1200 for x in (goal,handoff)):
             raise ValueError(f"Director: empty or oversized beat {i+1}")
         clean.append({"index":i,"goal":goal.strip(),"handoff":handoff.strip()})
-    return {"bible":data["bible"].strip()[:4000],"beats":clean}
+    result={"bible":data["bible"].strip()[:4000],"beats":clean}
+    if data.get("visual_contract") is not None:
+        result["visual_contract"]=normalize_visual_contract(data["visual_contract"])
+    return result
 
 def director_chunk(data,indices):
     """Recover only complete rows with unambiguous requested indices."""
@@ -1434,10 +1522,12 @@ def director_chunk(data,indices):
 def director_token_budget(messages):
     """Output budget only; no assumption about a provider's actual context window."""
     try:
-        n=len(json.loads(messages[1]["content"]).get("requested_indices",[]))
+        info=json.loads(messages[1]["content"])
+        if "required_subject_ids" in info:return 3072
+        n=len(info.get("requested_indices",[]))
     except (ValueError,TypeError,KeyError,IndexError):
         n=1
-    return min(4096,max(768,512+128*n))
+    return min(4096,max(1152,896+128*n))
 
 
 def director_partial_json(text):
@@ -1478,6 +1568,7 @@ def director_partial_json(text):
             else:
                 value,pos=decoder.raw_decode(raw,pos)
                 if key=="bible" and isinstance(value,str):out["bible"]=value
+                elif key=="visual_contract" and isinstance(value,dict):out["visual_contract"]=value
             pos=ws(pos)
             if raw[pos]=="}":break
             if raw[pos]!=",":break
@@ -1487,29 +1578,34 @@ def director_partial_json(text):
     return out
 
 
-def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(),refs=(),resume=None,progress=None):
+def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(),refs=(),resume=None,progress=None,require_visual_contract=False):
     if fetch is None:raise ValueError("Director requires an LLM")
-    n=len(plan["beats"]);accepted={};bible="";attempts=0
+    n=len(plan["beats"]);accepted={};bible="";attempts=0;visual_contract={}
+    typed_subjects={str(n) for role,n in reference_specs(refs).values() if role in ("face","appearance")}
     if not n:raise ValueError("Director: empty timeline")
     if isinstance(resume,dict):
         accepted.update(director_chunk({"beats":resume.get("beats",[])},list(range(n))))
         if isinstance(resume.get("bible"),str):bible=resume["bible"].strip()[:4000]
+        if resume.get("visual_contract"):visual_contract=normalize_visual_contract(resume["visual_contract"])
     def report(phase,indices=(),reason=""):
         if progress:
             progress({"phase":phase,"accepted":len(accepted),"total":n,"attempt":attempts,
                       "indices":list(indices),"reason":reason,
-                      "checkpoint":{"bible":bible,"beats":[accepted[i] for i in sorted(accepted)]}})
+                      "checkpoint":{"bible":bible,"beats":[accepted[i] for i in sorted(accepted)],**({"visual_contract":visual_contract} if visual_contract else {})}})
     def accept(data,indices):
-        nonlocal bible
+        nonlocal bible,visual_contract
         if not isinstance(data,dict):raise ValueError("Director: expected JSON object")
         found=director_chunk({"beats":data.get("beats",[])},indices)
         if not bible and isinstance(data.get("bible"),str):bible=data["bible"].strip()[:4000]
+        if not visual_contract and data.get("visual_contract"):
+            try:visual_contract=normalize_visual_contract(data["visual_contract"])
+            except ValueError:pass  # preserve complete beat rows; recover contract separately
         accepted.update(found)
         return len(found)
     def ask(indices,reason=""):
         nonlocal attempts
         messages=director_messages(plan,style,extra,profile,song,prior,indices,bible,
-                                   [accepted[i] for i in sorted(accepted)[-5:]],refs=refs)
+                                   [accepted[i] for i in sorted(accepted)[-5:]],refs=refs,visual_contract=visual_contract)
         if reason:messages.append({"role":"user","content":"Return only the requested missing indices. Use complete JSON with no commentary."})
         attempts+=1
         report("request",indices,reason)
@@ -1541,7 +1637,7 @@ def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(
         indices=missing[:24]
         while len(indices)>1:
             messages=director_messages(plan,style,extra,profile,song,prior,indices,bible,
-                                       [accepted[i] for i in sorted(accepted)[-5:]],refs=refs)
+                                       [accepted[i] for i in sorted(accepted)[-5:]],refs=refs,visual_contract=visual_contract)
             if sum(len(m["content"]) for m in messages)<=32000:break
             indices=indices[:max(1,len(indices)//2)]
         count,error=ask(indices)
@@ -1573,8 +1669,26 @@ def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(
                 if isinstance(v,str) and v.strip():
                     bible=v.strip()[:4000];break
             except ValueError:pass
+    # Typed face/appearance slots must have an explicit stable contract; old untyped
+    # plans remain compatible. Recover only the missing contract, not the roadmap.
+    if (require_visual_contract and not visual_contract) or not typed_subjects <= set(visual_contract.get("subjects",{})):
+        request=[{"role":"system","content":
+            'Return ONLY {"visual_contract":{"subjects":{},"world":""}} with actual values. Use stable numeric subject IDs as keys and exact English descriptions as values. For a characterless film use an empty subjects map and a concrete world; never invent a person. '
+            "Include every requested stable Subject ID. Inspect the attached pictures; face and appearance have distinct roles. Preserve exact visible garment, length, material, colors, trim, footwear, hair and accessories. "
+            "If images are unavailable, preserve reference appearance generically; do not guess. No Picture/Subject labels in descriptions. Preserve explicit user-requested outfit changes in the already planned events; do not rewrite the events."},
+            {"role":"user","content":json.dumps({"idea":plan["idea"],"style":style,"extra":extra,"bible":bible,"accepted_plan":ordered,"required_subject_ids":sorted(typed_subjects),"reference_notes":list(refs or []),"established_visual_contract":visual_contract},ensure_ascii=False)}]
+        for _ in range(2):
+            attempts+=1;report("bible",(),"Missing visual contract")
+            try:
+                value=_json_block(strip_thinking(fetch(request)))
+                candidate=normalize_visual_contract(value.get("visual_contract") if isinstance(value,dict) else None)
+                if candidate and typed_subjects<=set(candidate.get("subjects",{})):
+                    visual_contract=candidate;break
+            except ValueError:pass
+        if not visual_contract or not typed_subjects<=set(visual_contract.get("subjects",{})):
+            raise ValueError("Director: incomplete visual contract; preserve the roadmap and retry only the contract")
     report("complete")
-    return {"director":validate_director({"bible":bible,"beats":ordered},plan),"attempts":attempts}
+    return {"director":validate_director({"bible":bible,"beats":ordered,**({"visual_contract":visual_contract} if visual_contract else {})},plan),"attempts":attempts}
 
 
 def scene_end_state(data):
@@ -1677,7 +1791,7 @@ def reference_specs(refs):
 def explicit_reference_role(role,subject):
     who=f"<Subject {subject}>"
     return {
-        "appearance": f"Overall appearance of {who}: body proportions, silhouette, hairstyle, makeup and styling. Adapt wardrobe only as required by the story. Visual reference material only, never a physical object or collage. A designated face reference for this subject takes precedence for facial identity.",
+        "appearance": f"Overall appearance of {who}: preserve exact visible body proportions, silhouette, hairstyle, makeup, garment material, length, color, trim, footwear and accessories. Preserve the reference outfit unless an explicit user-requested wardrobe change is shown with a motivated transition. Visual reference material only, never a physical object or collage. A designated face reference for this subject takes precedence for facial identity.",
         "face": f"Exact facial identity of {who}: preserve facial proportions, eyes, nose, lips and jawline through every expression and angle. This face reference has priority over the overall look for this subject. Do not apply this face to any other person.",
         "location": "Use the reference for the intended location, architecture, spatial layout and environment; not a new character or a physical photo.",
         "prop": "Use the reference for the designated physical prop only; retain its design, ownership and handling as required by the scene.",
@@ -1715,7 +1829,7 @@ SCENE_WRITER_SCHEMA = """You are a film director. Return ONE short JSON object, 
  "sound":"diegetic ambient sound",
  "music":"music description or N/A",
  "retention":"roles of supplied reference labels in English"}
-All listed fields are strings. Optionally include "state" (object of short English strings: location, pose, hands, props, movement, camera, lighting, emotion, wardrobe, cast) describing the FINAL visible state. Do not write section headings, shot markers, technical parameters,
+All listed fields are strings. Include "state" (object of short English strings: location, pose, hands, props, movement, camera, lighting, emotion, wardrobe, cast) describing the FINAL visible state. When a director visual contract is supplied, state is required. On an Extend also include "opening_state" with the same state keys: literally copy the preceding final state values before developing any new action. Do not write section headings, shot markers, technical parameters,
 editing terminology, or explanations. Describe a single continuous shot. Use English for
 visual and sound descriptions. For spoken dialogue, if requested, use exact original words
 inside <d>[Language] words</d>. Do not invent dialogue unrelated to the idea.
@@ -1759,6 +1873,10 @@ def scene_writer_messages(plan,index,style="",refs=(),language="auto",extra="",s
         lines.extend(["Series bible: "+d["bible"],"Director's assigned event: "+d["beats"][index]["goal"],
                       "Required end state: "+d["beats"][index]["handoff"]])
         if index+1<len(parts):lines.append("Next planned event: "+d["beats"][index+1]["goal"])
+        contract=d.get("visual_contract")
+        if contract:
+            lines.append("IMMUTABLE DIRECTOR VISUAL CONTRACT (stable Subject IDs): "+json.dumps(contract,ensure_ascii=False))
+            lines.append("For each registered subject present in this shot, copy its exact canonical description verbatim after <Subject N>: in subject. Do not append scene-specific pose, alternate outfit or invented details to that line. Put physical action in opening/action/ending. Use the fixed world layout. Only explicitly planned wardrobe changes may vary; never reinterpret an appearance reference to match a lyric. Return state with concrete location, wardrobe, cast, props, hands, pose, camera and movement (use explicit none when absent).")
     else:
         lines.append("Current story beat: "+parts[index])
         if index+1<len(parts):lines.append("Next story beat for handoff only: "+parts[index+1])
@@ -1792,6 +1910,8 @@ def scene_writer_messages(plan,index,style="",refs=(),language="auto",extra="",s
                 v=re.sub(r"<d\b[^>]*>.*?</d\s*>","",v,flags=re.I|re.S)
                 safe_state[k]=v[:1200]
             lines.append("Previous planned final state: "+json.dumps(safe_state,ensure_ascii=False))
+            if director and director.get("visual_contract"):
+                lines.append("Copy every supplied previous final-state field literally into opening_state on this Extend. New actions and visible entrances occur AFTER the inherited motion context. Do not silently reset cast, position, wardrobe, camera, props or hand occupancy.")
     else:lines.append("Establish a new shot; preserve recurring identity, wardrobe and prop ownership unless the story explicitly changes them. A new shot may change camera angle or location without inheriting the predecessor's geometry.")
     if song:
         if plan.get("protect_seam_face") is False:
@@ -1847,7 +1967,7 @@ def normalize_scene_slots(value,labels):
     return "".join(part if i%2 else repair(part) for i,part in enumerate(re.split(r"(<d\b[^>]*>.*?</d\s*>)",value,flags=re.I|re.S)))
 
 
-def compile_scene_fields(data,plan,index,refs=(),song=None):
+def compile_scene_fields(data,plan,index,refs=(),song=None,visual_contract=None):
     if not isinstance(data,dict):raise ValueError("Return one JSON object with creative scene fields.")
     roles=connected_reference_roles(refs)
     labels=set(roles)
@@ -1939,6 +2059,8 @@ def compile_scene_fields(data,plan,index,refs=(),song=None):
             n=next(n for n in range(1,100) if n not in used);used.add(n)
             subject_lines[j]=f"<Subject {n}> "+subject_lines[j].strip()
     subject="\n".join(subject_lines)
+    contract_errors=contract_subject_issues(subject,visual_contract)
+    if contract_errors:raise SceneFieldError("; ".join(contract_errors),["subject","state","opening_state"])
     ids=re.findall(r"<Subject (\d+)>",subject)
     if _CO_SUBJECT.search(subject):
         raise SceneFieldError("Separate recurring people into individual <Subject N> lines; never merge roles.",["subject"])
@@ -1963,6 +2085,7 @@ def compile_scene_fields(data,plan,index,refs=(),song=None):
     prompt="\n".join(rows)
     if song:prompt=protect_song_prompt(prompt,plan,index)
     violations=check_prompt_rules(prompt,continuation=bool(b.get("overlap")))+check_local_times(prompt,b)
+    if song:violations+=exact_song_cue_issues(prompt,b)
     if violations:raise ValueError("; ".join(violations[:4]))
     return prompt
 
@@ -1990,7 +2113,10 @@ def write_structured_segment(plan,fetch,index,style="",refs=(),language="auto",e
                 data={**data,**changes}
             else:data=patch
             repair=()
-            prompt=compile_scene_fields(data,plan,index,refs,song)
+            contract=(director or {}).get("visual_contract") or {}
+            prompt=compile_scene_fields(data,plan,index,refs,song,visual_contract=contract)
+            state_errors=continuity_state_issues(data,state,plan["beats"][index].get("link")=="extend",strict=bool(contract))
+            if state_errors:raise SceneFieldError(state_errors[0][0],state_errors[0][1])
             if previous_prompt and _section_body(previous_prompt,"detailed_description:")==_section_body(prompt,"detailed_description:"):
                 raise SceneFieldError("Advance the physical action instead of repeating it.",["opening","action","ending","state"])
             warnings=story_quality_warnings(data,scene_history,index,plan)
@@ -2003,7 +2129,7 @@ def write_structured_segment(plan,fetch,index,style="",refs=(),language="auto",e
                      "warnings":warnings}
             return {"used":"llm","writer":"structured","attempts":attempt,"only":index,
                     "written":{"title":"","logline":"","segments":[{"index":index,"prompt":prompt,"note":"",
-                     "scene_state":scene_end_state(data),"story_event":{**scene_end_state(data),"event":str(data.get("summary") or "")[:1200],"action":str(data.get("action") or "")[:1200]},"writer_metrics":metrics}]}}
+                     "scene_state":scene_end_state(data),**({"scene_opening":data["opening_state"]} if isinstance(data.get("opening_state"),dict) else {}),"story_event":{**scene_end_state(data),"event":str(data.get("summary") or "")[:1200],"action":str(data.get("action") or "")[:1200]},"writer_metrics":metrics}]}}
         except (ValueError,WriterResponseTooLong) as exc:
             error=str(exc)
             repair=getattr(exc,"fields",())

@@ -174,6 +174,7 @@ export class H3Editor {
     this.monitorStart?.();
     requestAnimationFrame(() => { if (this.root) { this.renderTimeline(); this.layoutStage(); } });
     this.reattachInflight?.();
+    this.projSyncQueued?.();
     setTimeout(() => this.maybeShowWelcome?.(), 400);
     (this.host.getRaw || this.host.get)?.("/h3lab/themes").then((data) => loadPluginThemes(() => data).then(({ warnings }) => {
       if (warnings?.length) this.toast?.(T("Темы: {0}", warnings.slice(0, 2).join("; ")), true);

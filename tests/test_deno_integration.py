@@ -61,7 +61,8 @@ def test_completed_low_audio_survives_high_pass(mode,monkeypatch):
             class Result:
                 result=({"samples":packed((v+3,a.clone()))},)
             return Result()
-    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS,"DenoMiniMaxH3TiledSampler",Tiled)
+    from h3s.h3s_backends import registry
+    monkeypatch.setattr(registry,"tiled_sampler",lambda:Tiled)
     out,_=L.two_pass_sample(model,[],[],None,{"samples":packed((video,audio)),"noise_mask":packed((maskv,maska))},
         None,None,"simple",2,1,123,1.,1.,.6,0,0,0,
         sigmas_low=torch.tensor([1.,0.]),sigmas_high=torch.tensor([.3,0.]),
@@ -102,11 +103,7 @@ def test_real_deno_grain_chunk_stability_and_stream(tmp_path,monkeypatch):
     from pathlib import Path
     from h3s import h3s_media as media
     from h3s import h3s_stream_export as pipe
-    source=Path(__file__).resolve().parents[2]/"comfyui-deno-custom-nodes"/"deno_film_grain.py"
-    if not source.is_file():pytest.skip("Optional DENO nodes are not installed")
-    spec=importlib.util.spec_from_file_location("_h3_test_deno_grain",source)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    monkeypatch.setattr(G,"node",module.DenoFilmGrain)
+    from h3s.h3s_backends.deno import deno_film_grain as module
     frames=torch.full((9,64,96,3),.45)
     cfg={"enabled":True,"amount":6,"seed":45}
     whole=G.apply_all(frames,cfg,chunk=9)

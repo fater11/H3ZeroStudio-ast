@@ -246,7 +246,7 @@ def test_dependencies_say_what_to_install(monkeypatch):
     for e in dep["engines"]:
         for node in e["nodes"]:
             assert node["install"] and node["url"] is not None
-        assert any("git clone" in n["install"] for n in e["nodes"] if n["kind"] == "pack")
+        assert all(n["kind"] != "pack" and "git clone" not in n["install"] for n in e["nodes"])
         assert all(m["size"] for m in e["models"])
 
 
@@ -259,4 +259,4 @@ def test_dependencies_report_missing_nodes(monkeypatch):
     dep = relay.dependencies()
     assert dep["ok"] is False
     relay_row = next(e for e in dep["engines"] if e["engine"] == "relay")
-    assert any("comfyui-OreX" in m for m in relay_row["missing"])
+    assert any("H3ZeroStudio-Lab" in m for m in relay_row["missing"])

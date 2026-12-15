@@ -233,10 +233,8 @@ def two_pass_sample(low_res_model, positive, negative, vae, latent_image, sample
         if sigmas_low is None:
             sigmas_low = comfy.samplers.calculate_sigmas(ms_low,scheduler,transition).cpu()
         if high_mode == "tiled":
-            import nodes
-            tiled_node = nodes.NODE_CLASS_MAPPINGS.get("DenoMiniMaxH3TiledSampler")
-            if tiled_node is None or not callable(getattr(tiled_node,"sample",None)):
-                raise RuntimeError("Tiled High Res requires DENO MiniMax H3 Tiled Sampler v0.7.133 or compatible")
+            from ..h3s_backends import registry
+            tiled_node = registry.tiled_sampler()
             if cfg_high != 1.0:
                 raise ValueError("Tiled High Res uses Euler / CFG 1 only")
             if not isinstance(tile_config,(tuple,list)) or len(tile_config)!=4:

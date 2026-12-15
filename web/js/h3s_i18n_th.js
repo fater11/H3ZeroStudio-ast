@@ -2365,7 +2365,7 @@ export default {
   "Предиктор Veda": "ตัวทำนาย Veda",
   "Предиктор из models/veda/. Вызов veda_comfy.comfy_patch.apply — без проводов.": "Predictor จาก models/veda/ เรียก veda_comfy.comfy_patch.apply — ไม่ต้องเชื่อมสาย",
   "Нет предиктора: положите .safetensors в models/veda/.": "ไม่มี predictor: ใส่ไฟล์ .safetensors ไว้ใน models/veda/",
-  "Установите custom node Veda Sparse Attention (veda-sparse/Veda-on-ComfyUI) и перезапустите ComfyUI.": "ติดตั้งโหนด Veda Sparse Attention (veda-sparse/Veda-on-ComfyUI) แล้วรีสตาร์ท ComfyUI",
+  "Встроенная VEDA недоступна: проверьте версию H3ZeroStudio-Lab, ComfyUI и библиотеку Triton.": "VEDA ในตัวไม่พร้อมใช้งาน: ตรวจสอบ H3ZeroStudio-Lab, ComfyUI และ Triton",
   "TeaCache (кэш шагов H3)": "TeaCache (แคชสเต็ปของ H3)",
   "Таймстеп-кэш H3 (Icyoung/ComfyUI-MiniMaxH3-TeaCache или совместимый). Может чуть снизить детализацию.": "แคช timestep ของ H3 (Icyoung/ComfyUI-MiniMaxH3-TeaCache หรือที่เข้ากันได้) อาจลดรายละเอียดเล็กน้อย",
   "Не установлено: поставьте ComfyUI-MiniMaxH3-TeaCache (или совместимый) в custom_nodes.": "ไม่ได้ติดตั้ง: ใส่ ComfyUI-MiniMaxH3-TeaCache (หรือที่เข้ากันได้) ไว้ใน custom_nodes",

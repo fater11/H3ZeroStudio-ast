@@ -1282,21 +1282,17 @@ def piflow_has_pruned_layout(path):
 
 
 def piflow_patch_and_sigmas(model, steps, settings=None):
-    """Use the installed piFlow custom nodes, including DWD; 2 and 4 steps have separate adapters.
+    """Use the bundled piFlow H3 runtime, including DWD; 2 and 4 steps have separate adapters.
 
     The adapter file comes from `settings` (piflow_lora2 / piflow_lora4) exactly like the
     preflight check and the cache key, so a selected custom adapter is the one that is loaded.
     """
-    import nodes
+    from .h3s_backends.piflow.adapter import LakonLabAdapterLoader as loader
+    from .h3s_backends.piflow.piflow_scheduler import PiFlowScheduler as scheduler
     n = int(steps)
     if n not in (2, 4):
-        raise ValueError("pi-H3: поддерживаются только 2 или 4 шага")
+        raise ValueError("pi-H3 supports only 2 or 4 steps")
     adapter = piflow_adapter_name(settings or {}, n)
-    loader = nodes.NODE_CLASS_MAPPINGS.get("Load LakonLab Adapter")
-    scheduler = nodes.NODE_CLASS_MAPPINGS.get("pi-Flow Scheduler")
-    decoder = nodes.NODE_CLASS_MAPPINGS.get("DWD Decode")
-    if not loader or not scheduler or (not (settings or {}).get("pi_nondwd") and not decoder):
-        raise ValueError("pi-H3: ноды LakonLab не загружены. Перезапустите ComfyUI после установки ComfyUI-piFlow.")
     model = loader().load_adapter(model, adapter, 1.0)[0]
     # Уровень шума, с которого стартует pi-DWD, — аналог phase-2 noise level у WanGP
     # (у них 0.9035). Вынесен в настройки, чтобы проверять его влияние на пережигание.
@@ -2306,8 +2302,8 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     if dynamic_state is not None:
         dynamic_state.verify()
     if pi_sigmas is not None and not s.get("pi_nondwd"):
-        import nodes
-        pixels = nodes.NODE_CLASS_MAPPINGS["DWD Decode"]().decode({"samples": out})[0]
+        from .h3s_backends.piflow.adapter import DWDDecode
+        pixels = DWDDecode().decode({"samples": out})[0]
         if wangp_win is not None:
             wangp_hook.verify()
             ov_,oa_=out.unbind()
@@ -3198,6 +3194,13 @@ def run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=N
 
 def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, stream_output=False, return_latent=True):
     proj = core.limited_project(core.normalize_project(project))
+    def persist_queued_take(res):
+        if str(node_id or "").startswith("h3lab-project-"):
+            try:
+                from . import h3s_queue_results
+                h3s_queue_results.record(project,node_id,res)
+            except Exception as exc:
+                log(f"queue result persistence failed: {exc}")
     PIFLOW_RUN["frames"].clear()
     RUN_LATENT_STATS["ref"] = None
     core.validate_ref_flf_exclusive(proj)
@@ -4674,6 +4677,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             log(f"  post-sampling timing: VAE decode {decode_done_t - post_t0:.1f}s; "
                 f"latent chain {chain_done_t - decode_done_t:.1f}s; preview/audio/MP4 {media_done_t - chain_done_t:.1f}s; "
                 f"take master {master_done_t - master_t0:.1f}s; gallery {time.perf_counter() - master_done_t:.1f}s")
+            persist_queued_take(res)
             notify("seg_done", seg=i, result=res)
             del frames
             if fresh:
@@ -4952,6 +4956,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 log(f"memory after segment {i + 1}: CUDA allocated {allocated:.2f} GiB, reserved {reserved:.2f} GiB; {ram()}")
             except Exception as e:
                 vlog(f"memory probe skipped: {e}")
+        persist_queued_take(res)
         notify("seg_done", seg=i, result=res)
     if operation in ("generate", "colour"):
         # No full movie in these actions. Downstream ComfyUI outputs remain valid,

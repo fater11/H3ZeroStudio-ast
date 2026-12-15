@@ -75,6 +75,7 @@ export class Studio extends H3Editor {
     this.globSync?.(); this.mpSync?.(); this.filesSync?.(); this.timerSync?.(); this.monitorStart?.();
     requestAnimationFrame(() => { if (this.root) { this.renderTimeline(); this.layoutStage(); this.root.classList.add("is-in"); } });
     this.reattachInflight?.();
+    this.projSyncQueued?.();
     setTimeout(() => this.maybeShowWelcome?.(), 400);
   }
   close() {

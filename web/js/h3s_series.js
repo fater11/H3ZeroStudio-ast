@@ -1058,7 +1058,7 @@ export function installSeries(Editor, { C, h, ICON }) {
     },
 
     srDirectorKey(st=this.srState) {
-      return JSON.stringify([this.srPromptContext(st),st.writerProfile||"auto",st.plan?.beats]);
+      return JSON.stringify(["visual-contract-v1",this.srPromptContext(st),st.writerProfile||"auto",st.plan?.beats]);
     },
 
     async srEnsureDirector(st,cfg) {
@@ -1206,6 +1206,9 @@ export function installSeries(Editor, { C, h, ICON }) {
       const request={writer_mode:"review",plan,written:{...st.written,review:undefined},style:st.style,extra:st.extra,
         director:st.director&&st.directorKey===this.srDirectorKey(st)?st.director:undefined,
         review_refs:plan.beats.map(b=>this.srNotes(b.index)),
+        // Direct asset slots have stable numbering throughout the series. Card slots may move
+        // when an Extend inserts a continuity image; their descriptions remain in review_refs.
+        attachments:this.srReferenceAttachments(0).filter(a=>a.kind==="asset"),
         song:this.srSong()||undefined,word_timestamps:st.words||[],
         review_mode:st.reviewMode||"standard",review_fix:st.reviewFix!==false,review_cycles:Math.max(0,Math.min(2,Number(st.reviewCycles??2)||0)),
         use_llm:!!model,api_base:cfg.api_base,api_key:cfg.api_key,api_model:model,

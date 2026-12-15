@@ -401,13 +401,25 @@ def register():
                                 output_resolution=str(b.get("output_resolution") or "Default"),
                                 input_resolution=str(b.get("input_resolution") or "Default"),
                                 chunk_frames=int(b.get("chunk_frames") or 180),
-                                overlap_frames=int(b.get("overlap_frames") or 15),
-                                steps=int(b.get("steps") or 1), cfg=float(b.get("cfg") or 1.0),
+                                overlap_frames=int(b.get("overlap_frames", 15)),
+                                steps=int(b.get("steps") or 1), cfg=float(b.get("cfg", 1.0)),
                                 detail=float(b.get("detail") if b.get("detail") is not None else 1.0),
                                 encoder=str(b.get("encoder") or "x264_medium"),
                                 stream_decode=bool(b.get("stream_decode", True)),
                                 continue_if_stopped=bool(b.get("continue_if_stopped", True)),
-                                seed=int(b.get("seed") or 777), **extra)
+                                seed=int(b.get("seed", 777)), **extra)
+
+    @routes.post("/h3lab/upscale/relay/final")
+    async def relay_project_final(request):
+        from . import h3s_upscale_video as relay
+        b=await request.json()
+        return await _json_call(relay.queue_project_final,b.get("project"),b.get("source"),
+                                output_resolution=str(b.get("output_resolution") or "Default"),
+                                chunk_frames=int(b.get("chunk_frames") or 60),
+                                overlap_frames=int(b.get("overlap_frames",15)),
+                                encoder=str(b.get("encoder") or "x264_medium"),
+                                detail=float(b.get("detail",1.0)),steps=1,cfg=1.0,
+                                stream_decode=True,continue_if_stopped=True)
 
     @routes.get("/h3lab/upscale/relay/state")
     async def relay_state(request):
@@ -753,7 +765,7 @@ def register():
             if b.get("writer_mode")=="director":
                 return series.write_director(plan,fetch,style=str(b.get("style") or ""),extra=str(b.get("extra") or ""),
                     profile=str(b.get("profile") or "auto"),song=dict(b.get("song") or {}) or None,prior=b.get("prior") or [],refs=b.get("ref_notes") or [],
-                    resume=b.get("director_resume"),progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))))
+                    resume=b.get("director_resume"),progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))),require_visual_contract=True)
             only = b.get("only")
             # ref_notes — строки для писателя («<Picture 1> — героиня»), refs — id ассетов для проекта
             notes = b.get("ref_notes")
@@ -1368,10 +1380,11 @@ def register():
             return web.json_response({"error": f"не удалось прочитать аудио: {e}"}, status=500)
 
     # ---------------------------------------------------------------- «Галерея» / «Проекты»
-    async def _json_call(fn, *args):
+    async def _json_call(fn, *args, **kwargs):
         import asyncio
+        from functools import partial
         try:
-            return web.json_response({"ok": True, "data": await asyncio.get_running_loop().run_in_executor(None, fn, *args)})
+            return web.json_response({"ok": True, "data": await asyncio.get_running_loop().run_in_executor(None, partial(fn, *args, **kwargs))})
         except FileNotFoundError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=404)
         except KeyError as e:                     # str(KeyError(259)) — это «259»: показываем как есть
@@ -1423,6 +1436,11 @@ def register():
     async def project_get(request):
         from . import h3s_library as lib
         return await _json_call(lib.project_get, request.rel_url.query.get("id", ""))
+
+    @routes.get("/h3lab/project/queue_results")
+    async def project_queue_results(request):
+        from . import h3s_queue_results as qr
+        return await _json_call(qr.receipts,request.rel_url.query.get("id",""))
 
     @routes.post("/h3lab/project/save")
     async def project_save(request):

@@ -341,7 +341,12 @@ def project_save(project, meta=None):
         raise ValueError("нет id проекта")
     meta = dict(meta or {})
     meta.update({"id": pid, "name": str(project.get("name") or meta.get("name") or "H3 проект")[:200], "updated": int(time.time())})
-    _write_json(os.path.join(projects_dir(), pid + ".json"), {"v": 1, "meta": meta, "project": project})
+    with _LOCK:
+        from . import h3s_queue_results as qr
+        if qr.merge(project,qr.receipts(pid)):
+            meta["done"]=sum(bool((s.get("result") or {}).get("video")) for s in project.get("segments",[]))
+            if not meta.get("poster"):meta["poster"]=next(((s.get("result") or {}).get("poster") for s in project["segments"] if (s.get("result") or {}).get("poster")),None)
+        _write_json(os.path.join(projects_dir(), pid + ".json"), {"v": 1, "meta": meta, "project": project})
     return meta
 
 

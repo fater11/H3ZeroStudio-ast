@@ -107,37 +107,13 @@ def _registered(name):
 
 
 def _import_veda():
-    """Return (comfy_patch, settings_mod, nodes_mod) or None. Never raises."""
+    """Only the bundled VEDA runtime; never scan sibling custom nodes or sys.path."""
     try:
-        from veda_comfy import comfy_patch, settings as veda_settings, nodes as veda_nodes
-        return comfy_patch, veda_settings, veda_nodes
-    except Exception:
-        pass
-    # custom_nodes/<folder>/veda_comfy when the pack folder itself isn't a package root
-    try:
-        import folder_paths
-        roots = list(getattr(folder_paths, "folder_names_and_paths", {}).get("custom_nodes", [[]])[0] or [])
-        if not roots:
-            base = os.path.dirname(os.path.dirname(os.path.abspath(folder_paths.__file__)))
-            roots = [os.path.join(base, "custom_nodes")]
-    except Exception:
-        roots = []
-    for root in roots:
-        if not os.path.isdir(root):
-            continue
-        for name in os.listdir(root):
-            pkg = os.path.join(root, name, "veda_comfy")
-            if not os.path.isdir(pkg):
-                continue
-            parent = os.path.join(root, name)
-            if parent not in sys.path:
-                sys.path.insert(0, parent)
-            try:
-                from veda_comfy import comfy_patch, settings as veda_settings, nodes as veda_nodes
-                return comfy_patch, veda_settings, veda_nodes
-            except Exception:
-                continue
-    return None
+        from .h3s_backends.veda import comfy_patch, settings, nodes
+        return comfy_patch, settings, nodes
+    except Exception as exc:
+        _log.debug("Bundled VEDA unavailable: %s",exc)
+        return None
 
 
 def _veda_predictors():

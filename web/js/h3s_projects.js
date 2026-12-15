@@ -4,6 +4,90 @@ import { T } from "./h3s_i18n.js";
 // and import. The live copy of the open project stays in the workflow node as before.
 const fmtMB = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(2) + T(" ГБ") : (b / 1048576).toFixed(1) + T(" МБ"));
 
+
+// Use ComfyUI's real queue, not the current canvas. A separate node ID prevents
+// the open editor from receiving another project's clip results.
+const PROJECT_NODES = new Set(["ZL_H3ZeroStudioLab", "ZL_H3StudioLab"]);
+const submitting = new Set();
+
+export function projectQueueState(queue) {
+  const running = Array.isArray(queue?.queue_running) ? queue.queue_running : [];
+  const pending = Array.isArray(queue?.queue_pending) ? [...queue.queue_pending].sort((a,b)=>Number(a[0])-Number(b[0])) : [];
+  const projects = new Map();
+  const add = (entry, state, position) => {
+    for (const n of Object.values(entry?.[2] || {})) {
+      if (!PROJECT_NODES.has(n?.class_type)) continue;
+      try {
+        const raw=n.inputs?.project, p=typeof raw==="string"?JSON.parse(raw):raw;
+        if (!p?.id || typeof p.id!=="string") continue;
+        if (!projects.has(p.id)) projects.set(p.id,{state,position,promptId:String(entry[1]||""),token:p.run?.client_token||""});
+      } catch (_) { /* malformed or wired project input; not a saved-project job */ }
+    }
+  };
+  running.forEach(e=>add(e,"running",0));
+  pending.forEach((e,i)=>add(e,"pending",i+1));
+  return {projects,busy:running.length>0||pending.length>0};
+}
+
+
+// Attach only completed results from the exact submitted generation inputs.
+// Never restore queued prompts/settings over a user's newer edits.
+export function mergeQueuedResults(C,p,records) {
+  const snapshotKeys=["prompt","refs","refs_manual_order","voice_bindings","cards","frames","overrides","link","upscale","model_preset"];
+  const clone=v=>JSON.parse(JSON.stringify(v));
+  let count=0;
+  for(const rec of (records||[])){
+    if(rec.project?.id!==p.id)continue;
+    const source=C.normalizeProject(rec.project);
+    const sigs={},current={};
+    for(const res of (rec.results||[])){
+      const i=res.index,k=res.kind,s=p.segments?.[i],orig=source.segments?.[i];
+      if(!Number.isInteger(i)||!s||!orig||s.id!==orig.id||s.freeze||s.pin||!res.video||!res.key||!C.RUN_KINDS.includes(k))continue;
+      if(s.result?.video)continue; // do not replace an explicitly chosen take
+      sigs[k] ||= C.segmentSigs(source,k);
+      current[k] ||= C.segmentSigs(p,k);
+      const sig=sigs[k][i];
+      if(!sig||sig!==current[k][i])continue;
+      const result=clone(res);
+      s.takes ||= [];
+      let take=s.takes.find(t=>t.key===res.key);
+      if(!take){
+        take={id:"tq_"+res.key,key:res.key,sig,seed:res.seed,created:res.created||Math.floor(Date.now()/1000),
+          snap:Object.fromEntries(snapshotKeys.map(key=>[key,clone(orig[key]??null)])),
+          psnap:{settings:clone(source.settings),mp:clone(C.segmentPreset(source,i)),prev:i?sigs[k][i-1]:null},result};
+        s.takes.push(take);
+      }else Object.assign(take,{sig,result});
+      s.takes=s.takes.slice(-C.MAX_TAKES);
+      s.active_take=take.id;s.result={...result,sig};
+      count++;
+    }
+  }
+  return count;
+}
+
+export function buildProjectQueuePrompt(C, saved, token) {
+  // normalize a detached snapshot only. Never change the current workflow/widget.
+  const p=C.normalizeProject(JSON.parse(JSON.stringify(saved)));
+  if (!p.id || !p.segments?.length) throw new Error(T("В проекте нет сегментов для генерации"));
+  const pp=p.model_presets?.[p.settings?.model_preset];
+  if (!pp || !(pp.vae || (pp.base==="checkpoint" && pp.model)))
+    throw new Error(T("Для запуска из списка сохраните в проекте пресет с VAE. Подключённые ноды workflow не используются."));
+  for(let i=0;i<p.segments.length;i++){
+    const pr=C.segmentPreset(p,i);
+    if(!pr?.model || !(pr.clip||pr.base==="checkpoint"))
+      throw new Error(T("Сегмент {0}: сохраните пресет модели и текстового энкодера.",i+1));
+  }
+  if ((p.audio?.clips||[]).length && !pp.audio_vae)
+    throw new Error(T("Для проекта со звуковой дорожкой укажите Audio VAE в сохранённом пресете."));
+  // A full timeline generation, reusing existing takes. Never inherit a stale
+  // selected segment, region, export, face or audio operation from the saved copy.
+  p.run={operation:"generate",upto:-1,only:-1,kind:"",region:"",client_token:token};
+  p.queue_sigs=Object.fromEntries(C.RUN_KINDS.map(k=>[k,C.segmentSigs(p,k)]));
+  return {client_id:"h3lab-library-"+token,prompt:{
+    ["h3lab-project-"+token]:{class_type:"ZL_H3ZeroStudioLab",inputs:{project:JSON.stringify(p)}}
+  }};
+}
+
 export function installProjects(Editor, { C, h, ICON }) {
   const fmtDate = (t) => (t ? new Date(t * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
   Object.assign(Editor.prototype, {
@@ -14,11 +98,32 @@ export function installProjects(Editor, { C, h, ICON }) {
       return { name: p.name || T("H3 проект"), seconds: Math.round(frames / C.FPS * 10) / 10, segments: p.segments.length,
         done: p.segments.filter((s) => s.result?.video).length, poster, wh: [w, hh], assets: p.assets.length };
     },
+    async projSyncQueued({persist=true,render=true}={}) {
+      if(!this.p?.id||this.run?.active||!this.host.get)return 0;
+      const pid=this.p.id;
+      if(this._queueSync?.pid===pid)return this._queueSync.promise;
+      const promise=(async()=>{
+        try{
+          const rows=await this.host.get("/h3lab/project/queue_results",{id:pid});
+          if(this.p?.id!==pid||this.run?.active)return 0;
+          const n=mergeQueuedResults(C,this.p,rows);
+          if(n){
+            this.host.save?.(JSON.stringify(this.p));this.host.onChange?.(this.p);
+            if(render&&this.root)this.renderAll();
+            if(persist)this.projAutosave();
+          }
+          return n;
+        }catch(e){return 0;}
+      })();
+      this._queueSync={pid,promise};
+      try{return await promise;}finally{if(this._queueSync?.promise===promise)this._queueSync=null;}
+    },
     /** Autosave of the open project to the list (debounced; called after every save to the node). */
     projAutosave(now = false) {
       clearTimeout(this._projT);
       const go = async () => {
         if (!this.p?.id || !this.host.call) return;
+        if(!this.run?.active)await this.projSyncQueued({persist:false,render:false});
         const json = JSON.stringify(this.p);
         if (json === this._projSaved) return;
         try { await this.host.call("/h3lab/project/save", { project: this.p, meta: this.projMeta() }); this._projSaved = json; this._projAt = Date.now(); }
@@ -72,25 +177,103 @@ export function installProjects(Editor, { C, h, ICON }) {
         const card = h("div", { class: "h3l-pcard" + (open ? " open" : ""), title: open ? T("Открыт сейчас") : T("Клик — открыть · правый клик — действия") },
           h("div", { class: "pv" }, m.poster ? h("img", { src: this.host.url(m.poster), loading: "lazy", draggable: "false" }) : h("div", { class: "noimg" }, "▶")),
           h("div", { class: "in" }, h("b", null, m.name || m.id), h("span", null, [m.seconds != null ? m.seconds + T(" с") : "", m.segments != null ? m.segments + T(" отр.") : "", open ? T("открыт") : ""].filter(Boolean).join(" · ")),
-            h("small", null, fmtDate(m.updated))),
+            h("small", null, fmtDate(m.updated)), h("small", {"data-project-queue":m.id, hidden:true, class:"h3l-note"}, "")),
           h("button", { class: "h3l-btn sm icon more", title: T("Действия"), html: "⋯" }));
         card.onclick = (e) => { if (e.target.closest(".more")) return this.projMenu(e, m); if (!open) this.projOpen(m.id); };
         card.addEventListener("contextmenu", (e) => this.projMenu(e, m));
         grid.append(card);
       }
       this.uiRestore(this.$.left, snap, true); this.leftRestore?.();
+      this.projQueueRefresh(grid);
+    },
+
+    async projQueueRefresh(grid=this.$?.projGrid) {
+      if(!grid?.isConnected || grid!==this.$?.projGrid) return;
+      clearTimeout(this._projQueueTimer);
+      const seq=(this._projQueueSeq||0)+1;this._projQueueSeq=seq;
+      try {
+        const q=projectQueueState(await this.host.getRaw("/queue"));
+        if(grid!==this.$?.projGrid || !grid.isConnected || seq!==this._projQueueSeq)return;
+        this._projQueue=q;
+        for(const el of grid.querySelectorAll("[data-project-queue]")){
+          const state=q.projects.get(el.dataset.projectQueue);
+          el.textContent=state?.state==="running"?T("Генерация выполняется"):state?.state==="pending"?T("В очереди: {0}",state.position):"";
+          el.hidden=!state;
+        }
+      } catch (_) {
+        if(seq===this._projQueueSeq){
+          this._projQueue=null;
+          for(const el of grid.querySelectorAll("[data-project-queue]"))el.hidden=true;
+        }
+      } finally {
+        if(grid===this.$?.projGrid && grid.isConnected && seq===this._projQueueSeq)
+          this._projQueueTimer=setTimeout(()=>this.projQueueRefresh(grid),3000);
+      }
+    },
+
+    async projSubmit(m, mode="queue") {
+      const id=m.id;
+      if(submitting.has(id))return;
+      submitting.add(id);
+      let token="";
+      try {
+        // Always consult the actual server queue at click time.
+        const check=async()=>{
+          const q=projectQueueState(await this.host.getRaw("/queue"));
+          if(q.projects.has(id))throw new Error(T("Этот проект уже выполняется или стоит в очереди."));
+          if(mode==="start" && q.busy)throw new Error(T("ComfyUI занят. Выберите «Добавить в очередь»."));
+        };
+        await check();
+        if(id===this.p.id && this.run?.active)throw new Error(T("Этот проект уже выполняется или стоит в очереди."));
+        const saved=id===this.p.id?JSON.parse(JSON.stringify(this.p)):await this.host.get("/h3lab/project",{id});
+        if(saved?.id!==id)throw new Error(T("Сохранённый проект не найден."));
+        token=C.newId("pq");
+        const body=buildProjectQueuePrompt(C,saved,token);
+        if(id===this.p.id){
+          await this.host.call("/h3lab/project/save",{project:saved,meta:this.projMeta(saved)});
+          // The autosave marker must not cover an edit made during the request.
+          if(JSON.stringify(this.p)===JSON.stringify(saved))this._projSaved=JSON.stringify(saved);
+        }
+        await check();
+        const result=await this.host.queueSavedProject(body);
+        if(!result?.prompt_id)throw new Error(T("ComfyUI не подтвердил постановку задачи."));
+        this.toast(mode==="start"?T("Проект «{0}» отправлен на генерацию",m.name||id):T("Проект «{0}» добавлен в очередь",m.name||id));
+        return result;
+      } catch(e) {
+        // A lost response may have accepted the job. Do not retry automatically.
+        if(e?.transport && token){
+          try{
+            const state=projectQueueState(await this.host.getRaw("/queue")).projects.get(id);
+            if(state?.token===token){
+              this.toast(T("Проект «{0}» добавлен в очередь",m.name||id));
+              return {prompt_id:state.promptId};
+            }
+          }catch(_){}
+          this.toast(T("Ответ ComfyUI потерян. Проверьте очередь перед повторным запуском."),true);
+        }else this.toast(T("Не удалось запустить проект: ")+String(e?.message||e),true);
+        return null;
+      } finally {
+        submitting.delete(id);
+        this.projQueueRefresh?.();
+      }
     },
 
     projMenu(e, m) {
       const open = m.id === this.p.id;
+      const job=this._projQueue?.projects?.get(m.id);
+      const busy=submitting.has(m.id)||!!job||(open&&this.run?.active);
       this.openMenu(e, m.name || m.id, [
+        {label:T("Запустить генерацию"), title:T("Запустить сохранённый проект, если очередь свободна"),dis:busy||this._projQueue?.busy,fn:()=>this.projSubmit(m,"start")},
+        {label:T("Добавить в очередь"),title:T("Генерация после текущих задач, без открытия проекта"),dis:busy,fn:()=>this.projSubmit(m,"queue")},
+        job?{why:job.state==="running"?T("Генерация выполняется"):T("В очереди: {0}",job.position)}:null,
+        "sep",
         { label: open ? T("Открыт") : T("Открыть"), fn: () => this.projOpen(m.id), dis: open || this.run.active },
         { label: T("⧉ Дублировать"), fn: async () => this.projDuplicate(open ? this.p : await this.host.get("/h3lab/project", { id: m.id })) },
         { label: T("Переименовать…"), fn: () => this.projRename(m) },
         { label: T("⇩ Экспорт zip…"), fn: async () => this.projExportDialog(open ? this.p : await this.host.get("/h3lab/project", { id: m.id })) },
         "sep",
         open ? { why: T("Открытый проект нельзя удалить — сначала откройте другой") } : null,
-        { icon: ICON.trash, label: T("Удалить…"), danger: true, dis: open, fn: () => this.projDelete(m) },
+        { icon: ICON.trash, label: T("Удалить…"), danger: true, dis: open || busy, fn: () => this.projDelete(m) },
       ]);
     },
 
@@ -116,6 +299,7 @@ export function installProjects(Editor, { C, h, ICON }) {
         await this.projAutosave(true);
         const p = await this.host.get("/h3lab/project", { id });
         this.loadProject(p, T("Открыт проект «{0}»", p.name || id));
+        await this.projSyncQueued();
       } catch (e) { this.toast(T("Не удалось открыть: ") + (e.message || e), true); }
     },
     async projNew() {
@@ -173,6 +357,9 @@ export function installProjects(Editor, { C, h, ICON }) {
       go.onclick = async () => {
         go.disabled = true;
         try {
+          const q=projectQueueState(await this.host.getRaw("/queue"));
+          if(submitting.has(m.id)||q.projects.has(m.id))
+            throw new Error(T("Нельзя удалить проект, пока он выполняется или стоит в очереди."));
           await this.host.call("/h3lab/project/delete", { id: m.id, files });
           this.toast(T("Проект «{0}» удалён", m.name || m.id) + (files ? T(" вместе с файлами") : T(" (файлы оставлены)"))); close(); this.projFill(true);
         } catch (e) { this.toast(T("Не удалось удалить: ") + (e.message || e), true); go.disabled = false; }

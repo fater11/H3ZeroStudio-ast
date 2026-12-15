@@ -147,7 +147,8 @@ def test_chain_tiled_contract_preserves_audio_and_mask(monkeypatch):
             class Result:
                 result=({"samples":comfy.nested_tensor.NestedTensor((v+vm,a.clone()))},)
             return Result()
-    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS,"DenoMiniMaxH3TiledSampler",Tiled)
+    from h3s.h3s_backends import registry
+    monkeypatch.setattr(registry,"tiled_sampler",lambda:Tiled)
     out=M.tiled_refine(Model(),[],video,audio,vmask,amask,torch.tensor([.3,0.]),42,(640,640,192,192))
     v,a=out.unbind()
     assert torch.equal(v[:,:,:2],video[:,:,:2])

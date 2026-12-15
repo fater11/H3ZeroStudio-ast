@@ -524,7 +524,7 @@ export function installSettings(Editor, { C, h, ICON }) {
           onclick: () => ok && put({ attention: id }),
           onkeydown: (e) => { if (ok && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); put({ attention: id }); } } },
           label + (ok ? "" : " ✕"))));
-      const vedaHint = !caps.veda ? T("Установите custom node Veda Sparse Attention (veda-sparse/Veda-on-ComfyUI) и перезапустите ComfyUI.")
+      const vedaHint = !caps.veda ? T("Встроенная VEDA недоступна: проверьте версию H3ZeroStudio-Lab, ComfyUI и библиотеку Triton.")
         : !(caps.veda_predictors || []).length ? T("Нет предиктора: положите .safetensors в models/veda/.")
         : T("Предиктор из models/veda/. Вызов veda_comfy.comfy_patch.apply — без проводов.");
       const preds = caps.veda_predictors || [];
@@ -1034,7 +1034,7 @@ export function installSettings(Editor, { C, h, ICON }) {
           ? T("Legacy · pi-H3 ({0} шага). Сохранённые параметры работают как прежде. Выберите обычный режим и нажмите «Применить», чтобы отключить pi. Пятикадровые стыки перейдут на стандартное перекрытие; потребуется пересчёт изменённых отрезков.", g.piflow_steps)
           : uiPi ? T("pi-H3: одноэтапная генерация, {0} шага(ов), Euler, CFG 1 и расписание pi-Flow задаются автоматически.", displayedGenMode === "pi2" ? 2 : 4)
           : uiLuna ? T("Low Res: {0} шаг(ов), High Res: {1} шаг(ов). Масштаб — доля конечной ширины и высоты; High Res denoise управляет начальной σ второго прохода. Внешние SIGMAS не используются.", lowhighLow, lowhighTotal - lowhighLow)
-          : uiUltra ? "UltraFrame: Stage 1 (50%) \u2192 selected H3 latent upscaler x2 \u2192 DWD Stage 2. Kitchen, Euler, CFG 1. Ref-Delta-Fused / Singularity pruned only, no extra LoRA. Image refs, 22-frame overlap."
+          : uiUltra ? "UltraFrame: Stage 1 (50%) \u2192 selected H3 latent upscaler x2 \u2192 DWD Stage 2. Kitchen, Euler, CFG 1. Ref-Delta-Fused / Singularity pruned only, no extra LoRA. Image refs, 22-frame overlap." 
           : uiTwo ? T("2 этапа: каждый отрезок сначала черновиком {0}×{1}, затем сразу чистовик — апскейл и доработка до {2}×{3} (композиция, движение и звук черновика сохраняются).", dw, dh, w, hh)
           : T("1 этап: каждый отрезок сразу в {0}×{1}.", w, hh)),
         normalControls ? h("div", { class: "h3l-note" }, T("Сначала выберите режим выше, затем нажмите «Применить». «Черновик» клипа использует параметры «Прохода 1» ниже.")) : null,

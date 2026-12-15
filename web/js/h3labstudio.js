@@ -50,6 +50,17 @@ function makeHost(node) {
       try { app.graph?.setDirtyCanvas?.(true, true); app.graph?.change?.(); } catch (e) {}
     },
     queue: async () => { await app.queuePrompt(0, 1); },
+    queueSavedProject: async (body) => {
+      let r;
+      try {
+        r=await api.fetchApi("/prompt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      }catch(e){const err=new Error(String(e?.message||e));err.transport=true;throw err;}
+      const j=await r.json().catch(()=>null);
+      if(!j){const err=new Error("ComfyUI: HTTP "+r.status+" (no JSON response)");err.transport=r.ok;throw err;}
+      if(!r.ok||!j.prompt_id||Object.keys(j.node_errors||{}).length)
+        throw new Error(tServer(j.error?.message||j.error?.details||j.error||"ComfyUI prompt validation failed"));
+      return j;
+    },
     interrupt: async () => { await api.fetchApi("/interrupt", { method: "POST" }); },
     upload: async (file, pid) => {
       if (pid) {   // self-contained projects: into output/h3labstudio/<pid>/assets (one copy per content)
@@ -357,13 +368,14 @@ app.registerExtension({
       Promise.resolve(e.catchUp?.()).catch(() => {}).finally(() => { try { e.onRunEnded(reason); renderCompact(n); } catch (err) {} }); } };
     // background tabs: no rAF and throttled timers -> catch up as soon as the tab is visible / focused again
     const wake = () => { for (const n of allStudioNodes()) { const e = n.h3s; if (!e) continue;
-      Promise.resolve(e.run?.active ? e.catchUp?.() : null).catch(() => {}).finally(() => { try { e.refreshVisible?.(); renderCompact(n); } catch (err) {} }); } };
+      Promise.resolve(e.run?.active ? e.catchUp?.() : e.projSyncQueued?.()).catch(() => {}).finally(() => { try { e.refreshVisible?.(); renderCompact(n); } catch (err) {} }); } };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); });
     window.addEventListener("focus", wake);
     api.addEventListener("executed", () => { for (const n of allStudioNodes()) if (n.h3s?.run?.active) n.h3s.catchUp?.().catch(() => {}); });
     api.addEventListener("execution_error", end(T("Ошибка выполнения — подробности в консоли ComfyUI")));
     api.addEventListener("execution_interrupted", end(T("Генерация прервана")));
     api.addEventListener("execution_success", end(null));
+    api.addEventListener("execution_success",()=>{for(const n of allStudioNodes())if(n.h3s&&!n.h3s.run?.active)n.h3s.projSyncQueued?.().catch(()=>{});});
 
   },
 });

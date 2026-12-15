@@ -1,12 +1,11 @@
 """«Апскейл отрезка» for H3ZeroStudio: per-segment upscale + low-strength refine of a finished clip.
 
 Inputs (how the upscaled start latent is made):
-  * learned H3 latent upscaler (default), picked at call time from whatever is installed:
+  * learned H3 latent upscaler (default), picked from ComfyUI core and bundled backends:
       1. native ComfyUI MiniMaxH3LatentUpscaleWithModel (+ LatentUpscaleModelLoader; PR #17412);
       2. Pixaroma PixaromaH3LatentUpscale (v1.4.238+);
       3. LBH-123-AI 3D or 2D latent upscaler (including its older 2D scale-only API).
-    Same model file from models/latent_upscale_models. Nodes are only *called* at runtime
-    (MIT / core; no code is copied). Fast: no VAE decode/encode. A backend that raises
+    Same model file from models/latent_upscale_models. The MIT implementations are bundled under h3s_backends; no sibling nodes are called. Fast: no VAE decode/encode. A backend that raises
     (including the known native post-upscale shape mismatch path) is logged and the next
     one is tried.
   * (RTX VSR was removed: projects that used it migrate to tiles σ 0.60.)
@@ -83,10 +82,14 @@ def learned_models():
 
 
 def _node_mappings():
-    """Live NODE_CLASS_MAPPINGS (call-time, not import-time — packs load after us)."""
+    """Core node IDs and private bundled upscaler classes."""
     try:
         import nodes
-        return getattr(nodes, "NODE_CLASS_MAPPINGS", None) or {}
+        from .h3s_backends import registry
+        core_nodes = getattr(nodes, "NODE_CLASS_MAPPINGS", None) or {}
+        # Only the two native ComfyUI IDs may come from the global registry.
+        return {**{k: core_nodes[k] for k in (NATIVE_NODE, NATIVE_LOADER) if k in core_nodes},
+                **registry.upscalers()}
     except Exception:
         return {}
 
@@ -150,15 +153,12 @@ def capabilities():
 
 
 # Legacy hard-fail text (kept for older callers); stretch is the real path now.
-UNAVAILABLE = ("Апскейл недоступен: нет обученного латентного апскейлера H3 "
-               "(встроенная MiniMaxH3LatentUpscaleWithModel / PixaromaH3LatentUpscale / "
-               "MinimaxH3LatentUpscaler3D или MinimaxH3LatentUpscalerNode2D + совместимая модель "
-               "в models/latent_upscale_models). Установите ноду и модель и перезапустите ComfyUI.")
-# Soft fallback when the learned upscaler is missing: stretch the latent, then refine (+ UI toast).
-STRETCH_WARN = ("Нет обученного латентного апскейлера H3 — латент просто растянут (trilinear), качество ниже. "
-                "Нужна модель в models/latent_upscale_models и одна из нод: встроенная "
-                "MiniMaxH3LatentUpscaleWithModel (ComfyUI ≥ PR #17412), PixaromaH3LatentUpscale "
-                "(Pixaroma ≥ 1.4.238), MinimaxH3LatentUpscaler3D или MinimaxH3LatentUpscalerNode2D (LBH).")
+UNAVAILABLE = ("Апскейл недоступен: проверьте встроенные реализации H3Lab и совместимую модель "
+               "в models/latent_upscale_models. Обновите H3ZeroStudio-Lab и ComfyUI.")
+STRETCH_WARN = ("Нет доступного обученного латентного апскейлера H3 — латент будет растянут "
+                "(trilinear), качество ниже. Нужна совместимая модель в models/latent_upscale_models "
+                "и встроенный движок H3ZeroStudio-Lab или ядра ComfyUI: MiniMaxH3LatentUpscaleWithModel, "
+                "PixaromaH3LatentUpscale, MinimaxH3LatentUpscaler3D, MinimaxH3LatentUpscalerNode2D.")
 
 
 class UpscaleUnavailable(RuntimeError):

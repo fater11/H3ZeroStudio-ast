@@ -256,6 +256,78 @@ export function installGallery(Editor, { C, h, ICON }) {
       return card;
     },
 
+
+    relayFinalDialog(e) {
+      if(!e?.video || !e.pid)return this.toast(T("Сначала соберите итоговое видео"),true);
+      this.closeSaveDialog?.();
+      const ld=(k,d)=>{try{return localStorage.getItem("h3ls.relay."+k)??d;}catch(_){return d;}};
+      const sel=(values,value)=>{const el=h("select",{class:"h3l-in"},...values.map(([v,l])=>h("option",{value:v},l)));el.value=value;return el;};
+      const res=sel([["Default","x2"],["1080p","1080p"],["2k","2K"],["4k","4K"]],ld("res","Default"));
+      const chunk=sel([["30","30"],["45","45"],["60","60"],["90","90"],["120","120"],["180","180"]],ld("chunk","60"));
+      const overlap=sel([["0","0"],["15","15"],["30","30"]],ld("overlap","15"));
+      const enc=sel([["x264_medium","H.264 CPU (medium)"],["x264_veryfast","H.264 CPU (veryfast)"],["nvenc","NVENC"]],ld("encoder","x264_medium"));
+      const detail=h("input",{class:"h3l-in",type:"number",min:0,max:1,step:0.05,value:ld("detail","1")});
+      const info=h("div",{class:"h3l-note"},T("Проверка RelayVSR..."));
+      const go=h("button",{class:"h3l-btn primary",disabled:true},T("Добавить в очередь"));
+      const close=()=>this.closeSaveDialog();
+      const key=e.pid+":"+e.video.subfolder+"/"+e.video.filename;
+      this._relayJobs ||= new Map();
+      const jobs=this._relayJobs;
+      const show=(msg,err=false)=>{info.textContent=msg;info.classList.toggle("err",err);};
+      const poll=async(job)=>{
+        if(jobs.get(key)!==job)return;
+        try{
+          const s=await this.host.get("/h3lab/upscale/relay/state",{id:job.id});
+          if(s.status==="done"){
+            const file=(s.files||[]).find(f=>String(f.filename||"").startsWith("relay_")&&f.type==="output");
+            jobs.delete(key);go.disabled=false;
+            if(!file){show(T("Задача завершилась без подтверждённого MP4"),true);return;}
+            show(T("Апскейл готов: {0}",file.filename));this.toast(T("RelayVSR: итоговое видео готово"));
+            if(this._gal){this._gal=null;if(this.tool==="gallery"&&this.root)this.galLoad(true).then(()=>this.galFill()).catch(()=>{});}
+            return;
+          }
+          if(s.status==="error"||s.status==="unknown"){
+            jobs.delete(key);go.disabled=false;show(s.status==="error"?String(s.error||"RelayVSR error"):T("Задача больше не найдена в очереди"),true);return;
+          }
+          show(s.status==="queued"?T("В очереди ComfyUI"):T("Апскейл RelayVSR выполняется"));
+        }catch(_){show(T("Проверка состояния очереди..."));}
+        if(jobs.get(key)===job)setTimeout(()=>poll(job),5000);
+      };
+      go.onclick=async()=>{
+        if(jobs.has(key))return;
+        if(Number(overlap.value)>=Number(chunk.value)){show(T("Перекрытие должно быть меньше размера блока"),true);return;}
+        const strength=Number(detail.value);
+        if(!Number.isFinite(strength)||strength<0||strength>1){show(T("Детализация должна быть от 0 до 1"),true);return;}
+        const job={id:null};jobs.set(key,job);go.disabled=true;
+        show(T("Подготовка видео и постановка в очередь..."));
+        try{
+          for(const [k,v] of Object.entries({res:res.value,chunk:chunk.value,overlap:overlap.value,encoder:enc.value,detail:detail.value})){
+            try{localStorage.setItem("h3ls.relay."+k,v);}catch(_){}
+          }
+          const q=await this.host.call("/h3lab/upscale/relay/final",{project:e.pid,source:e.video,
+            output_resolution:res.value,chunk_frames:Number(chunk.value),overlap_frames:Number(overlap.value),encoder:enc.value,detail:strength});
+          if(!q?.prompt_id)throw new Error(T("ComfyUI не подтвердил постановку задачи."));
+          job.id=q.prompt_id;show(T("В очереди ComfyUI"));this.toast(T("RelayVSR: задача добавлена в очередь"));
+          setTimeout(()=>poll(job),1500);
+        }catch(err){
+          jobs.delete(key);go.disabled=false;
+          show(err?.transport?T("Ответ ComfyUI потерян. Проверьте очередь перед повторным запуском."):String(err.message||err),true);
+        }
+      };
+      const box=h("div",{class:"h3l-save h3l-glass"},h("div",{class:"hd"},h("b",null,"RelayVSR — "+T("Апскейл итогового видео")),h("i",{class:"grow"}),h("button",{class:"h3l-btn sm icon",onclick:close},"×")),
+        h("div",{class:"h3l-note"},e.video.filename),
+        h("div",{class:"h3l-note"},T("Готовый MP4 обрабатывается отдельно. Оригинал, FPS, число кадров и звуковая дорожка сохраняются. Результат появится в галерее проекта.")),
+        this.field(T("Выходное разрешение"),res),this.field(T("Кадров в блоке"),chunk),this.field(T("Перекрытие (кадры)"),overlap),
+        this.field(T("Детализация"),detail),this.field(T("Кодировщик"),enc),info,
+        h("div",{class:"h3l-row"},h("i",{class:"grow"}),h("button",{class:"h3l-btn",onclick:close},T("Закрыть")),go));
+      const modal=this.$.saveModal=h("div",{class:"h3l-modal"},box);
+      modal.addEventListener("pointerdown",x=>{if(x.target===modal)close();});
+      box.addEventListener("keydown",x=>{x.stopPropagation();if(x.key==="Escape")close();});
+      this.root.append(modal);
+      if(jobs.has(key))show(T("Апскейл уже поставлен в очередь"));
+      else this.host.getRaw("/h3lab/upscale/relay/check").then(a=>{if(a.ok){go.disabled=false;show(T("RelayVSR x2 готов к запуску"));}else show(a.reason||"RelayVSR unavailable",true);}).catch(err=>show(String(err.message||err),true));
+    },
+
     galMenu(ev, e, grp = null) {
       const ref = this.galRef(e), g = this._gal || { items: [] }, busy = this.run.active;
       const other = (this.galSel || []).map((id) => g.items.find((x) => x.id + x.pid === id)).find((x) => x && x.id + x.pid !== e.id + e.pid);
@@ -271,6 +343,7 @@ export function installGallery(Editor, { C, h, ICON }) {
         ref ? { label: e.active ? T("✓ Активный дубль на таймлайне") : T("✓ Выбрать этот дубль (отрезок {0})", ref.i + 1), fn: () => this.selectTake(ref.i, ref.take.id), dis: e.active || busy || !!this.seg(ref.i)?.freeze } : null,
         { icon: ICON.film || "", label: T("На таймлайн (футаж)"), title: T("Добавить видео в конец таймлайна как футаж (как есть)"), fn: () => { const id = this.galAsset(e); if (id) this.addFootage(id); }, dis: !e.video },
         seg ? { icon: ICON.link || "", label: T("В референсы отрезка {0} (<Video>)", this.sel + 1), fn: () => { const id = this.galAsset(e); if (id && !this.seg().refs.includes(id)) this.toggleRef(this.sel, id); }, dis: !e.video } : null,
+        e.kind==="final"&&e.video?{label:T("Апскейл итогового видео — RelayVSR"),fn:()=>this.relayFinalDialog(e)}:null,
         ref && isSeg && e.kind !== "upscale" ? { label: T("↑ Апскейл отрезка"), title: T("Выбрать этот дубль и увеличить отрезок (метод по умолчанию)"), fn: () => { if (!e.active) this.selectTake(ref.i, ref.take.id, true); this.upscaleSeg(ref.i, this.upDefault()); }, dis: busy } : null,
         ref && e.kind === "draft" ? { label: T("↑ Финал из черновика"), fn: () => { if (!e.active) this.selectTake(ref.i, ref.take.id, true); this.finalFromDraft([ref.i]); }, dis: busy } : null,
         "sep",

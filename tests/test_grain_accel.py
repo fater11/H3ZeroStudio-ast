@@ -7,12 +7,9 @@ from h3s import h3s_grain as G
 
 @pytest.fixture
 def deno(monkeypatch):
-    path=Path(G.__file__).resolve().parent.parent/"comfyui-deno-custom-nodes"/"deno_film_grain.py"
-    if not path.is_file():pytest.skip("DENO not installed")
-    spec=importlib.util.spec_from_file_location("deno_grain_reference",path)
-    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
-    monkeypatch.setattr(G,"node",m.DenoFilmGrain)
+    from h3s.h3s_backends.deno import deno_film_grain as m
     return m
+
 
 @pytest.mark.parametrize("temporal",["fixed","changing"])
 @pytest.mark.parametrize("size",[.25,1.,4.])

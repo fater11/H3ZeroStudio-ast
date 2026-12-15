@@ -852,7 +852,7 @@ def _bundle_discard(m: dict[str, Any]) -> dict[str, Any]:
 
 
 def dependency_status():
-    """Read-only diagnostics. No imports of optional GPU libraries and no installs."""
+    """Read-only diagnostics. Checks bundled imports, no GPU model loads and no installs."""
     import importlib.metadata as metadata
     import sys
     rows = []
@@ -882,18 +882,19 @@ def dependency_status():
         registered = getattr(nodes, "NODE_CLASS_MAPPINGS", {}) or {}
     except Exception:
         registered = {}
-    root = os.path.dirname(os.path.abspath(__file__))
-    for name, folder, classes, url in (
-        ("VEDA Sparse Attention", "veda-sparse-attention", (), None),
-        ("Spark-H3", "Spark-H3", (), None),
-        ("OreX / RelayVSR", "comfyui-OreX", ("RelayVSRAutoChunked",), "https://github.com/orex2121/comfyui-OreX"),
-        ("KandinskySR", "KandinskySR", (), "https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR"),
-        ("H3 Latent Upscaler", "Comfyui_Minimax_h3_latent_Upscaler", (), "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler")):
-        present = os.path.isdir(os.path.join(os.path.dirname(root), folder))
-        ready = bool(classes) and all(c in registered for c in classes)
-        rows.append(dict(name=name, purpose="Optional custom nodes", required=False,
-                         status="registered" if ready else "directory found" if present else "not detected",
-                         url=url, version=None))
+    from . import h3s_accel as accel
+    from .h3s_backends import registry
+    local_up = registry.upscalers()
+    for name, ready in (
+        ("VEDA Sparse Attention", accel._import_veda() is not None),
+        ("H3 Latent Upscaler (2D/3D)", len(local_up) == 3),
+        ("OreX / RelayVSR", "ZL_H3RelayChunked" in registered),
+        ("KandinskySR", all(c in registered for c in ("ZL_H3KandinskyVideoSRLoader","ZL_H3KandinskyVideoSRUpscale"))),
+    ):
+        rows.append(dict(name=name,purpose="Embedded H3Lab runtime",required=False,
+                         status="registered" if ready else "not detected",url=None,version=None))
+    rows.append(dict(name="Spark-H3",purpose="Optional external custom node",required=False,
+                     status="registered" if accel._spark_class() else "not detected",url=None,version=None))
     try:
         import importlib.util
         sam = importlib.util.find_spec("comfy_extras.nodes_sam3") is not None

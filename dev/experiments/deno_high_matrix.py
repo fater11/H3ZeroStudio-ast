@@ -128,7 +128,7 @@ def build(which, case, seconds):
     }
     project = {
         "id": project_id, "name": f"DENO {case} {which} {seconds}s",
-        "run": {"only": 0, "upto": 0, "kind": "full", "operation": "generate"},
+        "run": {"only": 0, "upto": 0, "kind": "", "operation": "generate"},
         "settings": settings, "model_presets": {"main": preset},
         "assets": [{"id": "refwoman", "name": "Reference woman", "file": "hunter_ref.png",
                     "type": "input", "subfolder": "", "category": "character"}],

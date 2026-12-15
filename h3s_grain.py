@@ -1,4 +1,4 @@
-"""Optional DENO film grain, export-only. Uses registered DENO node, not copied code."""
+"""Optional DENO film grain, export-only. Uses the bundled DENO CPU implementation."""
 import math
 import json
 
@@ -23,13 +23,10 @@ def tag(config):
     return "|deno-grain-v1:"+json.dumps(cfg,sort_keys=True,separators=(",",":")) if cfg else ""
 
 def node():
-    import nodes
-    cls=nodes.NODE_CLASS_MAPPINGS.get("DenoFilmGrain")
-    if cls is None or not callable(getattr(cls,"apply",None)):
-        raise RuntimeError("Film Grain requires DenoFilmGrain from comfyui-deno-custom-nodes")
-    return cls()
+    from .h3s_backends.deno.deno_film_grain import DenoFilmGrain
+    return DenoFilmGrain()
 
-# The RNG stays NumPy PCG64, matching the registered DENO implementation.
+# The RNG stays NumPy PCG64, matching the bundled DENO implementation.
 # Only the pixel-mode Gaussian/normalisation/tone arithmetic moves to CUDA.
 # Resolution mode retains DENO's precise Pillow Lanczos resampling.
 def _cpu_apply(frames,cfg,offset,batch=4):

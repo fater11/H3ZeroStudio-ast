@@ -60,6 +60,13 @@
 
 <p align="center"><i>Неон, Графит, Океан, Фарфор и Закат. Переключаются в «Настройки → Тема интерфейса».</i></p>
 
+### Update: 15 December 2026 — встроенные движки генерации и апскейла
+
+- LBH 2D/3D, Pixaroma, DENO Film Grain и Tiled Sampler, VEDA INT8, pi-Flow/DWD для H3, RelayVSR и KandinskySR встроены в Lab. Отдельные пакеты нод для этих путей не требуются.
+- Модели и совместимые Python/CUDA-библиотеки по-прежнему нужны. Для VEDA INT8 нужен Triton (Windows: triton-windows). Spark-H3, TeaCache, Sparse Hold и legacy LD Hybrid остаются опциональными внешними интеграциями.
+- Изолированный запуск ComfyUI с одним Lab прошёл; LBH 2D/3D дали нулевое численное расхождение на RTX 5060 Ti, самотест VEDA INT8 прошёл. Полный GPU-прогон 8+3, DWD и финального видео-SR ещё не подтверждён.
+- Лицензии и происхождение: [generation backends](docs/third_party/native_backends), [video SR](docs/third_party/video_sr).
+
 ### Update: 12 December 2026 - cached streaming export and UltraFrame
 
 - UltraFrame 3+1 only; selectable compatible spatial latent upscaler with independent refine cache keys.
@@ -185,7 +192,7 @@ Lab — GitHub-форк, а не пакет для установки через
 |---|---|---|---|
 | MiniMax H3 (модель, текстовый энкодер, video VAE, audio VAE) | штатные файлы H3 для ComfyUI | `models/diffusion_models`, `models/text_encoders`, `models/vae` | **обязательно** (без audio VAE — только видео) |
 | Обученный латентный апскейлер H3 | `minimax_h3_latent_upscaler_3d_bf16.safetensors` ([HF](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler)) | `models/latent_upscale_models` | для 2 этапов и апскейла (метод по умолчанию) |
-| ↳ нода апскейлера | [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) (нода `MinimaxH3LatentUpscaler3D`) | `custom_nodes` | вместе с моделью |
+| ↳ реализация апскейлера | Встроенные LBH 2D/3D и Pixaroma; также ядро ComfyUI | — | отдельные custom nodes не нужны |
 | Адаптеры pi-H3 DWD | `pi_h3_2step_dwd_adapter_int8_convrot.safetensors`, `pi_h3_4step_dwd_adapter_int8_convrot.safetensors` ([LakonLab](https://huggingface.co/LakonLab)) | `models/loras` | для старых/экспериментальных проектов pi-H3 |
 | Предиктор VEDA | например `minimax_h3_r2va_veda_preview_fp8.safetensors` | `models/veda` | для ускорения VEDA |
 | Маска свопа (SAM 3.1) | `sam3.1_multiplex_fp16.safetensors` + встроенные SAM3-ноды ComfyUI | `models/checkpoints` | для замены персонажа на футаже |
@@ -348,7 +355,7 @@ Lab — GitHub-форк, а не пакет для установки через
 ### Финальный апскейл готового видео: RelayVSR x2
 
 В AI TV у каждой программы есть кнопка **«Апскейл RelayVSR x2»**: программа собирается, кладётся во входы
-ComfyUI и уходит в очередь на узел **RelayVSR Auto Chunked (OreX)** — одношаговая (lightx2v) видео-модель,
+ComfyUI и уходит в очередь на узел **встроенный RelayVSR Auto Chunked (ZL_H3RelayChunked)** — одношаговая (lightx2v) видео-модель,
 которая **сохраняет движение между кадрами**, в отличие от покадровых GAN-апскейлеров. Узел сам режет ролик
 на чанки (кратные 15 кадрам), переживает остановку ComfyUI (`continue_if_stopped`) и **склеивает результат
 с исходным звуком** без перекодирования дорожки.
@@ -369,14 +376,14 @@ ComfyUI и уходит в очередь на узел **RelayVSR Auto Chunked 
 
 | Движок | Ноды | Модели |
 |---|---|---|
-| **RelayVSR x2** (по умолчанию) | пак `comfyui-OreX` — `RelayVSRAutoChunked`: `git clone https://github.com/orex2121/comfyui-OreX custom_nodes/comfyui-OreX`; ядро ComfyUI: `LoadVideo`, `SaveVideo`, `RelayVSRConditioning`, `VSRDecode` | `relayvsr_x2_lightx2v_int8_convrot` (4.81 ГиБ), `relayvsr_flash_vae_x2_fp32` (122 МБ) — в загрузчике пакета, обязательные |
-| **KandinskySR x2** (тест) | пак `ComfyUI-KandinskySR`: `git clone https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR custom_nodes/KandinskySR`, `pip install` не нужен; ядро: `LoadVideo`, `SaveVideo` | DiT int8 (1.82 ГиБ), KVAE (3.24 ГиБ), latent x2 (1.42 ГиБ), latent x4 (2.69 ГиБ) — в загрузчике пакета, необязательные |
+| **RelayVSR x2** (по умолчанию) | Встроен в Lab: `ZL_H3RelayChunked`; ядро ComfyUI: `LoadVideo`, `SaveVideo`, `RelayVSRConditioning`, `VSRDecode` | `relayvsr_x2_lightx2v_int8_convrot` (4.81 ГиБ), `relayvsr_flash_vae_x2_fp32` (122 МБ) — в загрузчике пакета, обязательные |
+| **KandinskySR x2** (тест) | Встроен в Lab: `ZL_H3KandinskyVideoSRLoader`, `ZL_H3KandinskyVideoSRUpscale`; ядро: `LoadVideo`, `SaveVideo` | DiT int8 (1.82 ГиБ), KVAE (3.24 ГиБ), latent x2 (1.42 ГиБ), latent x4 (2.69 ГиБ) — в загрузчике пакета, необязательные |
 
 После установки пака ComfyUI нужно **перезапустить**: новые ноды видны только после старта.
 
 ### Тестовый апскейл KandinskySR x2
 
-Вторая кнопка **«Тест: KandinskySR x2»** ставит ту же программу на апскейл паком
+Вторая кнопка **«Тест: KandinskySR x2»** ставит ту же программу на апскейл встроенной реализацией
 [ComfyUI-KandinskySR](https://github.com/PedroMarinhoDev/ComfyUI-KandinskySR) — Kandinsky 6.0 Video SR 2.0
 (2 шага на тайл, x2/x2.25/x4, окна по 361 кадр с перекрытием, звук исходника сохраняется). Нужны
 `diffusion_models/kandinsky-sr/kandinsky6_vsr_2.0_distilled2steps_int8_convrot.safetensors`,
@@ -628,7 +635,7 @@ set H3LAB_ASSIST_MAX_TOKENS=8000
 
 <details><summary><b>Предупреждение «латент растянут» / апскейл без обученной модели</b></summary>
 
-При выбранном обученном методе требуется совместимый апскейлер. Установите [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) и модель `minimax_h3_latent_upscaler_3d_bf16.safetensors` в `models/latent_upscale_models`; статус и выбор метода — в «Настройки → Модели / Апскейл». Не рассчитывайте на автоматическую замену обученного метода интерполяцией.
+При выбранном обученном методе требуется совместимый апскейлер. Скачайте модель `minimax_h3_latent_upscaler_3d_bf16.safetensors` в `models/latent_upscale_models`; статус и выбор метода — в «Настройки → Модели / Апскейл». Не рассчитывайте на автоматическую замену обученного метода интерполяцией.
 </details>
 
 <details><summary><b>Превью во время генерации мутное, цвета странные</b></summary>
@@ -711,7 +718,7 @@ Restart ComfyUI. Add **H3ZeroStudio Lab · Timeline (experiment)** (`ZL_H3ZeroSt
 
 **Windows one-click install/update:** [download the Russian BAT installer](https://raw.githubusercontent.com/fater11/H3ZeroStudio-ast/main/H3ZeroStudio_Lab_install_update_ru.bat) ([source](H3ZeroStudio_Lab_install_update_ru.bat)). Install Git for Windows, place the BAT beside the ComfyUI folder (portable/Easy-Install) or inside ComfyUI, stop active generation, close ComfyUI and run it. It clones the fork if missing, otherwise performs a fast-forward-only update, then installs requirements.txt using the detected embedded Python or venv. For a custom layout, pass the ComfyUI path and python.exe path as the first and second arguments. It refuses incompatible repositories, non-main branches, tracked local modifications or diverged history; it does not reset or delete projects or download models. Restart ComfyUI after success.
 
-Core dependencies are supplied by ComfyUI. For optional CPU speech recognition, install `requirements.txt` in the same Python environment and obtain a CTranslate2 Whisper model. Optional learned upscale requires [the H3 latent upscaler node](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) and `minimax_h3_latent_upscaler_3d_bf16.safetensors` in `models/latent_upscale_models`. Tiny VAE preview uses `taeh3.safetensors` in `models/vae_approx`.
+Core dependencies are supplied by ComfyUI. For optional CPU speech recognition, install `requirements.txt` in the same Python environment and obtain a CTranslate2 Whisper model. Optional learned upscale uses the bundled runtime and requires `minimax_h3_latent_upscaler_3d_bf16.safetensors` in `models/latent_upscale_models`. Tiny VAE preview uses `taeh3.safetensors` in `models/vae_approx`.
 
 ### Generation and continuity
 
@@ -775,7 +782,7 @@ H3ZeroStudio Lab распространяется под **[GPL-3.0](LICENSE)** 
 - **Пресеты моделей и стек LoRA:** идея стека LoRA с отдельной силой для модели и энкодера и загрузчиков с кэшем — по мотивам [jags111/efficiency-nodes-comfyui](https://github.com/jags111/efficiency-nodes-comfyui) (GPL-3.0, © TSC / jags111). Код не заимствован: загрузка идёт через штатные загрузчики ComfyUI (UNETLoader / CLIPLoader / VAELoader, патчи LoRA через comfy.lora).
 - **Вкладка «Модели», стек LoRA и выбор по папкам:** раскладка по идее [Pixaroma LoRA Loader](https://github.com/pixaroma) (строки с вкл/выкл, сила ▲▼, ⓘ, выбор с поиском и папками). Только идея, код написан заново.
 - **Редактор промпта:** [CodeMirror 6](https://codemirror.net) (MIT, © Marijn Haverbeke и др.) — вложен одним файлом `web/js/vendor/codemirror.js` (сборка esbuild, без CDN), лицензия рядом: `web/js/vendor/codemirror.LICENSE`. Формат промпта — по рекомендациям MiniMax H3 (Full-Reference).
-- **Латентный апскейлер H3:** [LBH-123-AI — Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) (MIT). Его нода только **вызывается**, если установлена.
+- **Латентный апскейлер H3:** [LBH-123-AI — Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) (MIT). Его MIT-реализация включена в Lab.
 - **Схема «черновик → апскейл латента → доработка»** (идеи: старт σ 0.25–0.45, апскейл только видео, звук прохода 1 сохраняется):
   - [Tr1dae — ComfyUI-MiniMaxH3_LatentUpscaler](https://github.com/Tr1dae/ComfyUI-MiniMaxH3_LatentUpscaler);
   - [xmarre — Comfyui_Minimax_h3_latent_Upscaler-Plus](https://github.com/xmarre/Comfyui_Minimax_h3_latent_Upscaler-Plus);

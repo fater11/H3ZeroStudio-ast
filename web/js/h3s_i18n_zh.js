@@ -2365,7 +2365,7 @@ export default {
   "Предиктор Veda": "Veda 预测器",
   "Предиктор из models/veda/. Вызов veda_comfy.comfy_patch.apply — без проводов.": "来自 models/veda/ 的预测器。调用 veda_comfy.comfy_patch.apply — 无需连线。",
   "Нет предиктора: положите .safetensors в models/veda/.": "没有预测器：请将 .safetensors 文件放入 models/veda/。",
-  "Установите custom node Veda Sparse Attention (veda-sparse/Veda-on-ComfyUI) и перезапустите ComfyUI.": "请安装 Veda Sparse Attention 自定义节点（veda-sparse/Veda-on-ComfyUI）并重启 ComfyUI。",
+  "Встроенная VEDA недоступна: проверьте версию H3ZeroStudio-Lab, ComfyUI и библиотеку Triton.": "内置 VEDA 不可用：请检查 H3ZeroStudio-Lab、ComfyUI 和 Triton。",
   "TeaCache (кэш шагов H3)": "TeaCache（H3 步骤缓存）",
   "Таймстеп-кэш H3 (Icyoung/ComfyUI-MiniMaxH3-TeaCache или совместимый). Может чуть снизить детализацию.": "H3 时间步缓存（Icyoung/ComfyUI-MiniMaxH3-TeaCache 或兼容版本）。可能略微降低细节。",
   "Не установлено: поставьте ComfyUI-MiniMaxH3-TeaCache (или совместимый) в custom_nodes.": "未安装：请将 ComfyUI-MiniMaxH3-TeaCache（或兼容版本）放入 custom_nodes。",

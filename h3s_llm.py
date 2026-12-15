@@ -93,7 +93,8 @@ def _with_images(messages, attachments):
     if attachments:   # hotfix: say what the LLM really gets (FLF frames were reported missing)
         print(f"[H3ZS] assistant: {len(images)} image(s) attached" + (": " + ", ".join(t for t, _, _ in images) if images else "")
               + ("; skipped " + ", ".join(skipped) if skipped else ""), flush=True)
-    if not images:
+    series_context=any(isinstance(m,dict) and m.get("role")=="system" and any(marker in str(m.get("content") or "") for marker in ("visual_contract","IMMUTABLE DIRECTOR VISUAL CONTRACT","independent screenplay QA reviewer","Return ONE short JSON object")) for m in messages)
+    if not images and not (series_context and attachments):
         return messages
     out = [dict(m) for m in messages]
     index = next((i for i in range(len(out) - 1, -1, -1) if out[i].get("role") == "user"), -1)
@@ -101,6 +102,13 @@ def _with_images(messages, attachments):
         return messages
     content = out[index].get("content")
     text = content if isinstance(content, str) else "\n".join(str(p.get("text") or "") for p in content or [] if isinstance(p, dict))
+    if series_context and attachments:
+        available=", ".join(t for t,_,_ in images) or "none"
+        text+="\nReference delivery: actual image payloads available for "+available+". Only these attached pixels are visual evidence. Other reference labels are text metadata; preserve the reference generically rather than inventing details."
+        if skipped:text+=" Some requested reference images could not be loaded."
+    if not images:
+        out[index]["content"]=text
+        return out
     parts = [{"type": "text", "text": text}]
     for token, label, url in images:
         parts.append({"type": "text", "text": f"{token} — {label}"})
