@@ -246,6 +246,14 @@ export function installUpscale(Editor, { C, h, ICON }) {
         st.upscale_profiles = { ...(st.upscale_profiles || {}), [m]: C.normalizeUpscaleProfile(m, { ...pr0, ...patch }) };
         const sel = select ? m : (st.seg_upscale || {}).method || m;
         st.seg_upscale = C.profileUpscale(st, sel);
+        if (patch.mp != null || patch.sigma != null) {
+          const next = C.profileUpscale(st, m);
+          for (const i of this.upList()) {
+            const seg = p.segments[i], old = seg.upscale;
+            if (old?.method === m && old.mp === pr0.mp && old.sigma === pr0.sigma)
+              seg.upscale = { ...old, mp: next.mp, sigma: next.sigma };
+          }
+        }
       });
       if (this.globScope()) this.globPut({ upscale_profiles: this.p.settings.upscale_profiles, seg_upscale: this.p.settings.seg_upscale });
     },
@@ -278,6 +286,14 @@ export function installUpscale(Editor, { C, h, ICON }) {
         const x = this.upAskMp(f); if (x) put({ mp: x }); else put({});
       };
       const scales = h("div", null, size, h("div", { class: "h3l-note" }, T("Кадр проекта {0}×{1} ({2} Мп) → ", bw, bh, (bw * bh / 1e6).toFixed(2)), h("b", null, `${cw}×${chh}`), T(" ({0} Мп, ×{1})", (cw * chh / 1e6).toFixed(2), (cw / bw).toFixed(2))));
+      const active = this.upList().filter(i => this.p.segments[i].upscale);
+      const diff = active.filter(i => this.p.segments[i].upscale.method !== m0 || this.p.segments[i].upscale.mp !== f.mp);
+      if (diff.length) scales.append(h("button", {type:"button",class:"h3l-btn sm",onclick:()=>{
+        this.mutate(p=>{for(const i of diff) p.segments[i].upscale={...f};},{render:"all"});
+      }}, T("Применить профиль к отличающимся отрезкам ({0})",diff.length)));
+      if (f.mp >= 4 || active.some(i=>this.p.segments[i].upscale.mp>=4))
+        scales.append(h("div",{class:"h3l-note"},T("⚠ 4 Мп и выше могут заполнить 24 ГБ VRAM и замедлить VAE. Рекомендуется 2 Мп.")));
+      if (g.continuation_method === "h3studio") scales.append(h("label",null,h("input",{type:"checkbox",checked:g.studio_colour!==false,onchange:ev=>this.mutate(p=>{p.settings.studio_colour=ev.target.checked;})}),T("Цветокоррекция Studio при генерации")));
       // temporal chunks of this method (sequential, like ComfyUI-H3-WindowedRefine): on/off + approximate length + overlap
       const on = !!pr.chunk, cs = Number(pr.chunk_sec) || 5, co = Number(pr.chunk_overlap) || 1;
       const SECS = [3, 4, 5, 6, 8, 10, 15];

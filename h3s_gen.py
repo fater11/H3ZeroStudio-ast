@@ -3496,7 +3496,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # Save-only switch: override the RGB presentation layer, never the H3
     # continuation/sampling method or the immutable segment take masters.
     studio_mode = (export_colour if isinstance(export_colour, bool)
-                   else s.get("continuation_method") == "h3studio")
+                   else s.get("continuation_method") == "h3studio" and s.get("studio_colour") is not False)
     if operation == "generate" and (proj.get("regions") or any(
             x.get("upscale") or x.get("fr") or x.get("ar") for x in proj["segments"])):
         log("generation split: specialised region/upscale/face/audio pass uses the compatible full pipeline")
@@ -4957,7 +4957,13 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             except Exception as e:
                 vlog(f"memory probe skipped: {e}")
         persist_queued_take(res)
-        notify("seg_done", seg=i, result=res)
+        clip_stats = {}
+        if operation == "generate" and all(ukeys[j] and not up_cached[j] for j in range(first,len(items))):
+            ready = sum(int(it["frames"]) for it in items[first:i+1])
+            total_frames = sum(int(it["frames"]) for it in items[first:])
+            clip_stats = dict(clip_fraction=ready/max(1,total_frames),
+                clip_eta=(time.perf_counter()-t0)*(total_frames-ready)/max(1,ready))
+        notify("seg_done", seg=i, result=res, **clip_stats)
     if operation in ("generate", "colour"):
         # No full movie in these actions. Downstream ComfyUI outputs remain valid,
         # but intentionally represent just the last clip (one preview frame),

@@ -2171,6 +2171,9 @@ export class H3Editor {
     // A wired global_seed input still takes precedence on the backend.
     const op = ["generate", "colour", "assemble", "full"].includes(operation) ? operation
       : (region || audio || face) ? "full" : "generate";
+    const heavyClips = this.p.segments.filter((s,i)=>s.upscale?.mp>=4 && (only>=0 ? i===only : upto<0 || i<=upto));
+    if (heavyClips.length && !region && !audio && !face && ["generate","full"].includes(op))
+      this.toast(T("⚠ Апскейл от 4 Мп: {0} отр. Возможна нехватка VRAM даже на 24 ГБ.",heavyClips.length),true);
     if (this.p.settings?.auto_random_seed && op === "full" && !this._pendingVideoSave) {
       this.p.settings.seed = Math.floor(Math.random() * 2 ** 40);
     }
@@ -2380,6 +2383,9 @@ export class H3Editor {
     else if (d.event === "live") { this.onLiveFrames(d); return; }
     else if (d.event === "region_done") { this.recordRegionTake(d.region, d.result, this.pendingRegionSig?.[d.region]); this.scheduleSave(); if (this.root) this.renderTimeline(); return; }
     else if (d.event === "seg_preview" || d.event === "seg_done") {
+      if (Number.isFinite(d.clip_fraction)) {
+        r.clipFraction=d.clip_fraction; r.clipEta=d.clip_eta; r.clipTime=Date.now();
+      }
       // Show the playable preview before the high-quality master is finished;
       // seg_done confirms the take later without adding a duplicate version.
       this.hideLive();
@@ -2566,7 +2572,7 @@ export class H3Editor {
         r.phase === "master" ? T("Сегм. {0}: мастер", r.seg + 1) + (r.eta != null ? T(" · до конца ≈{0}", C.fmtDur(r.eta)) : "") :
         r.phase === "decode" && r.eta != null ? T("Сегм. {0}: VAE", r.seg + 1) + T(" · до конца ≈{0}", C.fmtDur(r.eta)) :
         r.phase === "decode" ? T("Апскейл · отр. {0} · декодирование · {1}%", r.seg + 1, pct) :
-        u ? T("Апскейл · отр. {0}", r.seg + 1) + chk(u.chunk, u.chunks) + (u.wins > 1 ? T(" · окно {0}/{1}", u.win, u.wins) : "") + T(" · шаг {0}/{1}", u.step, u.steps) + (u.tiles > 1 ? T(" · тайл {0}/{1}", u.tile || "…", u.tiles) : "") + ` · ${pct}%` + (u.eta != null ? ` · ETA ${C.fmtDur(u.eta)}` : "") :
+        u ? T("Апскейл · отр. {0}", r.seg + 1) + chk(u.chunk, u.chunks) + (u.wins > 1 ? T(" · окно {0}/{1}", u.win, u.wins) : "") + T(" · шаг {0}/{1}", u.step, u.steps) + (u.tiles > 1 ? T(" · тайл {0}/{1}", u.tile || "…", u.tiles) : "") + ` · ${pct}%` + (u.eta != null ? ` · ETA ↑ ${C.fmtDur(u.eta)}` : "") :
         T("Отрезок {0}/{1}", r.seg + 1, r.segs) + (r.phase === "draft" ? T(" · черновик") : r.phase === "refine" ? T(" · доработка ↑") : r.phase === "upscale" ? T(" · апскейл ↑") : "") + T(" · шаг {0}/{1}", r.step, r.steps || "…") + (r.eta != null && r.done ? T(" · осталось {0}", C.fmtDur(r.eta)) : "");
       $.runPill.querySelector("span").textContent = txt;
       $.runPill.title = r.queued ? T("Запуск ждёт в очереди ComfyUI") : r.seg < 0 ? T("Подготовка запуска") :

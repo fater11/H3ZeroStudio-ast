@@ -62,9 +62,11 @@ export function installWorkspace(Editor, { C, h, ICON }) {
         this.$.modernProgress.style.width = (n ? 100 * ready / n : 0).toFixed(1) + "%";
         return;
       }
-      const frac = r.total ? Math.max(0, Math.min(1, (r.done || 0) / r.total)) : (n ? ready / n : 0);
+      const measured = Number.isFinite(r.clipFraction);
+      const remaining = measured ? r.clipEta-(Date.now()-r.clipTime)/1000 : r.eta;
+      const frac = measured ? r.clipFraction : r.total ? Math.max(0, Math.min(1, (r.done || 0) / r.total)) : (n ? ready / n : 0);
       const phase = r.queued ? T("В очереди") : ({ draft: T("Черновик"), refine: T("Доработка"), upscale: T("Апскейл"), decode: T("Декодирование"), colour: T("Цветокоррекция"), assemble: T("Сборка") }[r.phase] || T("Генерация"));
-      this.$.modernState.textContent = `${phase} · ${T("отрезок")} ${r.seg >= 0 ? r.seg + 1 : "…"}/${r.segs || n} · ${T("шаг")} ${r.step || 0}/${r.steps || "…"}` + (r.eta != null ? ` · ETA ${C.fmtDur(r.eta)}` : "");
+      this.$.modernState.textContent = `${phase} · ${T("отрезок")} ${r.seg >= 0 ? r.seg + 1 : "…"}/${r.segs || n} · ${T("шаг")} ${r.step || 0}/${r.steps || "…"}` + " · " + (measured ? T("готово") : T("шаги")) + " " + Math.min(99,Math.floor(frac*100)) + "%" + (remaining > 0 ? (measured ? T(" · отрезки ≈ ") : T(" · шаги ≈ ")) + C.fmtDur(remaining) : "");
       this.$.modernProgress.style.width = (frac * 100).toFixed(1) + "%";
     },
     modernFocusSelected() {

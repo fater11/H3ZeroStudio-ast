@@ -673,6 +673,12 @@ def decode_safe(vae, v):
 def decode_chunks(vae, v, chunks):
     """Decode an upscaled latent chunk by chunk (VRAM: one chunk at a time) and crossfade the overlap frames
     (the latents there are identical; the fade hides VAE boundary effects)."""
+    pixels = int(v.shape[-1]) * int(v.shape[-2]) * 256
+    if pixels >= 1_900_000:
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        log(f"  VAE preflight {pixels/1e6:.2f} MP: {vram_note()} before model release")
+        free_vram()
+        log(f"  VAE ready: {vram_note()}, {len(chunks)} temporal chunk(s)")
     decode_video = decode_safe
     if len(chunks) <= 1:
         return decode_safe(vae, v)
@@ -680,7 +686,9 @@ def decode_chunks(vae, v, chunks):
     out, prev_end = None, 0
     for v0, v1, _, _ in chunks:
         comfy.model_management.throw_exception_if_processing_interrupted()
+        log(f"  VAE decode latent {v0}:{v1}/{v.shape[2]} ({vram_note()})")
         fr = decode_video(vae, v[:, :, v0:v1])
+        comfy.model_management.throw_exception_if_processing_interrupted()
         p0 = 17 * (v0 // 5)
         if out is None:
             out = torch.zeros((total,) + tuple(fr.shape[1:]), dtype=fr.dtype)
@@ -981,10 +989,10 @@ class TileClock:
         tile_in = (self.k - 1) % self.n + 1
         g = self.gen
         vr = g.vram()
-        self.gen.log(f"[{g.text_bar(round(frac * 1000), 1000)}] {frac * 100:4.1f}% seg {self.seg + 1} upscale"
+        self.gen.log(f"[{g.text_bar(round(frac * 1000), 1000)}] {frac * 100:4.1f}% of upscale only, seg {self.seg + 1} upscale"
                      + (f" · chunk {self.chunk}/{self.chunks}" if self.chunks > 1 else "")
                      + (f" · window {win}/{len(self.wins)}" if len(self.wins) > 1 else "") + f" · step {min(self.step + 1, self.steps)}/{self.steps}"
-                     f" · tile {tile_in}/{self.n} · {dt * 1000:.0f} ms/tile · ETA {g.fmt_s(eta)}" + (" · " + vr if vr else ""))
+                     f" · tile {tile_in}/{self.n} · {dt * 1000:.0f} ms/tile · upscale ETA {g.fmt_s(eta)}" + (" · " + vr if vr else ""))
         if self.progress is not None:
             try:
                 self.progress(win=win, wins=len(self.wins), chunk=self.chunk, chunks=self.chunks,
