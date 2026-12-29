@@ -74,7 +74,7 @@ def _video_frame_data_url(path, t, size=CONTROL_FRAME_SIZE):
     return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def _with_images(messages, attachments):
+def _with_images(messages, attachments, strict=False):
     images, skipped = [], []
     for item in (attachments or [])[:MAX_REFERENCE_IMAGES]:
         if not isinstance(item, dict):
@@ -90,6 +90,8 @@ def _with_images(messages, attachments):
                 skipped.append(f"{token} (no file: {(item.get('asset') or {}).get('file') or item.get('id') or '?'})")
         except Exception as e:
             skipped.append(f"{token} ({type(e).__name__}: {e})")
+    if strict and (skipped or not images or len(images)!=len(attachments or [])):
+        raise ValueError("Visual QA requires every requested image; missing or unreadable attachment")
     if attachments:   # hotfix: say what the LLM really gets (FLF frames were reported missing)
         print(f"[H3ZS] assistant: {len(images)} image(s) attached" + (": " + ", ".join(t for t, _, _ in images) if images else "")
               + ("; skipped " + ", ".join(skipped) if skipped else ""), flush=True)
@@ -443,7 +445,7 @@ def _stream_once(base, api_key, body, stream_timeout):
 
 def stream_chat(messages, temperature=0.7, top_p=0.9, max_tokens=32768,
                 api_base_url="", api_key="", api_model="", attachments=None, engine_defaults=False,
-                sampling=None, thinking=True, stream_timeout=600):
+                sampling=None, thinking=True, stream_timeout=600, strict_images=False):
     """Yield tokens, reasoning, notices and response statistics from an OpenAI-compatible API."""
     if not messages:
         raise ValueError("H3ZeroStudio: пустой диалог")
@@ -462,9 +464,14 @@ def stream_chat(messages, temperature=0.7, top_p=0.9, max_tokens=32768,
     max_tokens = max(16, min(32768, max_tokens))
     # Strata (and similar) derive a soft thinking budget from max_tokens (~75%). Keep headroom for the answer.
     think_budget = max(1024, min(24576, max_tokens - 4096)) if thinking and max_tokens > 4096 else 0
-    body = {"model": model, "messages": _with_images(messages, attachments), "stream": True,
+    body = {"model": model, "messages": _with_images(messages, attachments, strict=strict_images), "stream": True,
             "chat_template_kwargs": {"enable_thinking": bool(thinking)}, "think": bool(thinking),
             "stream_options": {"include_usage": True}}
+    # OpenRouter uses its own reasoning parameter. Local engine flags are
+    # ignored by OpenRouter, so thinking models could exhaust the entire
+    # short writer budget before producing any answer content.
+    if urllib.parse.urlsplit(base).hostname == "openrouter.ai" and not thinking:
+        body["reasoning"] = {"enabled": False}
     if thinking and think_budget:
         body["chat_template_kwargs"]["thinking_budget"] = think_budget
         body["thinking_budget"] = think_budget
@@ -494,7 +501,7 @@ def stream_chat(messages, temperature=0.7, top_p=0.9, max_tokens=32768,
                     body.pop(field, None)
                 dropped.add(field)
                 yield "notice", f"API не поддерживает {field}; запрос повторён без этого поля."
-            elif has_images:
+            elif has_images and not strict_images:
                 body["messages"] = _without_images(body["messages"])
                 has_images = False
                 yield "notice", "API отклонил изображения; запрос повторён только с их подписями."

@@ -425,6 +425,8 @@ def _with_accel(model, project):
         from . import h3s_accel as accel
         return accel.apply(model, (project or {}).get("settings") or {})
     except Exception as e:
+        if (((project or {}).get("settings") or {}).get("accel") or {}).get("hourglass"):
+            raise
         log(f"accel: skipped ({e})")
         return model
 
@@ -473,6 +475,9 @@ class Resolver:
                 errs.append(f"отрезок {i + 1} (кадры FLF / i2v / l2v): нет модели fl2va — выберите «Модель для FLF» в пресете «{pr['name']}» "
                             "или положите minimax_h3_fl2va… в models/diffusion_models")
                 continue
+            if pr and pr.get("kinetix_alpha"):
+                from . import h3s_kinetix
+                h3s_kinetix.weights()
             for part, f in preset_status(pr):
                 if part == "flf_model":   # checked as the model of the clips that use it (flf_view)
                     continue
@@ -519,7 +524,7 @@ class Resolver:
         pp = self.proj_preset
         return _load_vae(pp["audio_vae"], "audio_vae")[1] if pp and pp["audio_vae"] else None
 
-    def models(self, i):
+    def models(self, i, refine=False):
         """(model, clip) for segment i: wired or preset base + the preset's LoRAs (cached clone)."""
         pr = segment_preset(self.p, i)
         if not pr:
@@ -546,7 +551,8 @@ class Resolver:
                 ckey, base_c = _load_clip(pr["clip"])
             else:
                 ckey, base_c = ("ckpt",) + tuple(bkey), base_c_ck
-            lk = tuple((l["file"], file_sig(full_path("lora", l["file"])), l["sm"], l["sc"]) for l in pr["loras"] if l["on"] and (l["sm"] or l["sc"]))
+            rows = _core.pass_loras(pr, refine)
+            lk = tuple((l["file"], file_sig(full_path("lora", l["file"])), l["sm"], l["sc"]) for l in rows if l["on"] and (l["sm"] or l["sc"]))
             try:
                 from .h3s_accel import accel_sig
                 asig = accel_sig(self.p.get("settings"))
@@ -558,7 +564,7 @@ class Resolver:
             if pk not in store:
                 if len(CACHE.patched) > 8:
                     CACHE.patched.clear()
-                m, c, rep = apply_loras(base_m, base_c, pr["loras"])
+                m, c, rep = apply_loras(base_m, base_c, rows)
                 m = _with_accel(m, self.p)
                 store[pk] = (m, c)
                 self.reports[pr["id"]] = rep
@@ -646,12 +652,20 @@ class Resolver:
             out["wired"] = dict(wired_parts or {})
         return out
 
+    def refine_files(self, i):
+        pr = segment_preset(self.p, i)
+        return [[l["file"], file_sig(full_path("lora", l["file"]))]
+                for l in _core.pass_loras(pr, True) if l["on"] and (l["sm"] or l["sc"])] if _core.refine_lora_key(pr) else []
+
     def info(self, i):
         """Record for takes / gallery: which preset, base and LoRAs made this clip."""
         pr = segment_preset(self.p, i)
         if not pr:
             return None
         return {"preset": pr["name"], "preset_id": pr["id"],
+                **({"kinetix_alpha": pr["kinetix_alpha"]} if pr.get("kinetix_alpha") else {}),
+                **({"refine_loras": [[l["file"], l["sm"], l["sc"]] for l in _core.pass_loras(pr, True)
+                                    if l["on"] and (l["sm"] or l["sc"])]} if _core.refine_lora_key(pr) else {}),
                 "base": "провод" if self.w["model"] is not None or not pr["model"] else pr["model"],
                 "clip": "провод" if self.w["clip"] is not None or not pr["clip"] else pr["clip"],
                 "loras": [[l["file"], l["sm"], l["sc"]] for l in pr["loras"] if l["on"] and (l["sm"] or l["sc"])]}

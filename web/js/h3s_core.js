@@ -43,7 +43,7 @@ export const DEFAULT_SETTINGS = {
   // the learned H3 latent upscaler model (models/latent_upscale_models); "" = the first found (auto)
   upscale_model: "",
   accel: { attention: "kitchen", sparse: false, sparse_keep: 10, sparse_method: "vsa", sparse_start: 0.0,
-           veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, teacache: false, teacache_thresh: 0.15,
+           veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, hourglass: false, hourglass_auto: false, hourglass_audio: 2, teacache: false, teacache_thresh: 0.15, forecastcache: false, forecast_threshold: 0.15, forecast_max_skip: 1, forecast_scope: "low",
            compile: false, compile_backend: "inductor" },
   memsave: { mode: "auto", chunks: 2, threshold: 4096 },   // v6m «Экономия памяти» (h3s_memory)
 };
@@ -73,7 +73,7 @@ export function normalizeMemsave(v) {
 }
 export function normalizeAccel(raw) {
   const d = { attention: "kitchen", sparse: false, sparse_keep: 10, sparse_method: "vsa", sparse_start: 0.0,
-              veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, teacache: false, teacache_thresh: 0.15, compile: false, compile_backend: "inductor" };
+              veda: false, veda_predictor: "", veda_generated_sparsity: "32", veda_reference_sparsity: "32", veda_full_attention_layers: "0,1,49", veda_full_attention_steps: "", veda_verbose: false, hourglass: false, hourglass_auto: false, hourglass_audio: 2, teacache: false, teacache_thresh: 0.15, forecastcache: false, forecast_threshold: 0.15, forecast_max_skip: 1, forecast_scope: "low", compile: false, compile_backend: "inductor" };
   raw = raw && typeof raw === "object" ? raw : {};
   const att = String(raw.attention || d.attention).toLowerCase();
   d.attention = ["kitchen", "sage", "flash", "pytorch"].includes(att) ? att : "kitchen";
@@ -86,8 +86,18 @@ export function normalizeAccel(raw) {
   d.veda = !!raw.veda; d.veda_predictor = String(raw.veda_predictor || "").slice(0, 300);
   for(const k of ["veda_generated_sparsity","veda_reference_sparsity","veda_full_attention_layers","veda_full_attention_steps"])d[k]=String(raw[k]??d[k]).trim().slice(0,300);
   d.veda_verbose=!!raw.veda_verbose;
+  d.hourglass=!!raw.hourglass;
+  d.hourglass_auto=raw.hourglass_auto===true;
+  d.hourglass_audio=(raw.hourglass_audio===0 || raw.hourglass_audio==="0" || raw.hourglass_audio==="0.0") ? 0 : 2;
+  if(d.hourglass && d.veda && !d.veda_predictor)d.veda_predictor="minimax_h3_r2va_veda_preview_fp8.safetensors";
   d.teacache = !!raw.teacache;
   const thr = Number(raw.teacache_thresh); d.teacache_thresh = Math.round(Math.min(0.5, Math.max(0.05, Number.isFinite(thr) ? thr : 0.15)) * 1000) / 1000;
+  d.forecastcache = !!raw.forecastcache;
+  const ft=Number(raw.forecast_threshold ?? 0.15);
+  d.forecast_threshold = Math.round(Math.max(0.05, Math.min(0.30, Number.isFinite(ft) ? ft : 0.15)) * 1000) / 1000;
+  const fskip=Math.trunc(Number(raw.forecast_max_skip ?? 1));
+  d.forecast_max_skip=Math.max(1, Math.min(2, Number.isFinite(fskip) ? fskip : 1));
+  d.forecast_scope=raw.forecast_scope === "single" ? "single" : "low";
   d.compile = !!raw.compile; d.compile_backend = raw.compile_backend === "cudagraphs" ? "cudagraphs" : "inductor";
   // Spark-H3: replaces the attention core, so VSA/Veda are not stacked on it
   const pick = (x, list, dflt) => { const v = String(x || "").toLowerCase().trim(); return list.includes(v) ? v : dflt; };
@@ -320,7 +330,7 @@ export const DEFAULT_SEGMENT = {
 };
 export const MAX_TAKES = 12;
 // «Участок»: regenerate a time range in the middle of the video (mirror of h3s_core.DEFAULT_REGION)
-export const DEFAULT_REGION = { id: "", name: "", start: 0, end: 0, head: -1, tail: -1, prompt: "", refs: [], cards: [], seed: 0, takes: [], active_take: null, upscale: null };
+export const DEFAULT_REGION = { id: "", name: "", start: 0, end: 0, head: -1, tail: -1, prompt: "", refs: [], cards: [], seed: 0, takes: [], active_take: null, upscale: null, keep_audio: false, native_edit: false, bridge_retry: false };
 export const MAX_REGIONS = 16;
 export const MARKER_EFFECTS = ["note", "prompt", "boost"];
 export const DEFAULT_MARKER = { id: "", frame: 0, label: "", color: 0, effect: "note", text: "", asset: "" };
@@ -517,6 +527,24 @@ export function kfFitKey(project) {
   return fit === "legacy" ? [] : [["fit", fit, ...(pad ? [pad] : [])]];
 }
 
+// Conservative spatial tile suggestion. Never change duration or silently resize.
+export function suggestVedaCanvas(s) {
+  const [w,h]=resolution(s), area=w*h, ratio=w/h;
+  const two=s.final_mode==="refine", scale=Number(s.draft_scale)||.5;
+  const scales=two?DRAFT_SCALES:[scale];
+  let best=null, score=Infinity;
+  for(let x=256;x<=2048;x+=256)for(let y=256;y<=2048;y+=256){
+    if(x*y>area*1.35 || x*y<area*.65 || Math.abs((x/y)/ratio-1)>.15)continue;
+    for(const k of scales){
+      const [dw,dh]=workResolution({...s,res_mode:"custom",width:x,height:y,draft_scale:k},"draft");
+      if(two && (dw%256 || dh%256))continue;
+      const n=Math.abs(Math.log(x*y/area))+3*Math.abs(Math.log((x/y)/ratio))+(two ? .3*Math.abs(k-scale):0);
+      if(n<score){score=n;best={width:x,height:y,draft_scale:k,draftWidth:dw,draftHeight:dh};}
+    }
+  }
+  return best;
+}
+
 export function resolution(s) {
   if (s.res_mode === "custom") return [snap32(s.width ?? 960), snap32(s.height ?? 544)];
   const a = s.res_mode === "ratio" || s.aspect === "image" ? [aspectRatio(s), 1] : ASPECTS[s.aspect] || [16, 9];
@@ -550,9 +578,16 @@ export function normalizePreset(p, pid) {
   for (const l of (Array.isArray(p.loras) ? p.loras : []).slice(0, MAX_PRESET_LORAS)) {
     if (!l || typeof l !== "object" || Array.isArray(l) || typeof l.file !== "string" || !l.file) continue;
     const sm = r3(Math.max(-10, Math.min(10, num(l.sm, 1.0)))), sc = r3(Math.max(-10, Math.min(10, num(l.sc, sm))));
-    loras.push({ file: l.file.slice(0, 300), on: l.on !== false, sm, sc, auto_trigger: l.auto_trigger === true, trigger_words: String(l.trigger_words || "").slice(0, 1000) });
+    const sm2 = num(l.sm2, null);
+    const second = {};
+    if (sm2 !== null) {
+      second.sm2 = r3(Math.max(-10, Math.min(10, sm2)));
+      second.sc2 = r3(Math.max(-10, Math.min(10, num(l.sc2, sm === sc ? second.sm2 : sc))));
+    }
+    loras.push({ file: l.file.slice(0, 300), on: l.on !== false, sm, sc, ...second, auto_trigger: l.auto_trigger === true, trigger_words: String(l.trigger_words || "").slice(0, 1000) });
   }
-  return { id: pid, name: (sv("name") || pid).slice(0, 80), base: p.base === "checkpoint" ? "checkpoint" : "unet", model: sv("model"),
+  const alpha = r3(Math.max(0, Math.min(0.25, num(p.kinetix_alpha, 0))));
+  return { ...(alpha ? { kinetix_alpha: alpha } : {}), id: pid, name: (sv("name") || pid).slice(0, 80), base: p.base === "checkpoint" ? "checkpoint" : "unet", model: sv("model"),
     dtype: PRESET_DTYPES.includes(p.dtype) ? p.dtype : "default", clip: sv("clip"), vae: sv("vae"), audio_vae: sv("audio_vae"), loras, note: sv("note").slice(0, 500),
     flf_model: sv("flf_model"), flf_dtype: PRESET_DTYPES.includes(p.flf_dtype) ? p.flf_dtype : "default" };   // v6m «Модель для FLF»
 }
@@ -624,9 +659,20 @@ export function genMode(project, seg) {
   return orderedRefs(project, seg).length || videoRefs(project, seg).length || audioRefs(project, seg).length || cardKey(project, seg).length ? "ref" : "t2v";
 }
 /** What of a preset decides a clip's result (mirror of h3s_core.preset_fingerprint, separators without spaces). */
-export function presetFingerprint(p) {
+function refineLoraKey(p) {
+  const rows = p?.loras || [];
+  if (!rows.some(l => l.on && l.sm2 != null && (l.sm2 !== l.sm || l.sc2 !== l.sc))) return [];
+  const active = rows.filter(l => l.on && ((l.sm2 ?? l.sm) || (l.sc2 ?? l.sc)))
+    .map(l => [l.file, l.sm2 ?? l.sm, l.sc2 ?? l.sc, l.auto_trigger ? l.trigger_words || "" : ""]);
+  return active.length ? active : [["off"]];
+}
+export function presetFingerprint(p, includeRefine = true) {
   if (!p) return "";
-  return JSON.stringify([p.base, p.model, p.dtype, p.clip, p.loras.filter((l) => l.on && (l.sm || l.sc)).map((l) => [l.file, l.sm, l.sc])]);
+  const key = [p.base, p.model, p.dtype, p.clip, p.loras.filter((l) => l.on && (l.sm || l.sc)).map((l) => [l.file, l.sm, l.sc])];
+  if (p.kinetix_alpha) key.push(["kinetix_v11", p.kinetix_alpha]);
+  const pass2 = includeRefine ? refineLoraKey(p) : [];
+  if (pass2.length) key.push(["refine_loras", pass2]);
+  return JSON.stringify(key);
 }
 
 /** (file, subfolder) of an asset as the cache keys know it (mirror of h3s_core.asset_kf): a moved asset keeps the old pair. */
@@ -669,6 +715,10 @@ export function normalizeProject(p) {
     assistant: normalizeAssistant(p.assistant),
   };
   if (out.end_mode === "auto") out.end = 0;
+  if(p.story_bible&&typeof p.story_bible==="object"&&!Array.isArray(p.story_bible)){
+    const b=p.story_bible;
+    out.story_bible={text:typeof b.text==="string"?b.text.slice(0,8000):"",states:Object.fromEntries(Object.entries(b.states&&typeof b.states==="object"&&!Array.isArray(b.states)?b.states:{}).slice(0,120).filter(([k,v])=>/^[A-Za-z0-9_-]{1,100}$/.test(k)&&!["__proto__","constructor","prototype"].includes(k)&&typeof v==="string").map(([k,v])=>[k,v.slice(0,2000)]))};
+  }
   out.cards = normalizeCardSnaps(p.cards);
   out.model_presets = {};
   if (p.model_presets && typeof p.model_presets === "object" && !Array.isArray(p.model_presets))
@@ -732,9 +782,9 @@ export function normalizeProject(p) {
     st.motion_tile_vram=[16,24,32].includes(Math.trunc(num(st.motion_tile_vram,0)))?Math.trunc(num(st.motion_tile_vram,0)):0;
     st.motion_sparse_after=Math.max(0,Math.min(120,Math.trunc(num(st.motion_sparse_after,0))));
     st.motion_disk_decode=st.motion_disk_decode===true;
-    st.continuation_method = ["protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method) ? st.continuation_method : "h3studio";
-    if (["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method)) st.lock_overlap = true;
-    if (["lf_protected","lf_guide","lf_pi_protected","lf_pi_guide"].includes(st.continuation_method)) st.context_carry="latent";
+    st.continuation_method = ["protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method) ? st.continuation_method : "h3studio";
+    if (["protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"].includes(st.continuation_method)) st.lock_overlap = true;
+    if (["lf_protected","lf_guide","lf_av_tail","lf_audio_tail","lf_pi_protected","lf_pi_guide"].includes(st.continuation_method)) st.context_carry="latent";
     st.codecopsd_enabled=st.codecopsd_enabled===true;
     st.codecopsd_veda_experiment=st.codecopsd_veda_experiment===true;
     {const drop=Math.trunc(num(st.codecopsd_drop,66));st.codecopsd_drop=[50,66,70].includes(drop)?drop:66;}
@@ -779,7 +829,7 @@ export function normalizeProject(p) {
       st[k + "_cfg"] = Math.round(Math.max(0, Math.min(30, num(st[k + "_cfg"], 0))) * 100) / 100;
     }
     for (const k of ["sigmas", "draft_sigmas", "refine_sigmas"]) st[k] = String(st[k] || "").slice(0, SIGMAS_TEXT_MAX);
-    st.settings_scope = st.settings_scope === "global" ? "global" : "project"; }   // older "vae" / "latent" (nearest-exact) → "learned"
+    st.settings_scope = st.settings_scope === "global" ? "global" : "project"; st.accel=resolveAutoProfile(st); }   // older "vae" / "latent" (nearest-exact) → "learned"
   { const u = Math.trunc(num(p.run?.upto, -1)); out.run.upto = u; out.run.only = Math.trunc(num(p.run?.only, -1)); out.run.kind = RUN_KINDS.includes(p.run?.kind) ? p.run.kind : "";
     if (["generate", "colour", "assemble", "full"].includes(p.run?.operation)) out.run.operation = p.run.operation;
     if (p.run?.operation === "full" && p.run?.export_full === true) out.run.export_full = true;
@@ -832,6 +882,9 @@ export function normalizeProject(p) {
       asset.strip_n = asset.strip ? Math.max(0, Math.trunc(Number(a.strip_n)) || 0) : 0;
       asset.frozen = String(a.frozen || "");
     }
+    const mem=a.memory;
+    if(CATEGORY_ORDER.includes(cat)&&mem&&["identity","wardrobe","location","prop","style"].includes(mem.role))
+      asset.memory={role:mem.role,note:String(mem.note||"").slice(0,400),segment:String(mem.segment||"").slice(0,100),key:String(mem.key||"").slice(0,200),time:Math.max(0,Math.min(120,num(mem.time,0)))};
     out.assets.push(asset);
   }
   out.audio = normalizeAudio(p, out.assets);
@@ -956,8 +1009,39 @@ export function videoRefs(project, seg) {
   return out;
 }
 
+export function hourglassModeConflict(s) {
+  return !!(s.final_mode==="luna" || ["piflow_steps","codecopsd_enabled","ultraframe_mode",
+    "segmented_refine","chain_tiled","motion_sparse_after","_pass2_external"].some(k=>s[k]));
+}
+export function resolveAutoProfile(s) {
+  const a=normalizeAccel(s.accel);
+  if(!a.hourglass_auto)return a;
+  Object.assign(a,{attention:"kitchen",sparse:false,spark:false,teacache:false,forecastcache:false,
+    compile:false,veda:false,hourglass:false,hourglass_audio:2,
+    veda_predictor:"minimax_h3_r2va_veda_preview_fp8.safetensors",veda_generated_sparsity:"32",
+    veda_reference_sparsity:"32",veda_full_attention_layers:"0,1,49",veda_full_attention_steps:"",veda_verbose:true});
+  if(hourglassModeConflict(s))return a;
+  const kind=s.quality==="draft"||s.final_mode==="refine"?"draft":"full";
+  const [w,h]=workResolution(s,kind);
+  const cfg=(kind==="draft"?Number(s.draft_cfg):0)||Number(s.cfg??1);
+  a.veda=true;
+  a.hourglass=w%64===0&&h%64===0&&Math.abs(cfg-1)<=1e-6;
+  return a;
+}
+// A new project snapshots the existing globals only when the verified stack
+// is available. Old IDs, old presets and the shared global settings stay intact.
+export function newProjectAcceleration(settings,caps) {
+  const a=normalizeAccel({...settings.accel,hourglass_auto:false});
+  const ready=!!(caps?.kitchen&&caps?.veda&&caps?.hourglass&&
+    caps.veda_predictors?.includes("minimax_h3_r2va_veda_preview_fp8.safetensors"));
+  if(!ready||hourglassModeConflict(settings)||a.attention!=="kitchen"||
+      a.spark||a.sparse||a.teacache||a.forecastcache||a.compile)
+    return {settings_scope:"global",accel:a};
+  return {settings_scope:"project",accel:resolveAutoProfile({...settings,accel:{...a,hourglass_auto:true}})};
+}
+
 export function accelKey(settings) {
-  const s=settings||{}, a=normalizeAccel(s.accel), key=[];
+  const s=settings||{}, a=resolveAutoProfile(s), key=[];
   if(a.attention!=="kitchen")key.push(["attention",a.attention]);
   if(a.spark){
     const warm=a.spark_mode==="fidelity"?0.2:a.spark_mode==="speed"?0:a.spark_warmup;
@@ -966,7 +1050,9 @@ export function accelKey(settings) {
     if(a.sparse)key.push(["sparse",a.sparse_method,a.sparse_keep,a.sparse_start]);
     if(a.veda)key.push(["veda",a.veda_predictor,a.veda_generated_sparsity,a.veda_reference_sparsity,a.veda_full_attention_layers,a.veda_full_attention_steps,a.veda_verbose]);
   }
+  if(a.hourglass)key.push(["hourglass_v2",a.hourglass_audio]);
   if(a.teacache)key.push(["teacache",a.teacache_thresh]);
+  if(a.forecastcache)key.push(["forecastcache_v1",a.forecast_threshold,a.forecast_max_skip,a.forecast_scope]);
   if(a.compile)key.push(["compile",a.compile_backend]);
   return key;
 }
@@ -1112,7 +1198,7 @@ export const usesContinuity = (project, index) => index > 0 && project.segments[
   && !kfAssets(project, project.segments[index])[0];
 
 export function continuityPicture(project, index) {
-  if (!usesContinuity(project, index) || ["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(project.settings.continuation_method) || project.settings.continuity_ref === false) return 0;
+  if (!usesContinuity(project, index) || ["protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"].includes(project.settings.continuation_method) || project.settings.continuity_ref === false) return 0;
   if (kfMode(project, project.segments[index]) !== "t2v") return 0;   // fl2va: the tail keyframe carries it
   return orderedRefs(project, project.segments[index]).length + 1;
 }
@@ -1263,6 +1349,13 @@ export function composePrompt(project, index) {
     }
   }
   if (boost.length) parts.push(BOOST_PHRASE.split("{pics}").join(boost.sort((a, b) => a - b).map((n) => `<Picture ${n}>`).join(", ")));
+  refs.forEach((a,i)=>{
+    const mem=a.memory;
+    if(mem){
+      const note=String(mem.note||"").replace(/[<>]/g,"").trim();
+      parts.push("Visual memory <Picture "+(i+1)+">: retain "+mem.role+" only"+(note?" ("+note+")":"")+". Preserve the current shot action, camera and original references; do not replay the earlier scene.");
+    }
+  });
   let text = parts.join("\n");
   const n = continuityPicture(project, index);
   if (n) {
@@ -1788,7 +1881,7 @@ export function baseSigs(project, kind = null) {
     const sig = isFootage(seg) ? fnv(JSON.stringify(["footage", w, h, it.frames, sd])) : fnv(JSON.stringify([w, h, it.frames, it.overlap, composePrompt(project, i), s.negative || "",
       (km !== "t2v" ? [] : orderedRefs(project, seg)).map((a) => [a.id, ...assetKf(a)]), passParams(project, i, kind), !!s.lock_overlap,
       continuityPicture(project, i), s.ref_size, segmentTrack(project, it), audioRefs(project, seg).map((a) => [a.id, assetKf(a)[0] || ""]).slice(0, MAX_REF_AUDIOS),
-      it.link === "extend" && i > 0 ? prev : "", it.link === "extend" && i > 0 && it.overlap ? [audioLockOverlap(project), audioLockOverlap(project) ? 4 : 3, Math.round(Math.min(Number(s.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100] : segmentTrack(project, it).length ? [false, 3] : 0].concat(["protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"].includes(s.continuation_method) && it.link === "extend" && i > 0 && it.overlap ? [["handover", ({protected:"protected_v1",h3studio:"h3studio_lab_tone_bridge_v3",lf_protected:"lf_native_protected_v1",lf_guide:"lf_native_guide_v1",lf_pi_protected:"lf_pi_protected_v1",lf_pi_guide:"lf_pi_guide_v1"})[s.continuation_method]]] : [], it.link === "extend" && i > 0 && it.overlap && Number(s.video_ramp_frames) ? [["vramp", Number(s.video_ramp_frames)]] : [], sd ? [["src", sd]] : [], vr.length ? [["vrefs", vr]] : [], km === "t2v" && cardKey(project, seg).length ? [["cards", cardKey(project, seg)]] : [], km !== "t2v" ? [["kf", km, ...kfa.map((a) => (a ? [a.id, ...assetKf(a)] : null)), ...kfFitKey(project)]] : [], presetFingerprint(segmentPreset(project, i)) ? [["mp", presetFingerprint(segmentPreset(project, i))]] : [], lhSig, s.piflow_steps ? [["piflow", s.piflow_steps, s.piflow_steps === 4 ? (s.piflow_lora4 || "") : (s.piflow_lora2 || "")]] : [], s.self_anchor_voice === true && kind === "full" && km === "t2v" && it.link === "extend" && i > 0 ? [["self_voice", "first_voice_ref_v1"]] : [], ctlSig(project, it), swapSig, motionKey(project,items,i,kind).length?[["motion_v1",motionKey(project,items,i,kind)]]:[], [["accel_v1",accelKey(s)]], motionKey(project,items,i,kind).some(x=>x[0]==="latent_norm_v1")?[["norm_ref_v1",out[0]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="pi_scene_ref_v1"||(x[0]==="pi_context_prepare_v1"&&(x[1]==="color_anchor"||(x[1].startsWith("freq_anchor_")||x[1].startsWith("local_anchor_")))))?[["pi_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="ld_motion_v1"&&x[x.length-1])?[["ld_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[])));
+      it.link === "extend" && i > 0 ? prev : "", it.link === "extend" && i > 0 && it.overlap ? [audioLockOverlap(project), audioLockOverlap(project) ? 4 : 3, Math.round(Math.min(Number(s.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100] : segmentTrack(project, it).length ? [false, 3] : 0].concat(["protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"].includes(s.continuation_method) && it.link === "extend" && i > 0 && it.overlap ? [["handover", ({protected:"protected_v1",h3studio:"h3studio_lab_tone_bridge_v3",lf_protected:"lf_native_protected_v1",lf_guide:"lf_native_guide_v1",lf_av_tail:"lf_av_tail_39_v1",lf_audio_tail:"lf_native_guide_audio_tail_39_v1",lf_pi_protected:"lf_pi_protected_v1",lf_pi_guide:"lf_pi_guide_v1"})[s.continuation_method]]] : [], it.link === "extend" && i > 0 && it.overlap && Number(s.video_ramp_frames) ? [["vramp", Number(s.video_ramp_frames)]] : [], sd ? [["src", sd]] : [], vr.length ? [["vrefs", vr]] : [], km === "t2v" && cardKey(project, seg).length ? [["cards", cardKey(project, seg)]] : [], km !== "t2v" ? [["kf", km, ...kfa.map((a) => (a ? [a.id, ...assetKf(a)] : null)), ...kfFitKey(project)]] : [], presetFingerprint(segmentPreset(project, i), false) ? [["mp", presetFingerprint(segmentPreset(project, i), false)]] : [], lhSig, s.piflow_steps ? [["piflow", s.piflow_steps, s.piflow_steps === 4 ? (s.piflow_lora4 || "") : (s.piflow_lora2 || "")]] : [], s.self_anchor_voice === true && kind === "full" && km === "t2v" && it.link === "extend" && i > 0 ? [["self_voice", "first_voice_ref_v1"]] : [], ctlSig(project, it), swapSig, motionKey(project,items,i,kind).length?[["motion_v1",motionKey(project,items,i,kind)]]:[], [["accel_v1",accelKey(s)]], motionKey(project,items,i,kind).some(x=>x[0]==="latent_norm_v1")?[["norm_ref_v1",out[0]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="pi_scene_ref_v1"||(x[0]==="pi_context_prepare_v1"&&(x[1]==="color_anchor"||(x[1].startsWith("freq_anchor_")||x[1].startsWith("local_anchor_")))))?[["pi_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[], motionKey(project,items,i,kind).some(x=>x[0]==="ld_motion_v1"&&x[x.length-1])?[["ld_anchor_ref_v1",out[piSceneStart(items,i-1)]]]:[])));
     const fsig = seg.freeze ? (seg.freeze.sig || "F" + seg.freeze.key) : chainPin(seg, kind, sig);   // frozen: fixed, so what follows stays valid
     out.push(fsig); prev = fsig;
   }
@@ -1817,6 +1910,8 @@ function refineSigs(project, draft, full) {
     const refineSeed = seg.overrides && Object.prototype.hasOwnProperty.call(seg.overrides, "refine_seed") ? [["refine_seed_override", Number(seg.overrides.refine_seed)]] : [];
     const ck=s.ld_refine_independent?[]:motionKey(project,items,it.index,"refine").filter(x=>["context_carry_v1","latent_norm_v1","ld_motion_v1"].includes(x[0]));
     const extra=ck.length?[["context_refine_v1",ck]]:[];
+    const split = refineLoraKey(segmentPreset(project, it.index));
+    if (split.length) extra.push(["refine_loras_v1", split]);
     if(scenePaletteStrength(s)>0&&!seg.source&&kfMode(project,seg)==="t2v")extra.push(["scene_palette_v1",scenePaletteStrength(s)]);
     if(s.segmented_refine)extra.push(["window_pass_params_v1",passParams(project,it.index,"refine")]);
     if(ck.some(x=>x[0]==="latent_norm_v1"))extra.push(["norm_ref_v1",out[0]]);
@@ -1857,6 +1952,9 @@ export function normalizeRegion(r, i = 0) {
   rg.end = Math.max(0, Math.trunc(num(rg.end, 0)));
   if (rg.end <= rg.start) return null;
   for (const k of ["head", "tail"]) { const v = rg[k] == null ? NaN : Math.trunc(Number(rg[k])); rg[k] = Number.isFinite(v) ? Math.max(-1, Math.min(MAX_OVERLAP_BLOCKS, v)) : -1; }
+  rg.native_edit = rg.native_edit === true;
+  rg.bridge_retry = rg.native_edit && rg.bridge_retry === true;
+  rg.keep_audio = rg.keep_audio === true;
   rg.prompt = String(rg.prompt || "");
   rg.refs = (Array.isArray(rg.refs) ? rg.refs : []).map(String);
   rg.cards = normalizeCardRefs(rg.cards);
@@ -1997,5 +2095,5 @@ export function regionSig(project, region, kind = null) {
   const p = passParams(project, Math.max(0, win.seg), kind); p.seed = region.seed | 0;
   return fnv(JSON.stringify(["region", kind, br ? [win.ws, win.a, win.b, win.we, win.gaps, levelLockFrames(project)] : 0, win.ws - cs, win.a - cs, win.b - cs, win.we - cs, win.to_end, win.segs.map((i) => sigs[i] || ""),
     regionPrompt(project, region), project.settings.negative || "", orderedRefs(project, { refs: region.refs || [] }).map((a) => [a.id, ...assetKf(a)]), p,
-    Math.round(Math.min(Number(project.settings.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100, regionTrack(project, win)].concat(cardKey(project, region).length ? [["cards", cardKey(project, region)]] : [])));
+    Math.round(Math.min(Number(project.settings.audio_context_sec || 0), AUDIO_CONTEXT_MAX) * 100) / 100, regionTrack(project, win)].concat(cardKey(project, region).length ? [["cards", cardKey(project, region)]] : [], region.keep_audio === true ? [["keep_audio", true]] : [], region.native_edit === true ? [["native_edit", region.bridge_retry===true&&win.mode==="bridge"?2:1]] : [])));
 }

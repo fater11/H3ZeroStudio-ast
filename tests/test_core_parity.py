@@ -13,6 +13,7 @@ NODE = shutil.which("node")
 @pytest.mark.skipif(NODE is None, reason="Node.js not installed")
 @pytest.mark.parametrize("settings", [
     {},
+    {"continuation_method":"lf_audio_tail","lock_overlap":False,"context_carry":"both","overlap_blocks":2},
     {
         "quality": "final", "final_mode": "refine", "refine_schedule_mode": "basic",
         "refine_denoise": 0.35, "refine_seed": 22, "draft_steps": 4,

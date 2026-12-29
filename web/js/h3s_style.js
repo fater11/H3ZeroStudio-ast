@@ -1238,24 +1238,26 @@ details.h3l-det > .in { margin-top:10px; display:flex; flex-direction:column; ga
 @media (max-width:1400px) {
   .h3l-head .h3l-chips .h3l-chip.c-steps, .h3l-head .h3l-chips .h3l-chip.c-time { display:none; }
 }
-/* New workspace, deliberately scoped: Classic keeps every original layout rule. */
+/* Modern workspace layout. Shared base styles are also used by internal panels. */
 .h3l-modern-ribbon, .h3l-modern-quick { display:none; }
-.h3l-root.h3l-workspace-modern { grid-template-rows:100px minmax(0,1fr) auto; }
-.h3l-root.h3l-workspace-modern .h3l-head { flex-wrap:wrap; align-content:center; gap:5px 11px; padding:6px 12px; }
+.h3l-root.h3l-workspace-modern { grid-template-rows:auto var(--h3l-gap) minmax(0,1fr) var(--h3l-gap) var(--th,282px); }
+.h3l-root.h3l-workspace-modern .h3l-head { flex-wrap:wrap; align-content:center; gap:5px 11px; padding:6px 12px; min-height:100px; }
 .h3l-root.h3l-workspace-modern .h3l-head > .h3l-chips { display:none; }
 .h3l-root.h3l-workspace-modern .h3l-head .h3l-pname { width:clamp(100px, 12vw, 180px); }
 .h3l-root.h3l-workspace-modern .h3l-head .h3l-head-actions { min-width:0!important; width:auto!important; margin-left:auto; }
-.h3l-root.h3l-workspace-modern .h3l-modern-ribbon { display:flex; order:100; width:100%; min-width:0; height:33px; align-items:center; gap:9px; border-top:1px solid var(--line); padding-top:5px; }
+.h3l-root.h3l-workspace-modern .h3l-modern-ribbon { display:flex; order:100; flex:0 0 100%; width:100%; min-width:0; min-height:33px; align-items:center; flex-wrap:wrap; gap:4px 8px; border-top:1px solid var(--line); padding-top:5px; }
+.h3l-root.h3l-workspace-modern .h3l-modern-metrics, .h3l-root.h3l-workspace-modern .h3l-modern-tools { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; min-width:0; gap:4px 6px; }
+.h3l-root.h3l-workspace-modern .h3l-modern-status { display:flex; flex:1 1 180px; align-items:center; gap:6px; min-width:0; }
 .h3l-root.h3l-workspace-modern .h3l-modern-metric { font-size:11px; color:var(--mut); white-space:nowrap; }
 .h3l-root.h3l-workspace-modern .h3l-modern-metric b { color:var(--txt); }
-.h3l-root.h3l-workspace-modern .h3l-modern-state { font-size:12px; font-weight:650; color:var(--txt); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:auto; }
-.h3l-root.h3l-workspace-modern .h3l-modern-progress { position:relative; height:6px; min-width:62px; width:clamp(62px,9vw,150px); border-radius:9px; background:var(--line2); overflow:hidden; flex:none; }
+.h3l-root.h3l-workspace-modern .h3l-modern-state { font-size:12px; font-weight:650; color:var(--txt); min-width:0; flex:1 1 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.h3l-root.h3l-workspace-modern .h3l-modern-progress { position:relative; height:6px; min-width:48px; width:clamp(48px,5vw,100px); border-radius:9px; background:var(--line2); overflow:hidden; flex:none; }
 .h3l-root.h3l-workspace-modern .h3l-modern-fill { display:block; height:100%; width:0; background:var(--grad); border-radius:inherit; transition:width .2s ease; }
 .h3l-root.h3l-workspace-modern .h3l-modern-ribbon .h3l-btn { white-space:nowrap; height:26px; flex:none; font-size:11px; }
-.h3l-root.h3l-workspace-modern .h3l-modern-quick { display:flex; gap:7px; align-items:center; flex:none; flex-wrap:wrap; padding:8px 12px; margin:0 12px 6px; border:1px solid var(--line2); border-radius:var(--r3); background:var(--control); }
+.h3l-root.h3l-workspace-modern .h3l-modern-quick { display:flex; gap:4px 6px; align-items:center; flex:0 1 auto; flex-wrap:wrap; min-width:0; font-size:11px; }
 .h3l-root.h3l-workspace-modern .h3l-modern-quick b { white-space:nowrap; }
-.h3l-root.h3l-workspace-modern .h3l-modern-quick .h3l-btn { height:30px; }
-.h3l-root.h3l-workspace-modern .h3l-modern-quality { color:var(--warn); font-size:11px; font-weight:700; margin-right:auto; }
+.h3l-root.h3l-workspace-modern .h3l-modern-quick .h3l-btn { height:26px; }
+.h3l-root.h3l-workspace-modern .h3l-modern-quality { color:var(--warn); font-size:11px; font-weight:700; white-space:nowrap; }
 .h3l-root.h3l-workspace-modern .h3l-modern-quality.ready { color:var(--ok); }
 .h3l-root.h3l-workspace-modern .h3l-modern-compact .t .nm,
 .h3l-root.h3l-workspace-modern .h3l-modern-compact .t .d,
@@ -1267,12 +1269,7 @@ details.h3l-det > .in { margin-top:10px; display:flex; flex-direction:column; ga
 .h3l-root.h3l-workspace-modern .h3l-clip .acts { gap:4px; }
 .h3l-root.h3l-workspace-modern .h3l-cb { min-width:29px; height:29px; }
 .h3l-root.h3l-workspace-modern .h3l-cb svg { width:16px; height:16px; }
-.h3l-workspace-picker { display:flex; flex-direction:column; gap:9px; padding:14px; border:1px solid var(--line2); border-radius:12px; background:var(--control); }
-.h3l-workspace-choices { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
-.h3l-workspace-choice { display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left; border:1px solid var(--line2); border-radius:10px; background:var(--panel2); padding:12px 14px; color:var(--txt); cursor:pointer; font:inherit; }
-.h3l-workspace-choice small { font-size:11px; color:var(--mut); }
-.h3l-workspace-choice.on { border-color:var(--a1); box-shadow:0 0 0 1px var(--a1) inset; background:var(--glow1); }
-.h3l-workspace-choice:focus-visible, .h3l-root.h3l-workspace-modern .h3l-btn:focus-visible { outline:2px solid var(--a1); outline-offset:2px; }
+.h3l-root.h3l-workspace-modern .h3l-btn:focus-visible { outline:2px solid var(--a1); outline-offset:2px; }
 .h3l-modern-assets { display:flex; gap:6px; padding:8px 0; }
 .h3l-modern-assets .h3l-in { min-width:0; flex:1; }
 .h3l-modern-assets .h3l-sel { width:auto; max-width:120px; }

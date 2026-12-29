@@ -438,11 +438,27 @@ def ffmpeg_concat_masters(paths, path, fps, expected_frames, waveform=None, samp
         with tempfile.TemporaryDirectory(prefix=".h3zs_ffconcat_", dir=os.path.dirname(os.path.abspath(path))) as work:
             manifest = os.path.join(work, "clips.ffconcat")
             with open(manifest, "w", encoding="utf-8", newline="\n") as f:
+                from .h3s_studio15 import concat_durations
                 f.write("ffconcat version 1.0\n")
-                for p, spec in zip(paths, specs):
+                # Declare only the picture: AAC priming must not shift video PTS.
+                import av
+                ids=[]
+                profiles=[]
+                for master in paths:
+                    with av.open(master) as container:
+                        st=container.streams.video[0]
+                        ids.append(st.id)
+                        cc=st.codec_context
+                        profiles.append((st.time_base,st.start_time,
+                            *(getattr(cc,x,None) for x in ("color_range","colorspace","color_primaries","color_trc"))))
+                if len(set(profiles))!=1 or profiles[0][1] not in (0,None):
+                    raise ValueError("FFmpeg concat: incompatible timestamp/color metadata")
+                if ids and ids[0] is not None and len(set(ids))==1 and ids[0]>0:
+                    f.write(f"stream\nexact_stream_id 0x{ids[0]:x}\n")
+                for p, spec, duration in zip(paths, specs, concat_durations([x["frames"] for x in specs],fps)):
                     quoted = p.replace("\\", "/").replace("'", "'\\''")
                     f.write("file '" + quoted + "'\n")
-                    f.write(f"duration {spec['frames'] / fps:.12f}\n")
+                    f.write(f"duration {duration}\n")
             cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-hide_banner",
                    "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1",
                    "-safe", "0", "-f", "concat", "-i", manifest]
@@ -498,6 +514,20 @@ def ffmpeg_concat_masters(paths, path, fps, expected_frames, waveform=None, samp
             actual = video_info(tmp_out, fps)
             if actual["frames"] != int(expected_frames):
                 raise RuntimeError(f"FFmpeg concat produced {actual['frames']} of {expected_frames} frames")
+            # Validate the mux's time origin and audio track before atomic publish.
+            with av.open(tmp_out) as finished:
+                vst=finished.streams.video[0]
+                if vst.start_time not in (0,None):
+                    raise RuntimeError("FFmpeg concat produced a shifted picture time origin")
+                if waveform is not None and sample_rate:
+                    if not finished.streams.audio:
+                        raise RuntimeError("FFmpeg concat has no audio")
+                    ast=finished.streams.audio[0]
+                    if ast.duration is not None and ast.time_base:
+                        actual_samples=round(ast.duration*ast.time_base*int(sample_rate))
+                        # AAC may pad in 1024-sample blocks; larger discrepancies are not valid.
+                        if abs(actual_samples-int(samples.shape[-1]))>1024:
+                            raise RuntimeError("FFmpeg concat produced wrong audio extent")
             replace_file(tmp_out, path)
             if progress:
                 progress(int(expected_frames), int(expected_frames))

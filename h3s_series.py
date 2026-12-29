@@ -10,6 +10,7 @@
 import json, math, re
 
 from . import h3s_core as core
+from . import h3s_staging as staging
 from . import h3s_budget as budget_mod
 from . import h3s_song_split as song_split
 
@@ -1395,6 +1396,29 @@ def normalize_visual_contract(value):
     return {"subjects":clean,"world":" ".join(world.split())}
 
 
+def expand_contract_subjects(data,contract):
+    """Expand selected stable IDs; never silently replace an explicit conflicting description."""
+    registry=(contract or {}).get("subjects",{})
+    if isinstance(data,dict) and isinstance(data.get("subject"),list):
+        ids=data["subject"]
+        if not ids or len(ids)>16 or len(set(map(str,ids)))!=len(ids) or any(type(i) not in (int,str) or str(i) not in registry for i in ids):
+            raise SceneFieldError("Return only known canonical Subject IDs in the subject list.",["subject"])
+        data={**data,"subject":"\n".join(f"<Subject {i}>" for i in map(str,ids))}
+    if not registry or not isinstance(data,dict) or not isinstance(data.get("subject"),str):
+        return data
+    lines=[]
+    for line in data["subject"].splitlines():
+        marker=re.fullmatch(r"\s*<Subject ([1-9]\d?)>\s*[:\-]?\s*",line)
+        if marker:
+            key=marker.group(1)
+            if key not in registry:
+                raise SceneFieldError("Unknown canonical Subject ID "+key+"; describe a new subject explicitly.",["subject"])
+            lines.append("<Subject "+key+">: "+registry[key])
+        else:
+            lines.append(line)
+    return {**data,"subject":"\n".join(lines)}
+
+
 def contract_subject_issues(subject,contract):
     """Exact invariant wording catches drift; semantic contradictions in action need review."""
     registry=(contract or {}).get("subjects",{})
@@ -1463,7 +1487,7 @@ def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),i
                      "protected":bool(seam_camera_windows(plan,b["index"])) if song else False})
     selected=list(range(len(rows))) if indices is None else list(indices)
     example={"bible":"Recurring character, outfit, visual world and story arc.",
-             "beats":[{"index":i,"goal":"Visible event.","handoff":"Final physical state."} for i in selected],
+             "beats":[{"index":i,"goal":"Visible event.","handoff":"Final physical state.","staging":{}} for i in selected],
              "visual_contract":{"subjects":{},"world":""}}
     system=("Plan a coherent film before writing individual shots. Return ONLY one valid JSON object. "
             "Use exactly these keys and types: "+json.dumps(example)+". "
@@ -1474,6 +1498,13 @@ def director_messages(plan,style="",extra="",profile="auto",song=None,prior=(),i
             "Develop distinct events and maintain physical continuity on extend links. "
             "Existing accepted scenes are fixed. Preserve the established bible if provided. "
             "The roadmap is context only, not additional requested rows. Reserve the final resolution for the last segment unless the user explicitly asks otherwise. Never replace user-specified appearance or locations with invented alternatives. Reference descriptions are authoritative; do not infer appearance from filenames. No markdown or commentary.")
+    system+=(" Each beat may include compact staging in English. Use place (stable short name, repeat on cuts), "
+             "layout (fixed furniture, doors or steering wheel at first visit), positions (stable subject ID to physical position and role, "
+             "not screen side), outfits (ID to visible outfit only on first appearance or authorized change). "
+             "Use short plain phrases. Physical seats and driver do not change with camera angle. "
+             "On cuts use shot wide/medium/close/ots/detail/two and move static/track/pan/push/handheld. "
+             "Preserve the dialogue axis. Omit unchanged details on extends. Do not invent details. "
+             "For changing costumes keep invariant identity separate from wardrobe.")
     system+=" "+REFERENCE_STORY_RULES+" "+DIRECTOR_CONTINUITY_RULES
     if song and plan.get("protect_seam_face") is False:
         system+=" Face protection at joins is disabled. Do not plan a face-hiding camera angle solely because of a join; visible faces and lips are allowed."
@@ -1495,7 +1526,7 @@ def validate_director(data,plan):
         goal=row.get("goal");handoff=row.get("handoff")
         if not all(isinstance(x,str) and x.strip() and len(x)<=1200 for x in (goal,handoff)):
             raise ValueError(f"Director: empty or oversized beat {i+1}")
-        clean.append({"index":i,"goal":goal.strip(),"handoff":handoff.strip()})
+        clean.append({"index":i,"goal":goal.strip(),"handoff":handoff.strip(),**staging.clean_cues(row.get("staging"))})
     result={"bible":data["bible"].strip()[:4000],"beats":clean}
     if data.get("visual_contract") is not None:
         result["visual_contract"]=normalize_visual_contract(data["visual_contract"])
@@ -1516,18 +1547,20 @@ def director_chunk(data,indices):
         goal=row.get("goal");handoff=row.get("handoff")
         if all(isinstance(x,str) and x.strip() and len(x)<=1200 for x in (goal,handoff)):
             if i in found:raise ValueError(f"Director: duplicate beat {i}")
-            found[i]={"index":i,"goal":goal.strip(),"handoff":handoff.strip()}
+            found[i]={"index":i,"goal":goal.strip(),"handoff":handoff.strip(),**staging.clean_cues(row.get("staging"))}
     return found
 
-def director_token_budget(messages):
+def director_token_budget(messages, model=""):
     """Output budget only; no assumption about a provider's actual context window."""
+    if str(model).strip().lower()=="hermes":
+        return 6144
     try:
         info=json.loads(messages[1]["content"])
         if "required_subject_ids" in info:return 3072
         n=len(info.get("requested_indices",[]))
     except (ValueError,TypeError,KeyError,IndexError):
         n=1
-    return min(4096,max(1152,896+128*n))
+    return min(4096,max(1152,896+160*n))
 
 
 def director_partial_json(text):
@@ -1578,7 +1611,7 @@ def director_partial_json(text):
     return out
 
 
-def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(),refs=(),resume=None,progress=None,require_visual_contract=False):
+def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(),refs=(),resume=None,progress=None,require_visual_contract=False,locked_beats=()):
     if fetch is None:raise ValueError("Director requires an LLM")
     n=len(plan["beats"]);accepted={};bible="";attempts=0;visual_contract={}
     typed_subjects={str(n) for role,n in reference_specs(refs).values() if role in ("face","appearance")}
@@ -1587,6 +1620,13 @@ def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(
         accepted.update(director_chunk({"beats":resume.get("beats",[])},list(range(n))))
         if isinstance(resume.get("bible"),str):bible=resume["bible"].strip()[:4000]
         if resume.get("visual_contract"):visual_contract=normalize_visual_contract(resume["visual_contract"])
+    # Explicit user-locked rows override recovered director output, and are never requested again.
+    locked=director_chunk({"beats":list(locked_beats or [])},list(range(n)))
+    if len(locked)!=len(locked_beats or []):raise ValueError("Director: invalid or duplicate locked beats")
+    accepted.update(locked)
+    def planning_context():
+        keys=set(sorted(accepted)[-5:]) | set(locked)
+        return [accepted[i] for i in sorted(keys)]
     def report(phase,indices=(),reason=""):
         if progress:
             progress({"phase":phase,"accepted":len(accepted),"total":n,"attempt":attempts,
@@ -1605,14 +1645,18 @@ def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(
     def ask(indices,reason=""):
         nonlocal attempts
         messages=director_messages(plan,style,extra,profile,song,prior,indices,bible,
-                                   [accepted[i] for i in sorted(accepted)[-5:]],refs=refs,visual_contract=visual_contract)
-        if reason:messages.append({"role":"user","content":"Return only the requested missing indices. Use complete JSON with no commentary."})
+                                   planning_context(),refs=refs,visual_contract=visual_contract)
+        if reason:messages.append({"role":"user","content":"Return only the requested missing indices. Use complete JSON with no commentary. Keep staging compact or omit it if needed. Never skip goal or handoff."})
         attempts+=1
         report("request",indices,reason)
         text=""
         try:
             text=strip_thinking(fetch(messages))
             data=_json_block(text)
+            # Single-shot repair sometimes returns the requested row without its envelope.
+            if (len(indices)==1 and isinstance(data,dict) and "beats" not in data
+                    and {"index","goal","handoff"}<=data.keys()):
+                data={**data,"beats":[data]}
             if not isinstance(data,dict) or not isinstance(data.get("beats"),list):
                 data=director_partial_json(text)
             count=accept(data,indices)
@@ -1637,7 +1681,7 @@ def write_director(plan,fetch,style="",extra="",profile="auto",song=None,prior=(
         indices=missing[:24]
         while len(indices)>1:
             messages=director_messages(plan,style,extra,profile,song,prior,indices,bible,
-                                       [accepted[i] for i in sorted(accepted)[-5:]],refs=refs,visual_contract=visual_contract)
+                                       planning_context(),refs=refs,visual_contract=visual_contract)
             if sum(len(m["content"]) for m in messages)<=32000:break
             indices=indices[:max(1,len(indices)//2)]
         count,error=ask(indices)
@@ -1719,6 +1763,27 @@ def scene_history_context(history,index):
 def visual_action_key(text):
     text=_descriptive_text(str(text or "")).casefold()
     return " ".join(re.findall(r"[a-z0-9]+",text))
+
+def continuation_prompt_warnings(previous,current,continuing,song=None):
+    """Advisory duplicate dialogue/music restart check, never edits literal speech."""
+    if not continuing or not previous or song:
+        return []
+    def spoken(text):
+        rows=[]
+        for line in re.findall(r"<d\b[^>]*>(.*?)</d\s*>",text,re.I|re.S):
+            line=re.sub(r"^\s*\[[^\]]+\]\s*","",line)
+            words=re.findall(r"[^\W_]+",line.casefold(),re.UNICODE)
+            if len(words)>=4:rows.append(" ".join(words))
+        return set(rows)
+    warnings=[]
+    if spoken(previous)&spoken(current):
+        warnings.append("Repeated complete dialogue on Extend; verify that the speaker intentionally repeats it, rather than replaying the previous event.")
+    music=_section_body(current,"non_diegetic_music:")
+    old_music=_section_body(previous,"non_diegetic_music:")
+    if old_music and old_music.strip().lower() not in ("n/a","none") and re.search(r"\b(?:music|score|soundtrack|track|melody|theme)\s+(?:starts|begins|restarts|opens)\b|\b(?:restart|repeat)\s+(?:the\s+)?(?:intro|opening music)\b",music,re.I):
+        warnings.append("Possible soundtrack restart on Extend; keep the ongoing music unless the story explicitly calls for a new cue.")
+    return warnings
+
 
 def story_quality_warnings(data,history,index,plan):
     """Lexical indicators, not semantic or visual verification."""
@@ -1873,10 +1938,17 @@ def scene_writer_messages(plan,index,style="",refs=(),language="auto",extra="",s
         lines.extend(["Series bible: "+d["bible"],"Director's assigned event: "+d["beats"][index]["goal"],
                       "Required end state: "+d["beats"][index]["handoff"]])
         if index+1<len(parts):lines.append("Next planned event: "+d["beats"][index+1]["goal"])
+        cue=staging.resolve(d,plan,index)
+        if cue:
+            lines.append("Director staging (applied by compiler for visible IDs only). Respect these anchors and camera; describe action without restating them: "+json.dumps(cue))
         contract=d.get("visual_contract")
         if contract:
             lines.append("IMMUTABLE DIRECTOR VISUAL CONTRACT (stable Subject IDs): "+json.dumps(contract,ensure_ascii=False))
-            lines.append("For each registered subject present in this shot, copy its exact canonical description verbatim after <Subject N>: in subject. Do not append scene-specific pose, alternate outfit or invented details to that line. Put physical action in opening/action/ending. Use the fixed world layout. Only explicitly planned wardrobe changes may vary; never reinterpret an appearance reference to match a lyric. Return state with concrete location, wardrobe, cast, props, hands, pose, camera and movement (use explicit none when absent).")
+            if contract.get("subjects"):
+                system=system.replace("All listed fields are strings.", "Use a JSON array of registered IDs for subject, or a marker-based string for mixed or new subjects. Other listed fields are strings.")
+                system=system.replace('"subject":"appearance and identity in English"', '"subject":'+json.dumps([next(iter(contract["subjects"]))]))
+                lines.append("When only registered subjects appear, return subject as a JSON list of the visible stable IDs. Do not include absent people. For mixed or new subjects use the text format below.")
+            lines.append("In the mixed text format, for each registered subject PRESENT in this shot, output ONLY its stable ID marker in the subject field, e.g. <Subject 1> on its own line. Multiple present registered subjects use separate marker-only lines. The application expands each marker into its exact canonical description; DO NOT rewrite, paraphrase or append appearance text to a registered marker. A genuinely new subject not in the registry needs its own unused ID and English description. Put physical action in opening/action/ending. Use the fixed world layout. Only explicitly planned wardrobe changes may vary; never reinterpret an appearance reference to match a lyric. Return state with concrete location, wardrobe, cast, props, hands, pose, camera and movement (use explicit none when absent).")
     else:
         lines.append("Current story beat: "+parts[index])
         if index+1<len(parts):lines.append("Next story beat for handoff only: "+parts[index+1])
@@ -1898,7 +1970,9 @@ def scene_writer_messages(plan,index,style="",refs=(),language="auto",extra="",s
         if overlap:
             lines.append(f"The first {overlap/core.FPS:.3f}s are carried motion context, not a fresh scene. Maintain the predecessor's direction, velocity, hand positions and camera trajectory. Continue with natural small motion; do not restart, freeze, repeat or instantly recompose the shot. Introduce new story actions only after carried context. Preserve existing timed lyrics and protected camera intervals exactly.")
         lines.append("End in a physically plausible moving handoff, not an abrupt freeze. Do not assign new dialogue, lyrics or required story beats to any hidden generation padding beyond the delivered shot duration.")
-        if previous_prompt:lines.append(continuity_context(previous_prompt))
+        if previous_prompt:
+            lines.append(continuity_context(previous_prompt))
+            lines.append("The preceding spoken lines and music intro are already delivered. Do not replay them on Extend. Continue any existing soundtrack rather than restarting its intro unless explicitly planned. Use only new clip-local dialogue and times; intentional repeated dialogue or musical cues are allowed only when required by the story.")
         if isinstance(state,dict):
             # Slot numbers may shift when a previous-frame reference is inserted.
             # Earlier dialogue is context, not new speech for the next segment.
@@ -1967,14 +2041,14 @@ def normalize_scene_slots(value,labels):
     return "".join(part if i%2 else repair(part) for i,part in enumerate(re.split(r"(<d\b[^>]*>.*?</d\s*>)",value,flags=re.I|re.S)))
 
 
-def compile_scene_fields(data,plan,index,refs=(),song=None,visual_contract=None):
+def compile_scene_fields(data,plan,index,refs=(),song=None,visual_contract=None,staging_cues=None):
     if not isinstance(data,dict):raise ValueError("Return one JSON object with creative scene fields.")
     roles=connected_reference_roles(refs)
     labels=set(roles)
     b=plan["beats"][index]
     specs=reference_specs(refs)
     # Normalize known bare slot labels without concealing unknown slot numbers.
-    data=dict(data)
+    data=expand_contract_subjects(dict(data),visual_contract)
     for key in ("subject","summary","opening","action","ending","sound","music","retention"):
         value=data.get(key)
         if isinstance(value,str):
@@ -2060,7 +2134,7 @@ def compile_scene_fields(data,plan,index,refs=(),song=None,visual_contract=None)
             subject_lines[j]=f"<Subject {n}> "+subject_lines[j].strip()
     subject="\n".join(subject_lines)
     contract_errors=contract_subject_issues(subject,visual_contract)
-    if contract_errors:raise SceneFieldError("; ".join(contract_errors),["subject","state","opening_state"])
+    if contract_errors:raise SceneFieldError("; ".join(contract_errors)+" For registered subjects return marker-only lines (e.g. <Subject 1>); the application inserts canonical text.",["subject","state","opening_state"])
     ids=re.findall(r"<Subject (\d+)>",subject)
     if _CO_SUBJECT.search(subject):
         raise SceneFieldError("Separate recurring people into individual <Subject N> lines; never merge roles.",["subject"])
@@ -2074,6 +2148,9 @@ def compile_scene_fields(data,plan,index,refs=(),song=None,visual_contract=None)
         opening="The action is already in progress. "+opening
     rows=["subject_definitions:",subject,"summary:","[reference generation] "+summary]
     if labels:rows.extend(["retention_analysis:",retention])
+    direction=staging.directions(staging_cues,subject,opening)
+    if direction:
+        opening=direction+" "+opening
     rows.extend(["detailed_description:","[Shot 1] "+opening,action])
     if song:
         lang=str(song.get("lang") or "Original language")
@@ -2114,12 +2191,16 @@ def write_structured_segment(plan,fetch,index,style="",refs=(),language="auto",e
             else:data=patch
             repair=()
             contract=(director or {}).get("visual_contract") or {}
-            prompt=compile_scene_fields(data,plan,index,refs,song,visual_contract=contract)
+            # Keep canonical identity in the returned scene state as well as in the final prompt.
+            data=expand_contract_subjects(data,contract)
+            cue=staging.resolve(director,plan,index)
+            prompt=compile_scene_fields(data,plan,index,refs,song,visual_contract=contract,staging_cues=cue)
             state_errors=continuity_state_issues(data,state,plan["beats"][index].get("link")=="extend",strict=bool(contract))
             if state_errors:raise SceneFieldError(state_errors[0][0],state_errors[0][1])
             if previous_prompt and _section_body(previous_prompt,"detailed_description:")==_section_body(prompt,"detailed_description:"):
                 raise SceneFieldError("Advance the physical action instead of repeating it.",["opening","action","ending","state"])
             warnings=story_quality_warnings(data,scene_history,index,plan)
+            warnings.extend(continuation_prompt_warnings(previous_prompt,prompt,plan["beats"][index].get("link")=="extend",song))
             if _foreign_script(_descriptive_text(str(data.get("retention") or ""))):
                 warnings.append("Foreign-language retention rows replaced with connected reference roles.")
             if song and any(re.search(r"<d\b[^>]*>.*?</d\s*>",str(data.get(key) or ""),re.I|re.S) for key in ("subject","summary","opening","action","ending","sound","retention")):
@@ -2259,7 +2340,7 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
     # Референсы указывают на ассеты исходного проекта: без их копии в новом проекте метки
     # <Picture N>/<Video N> не разрешались бы при генерации.
     wanted = {str(r) for r in ref_ids}
-    keep_assets = [{k: a.get(k) for k in ("id", "name", "file", "subfolder", "type", "category")}
+    keep_assets = [{k: a.get(k) for k in ("id", "name", "file", "subfolder", "type", "category", "memory") if k in a}
                    for a in (assets or []) if str(a.get("id")) in wanted]
     # трек песни тоже живёт в ассетах проекта: без него нормализация выбрасывает клип с дорожки
     if song and song.get("asset") and song.get("file"):
@@ -2285,13 +2366,16 @@ def build_project(plan, written, settings=None, name=None, existing=None, refs=N
                                     "beats": len(plan["beats"]), "seconds": plan["seconds"],
                                     "budget": plan["budget"]}},
                "run": {"operation": "full"}}
+    if isinstance((existing or {}).get("story_bible"),dict):
+        b=existing["story_bible"]
+        project["story_bible"]={"text":b.get("text",""),"states":b.get("states",{}) if same_layout else {}}
     project = core.normalize_project(project)
     project["settings"]["width"] = int(plan["width"])
     project["settings"]["height"] = int(plan["height"])
     project["settings"]["res_mode"] = "custom"
     if not plan["overlap_blocks"]:
         project["settings"]["continuation_method"]="h3studio"
-    elif project["settings"].get("continuation_method") not in ("lf_protected","lf_guide"):
+    elif project["settings"].get("continuation_method") not in ("lf_protected","lf_guide","lf_av_tail","lf_audio_tail"):
         project["settings"]["continuation_method"]="overlap"
     project["settings"]["overlap_blocks"] = int(plan["overlap_blocks"])
     project["settings"]["continuity_ref"] = bool(plan["overlap_blocks"]) and bool(project["settings"].get("continuity_ref", True)) and not project["settings"].get("pi_scene_ref", False)

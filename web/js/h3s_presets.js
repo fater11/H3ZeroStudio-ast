@@ -104,7 +104,7 @@ export function installPresets(Editor, { C, h, ICON }) {
     },
     mpShort(pr) {
       if (!pr) return "";
-      const n = pr.loras.filter((l) => l.on && (l.sm || l.sc)).length;
+      const n = pr.loras.filter((l) => l.on && (l.sm || l.sc || l.sm2 || l.sc2)).length;
       return [base(pr.model) || T("модель с провода"), n ? `${n} LoRA` : ""].filter(Boolean).join(" · ");
     },
     /** On open: copies of presets changed in the library (another project, another tab) are refreshed quietly. */
@@ -210,7 +210,10 @@ export function installPresets(Editor, { C, h, ICON }) {
     },
     mpTip(m) {
       if (!m) return "";
-      return T("Пресет «{0}»\nмодель: {1}\nэнкодер: {2}", m.preset, base(m.base), base(m.clip)) + ((m.loras || []).length ? "\nLoRA: " + m.loras.map((l) => `${base(l[0])} ×${l[1]}${l[2] !== l[1] ? "/" + l[2] : ""}`).join(", ") : "");
+      const second = m.refine_loras?.map(l => base(l[0]) + " ×" + l[1] + "/" + l[2]).join(", ");
+      return T("Пресет «{0}»\nмодель: {1}\nэнкодер: {2}", m.preset, base(m.base), base(m.clip))
+        + (m.kinetix_alpha ? "\nKinetiX α " + m.kinetix_alpha : "")
+        + (m.refine_loras ? "\nLoRA 2 · " + (second || T("выкл.")) : "") + ((m.loras || []).length ? "\nLoRA: " + m.loras.map((l) => `${base(l[0])} ×${l[1]}${l[2] !== l[1] ? "/" + l[2] : ""}`).join(", ") : "");
     },
 
     // ---------------------------------------------------------------- library editing

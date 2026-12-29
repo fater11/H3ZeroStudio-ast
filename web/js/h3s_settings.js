@@ -114,6 +114,18 @@ export function installSettings(Editor, { C, h, ICON }) {
       if (this.p.settings.quality === "draft") this.setSettingsQuiet({ quality: "final", final_mode: "refine" });
       const pid = this.p.id, g = await this.globLoad();
       if (!this.root || this.p.id !== pid) return;
+      // Only a freshly-created project has the pending auto marker in global
+      // scope. Snapshot the inherited values; never write the shared defaults.
+      if (this.globScope() && this.p.settings.accel?.hourglass_auto) {
+        let caps=this.accelCaps();
+        if (!caps.kitchen || !caps.veda || !caps.hourglass) {
+          try { caps=(await this.host.options?.())?.accel||caps; } catch(e) {}
+        }
+        if (!this.root || this.p.id !== pid) return;
+        const inherited={...this.p.settings,...g,accel:C.normalizeAccel(g.accel||{})};
+        this.setSettingsQuiet({...g,...C.newProjectAcceleration(inherited,caps)});
+        return;
+      }
       if (!Object.keys(g).length) {
         if (this._globSeeded) return;
         this._globSeeded = true;
@@ -509,7 +521,7 @@ export function installSettings(Editor, { C, h, ICON }) {
     accelCaps() { return this.opts?.accel || {}; },
     accelSection(g, set, det) {
       const caps = this.accelCaps(), a = C.normalizeAccel(g.accel);
-      const put = (patch) => set("accel", C.normalizeAccel({ ...a, ...patch }));
+      const put = (patch) => set("accel", C.normalizeAccel({ ...a, hourglass_auto:false, ...patch }));
       const ATT = [
         ["kitchen", T("Kitchen attention (Comfy Kitchen)"), !!caps.kitchen, T("Встроено в ComfyUI (comfy_kitchen INT8). По умолчанию, если ядро есть на этой GPU. Тот же бэкенд, что нода «Model Attention Backend» / флаг --use-ck-attention.")],
         ["sage", "SageAttention", !!caps.sage, T("Пакет sageattention. Недоступно — установите sageattention и перезапустите ComfyUI.")],
@@ -541,6 +553,24 @@ export function installSettings(Editor, { C, h, ICON }) {
       const teaHint = caps.teacache
         ? T("Таймстеп-кэш H3 (Icyoung/ComfyUI-MiniMaxH3-TeaCache или совместимый). Может чуть снизить детализацию.")
         : T("Не установлено: поставьте ComfyUI-MiniMaxH3-TeaCache (или совместимый) в custom_nodes.");
+      const forecastHint = caps.forecastcache
+        ? T("ForecastCache (ComfyUI 0.50): прогноз пропущенных шагов видео и аудио. Только Low/Draft по умолчанию; отдельно Single для теста обычного полного прохода. High/Refine не меняются. Нужен Kitchen без других ускорителей.")
+        : T("ForecastCache недоступен: нужен ComfyUI 0.50+.");
+      const hgPredictor = "minimax_h3_r2va_veda_preview_fp8.safetensors";
+      const hgModeConflict = !!(g.piflow_steps || g.codecopsd_enabled || g.ultraframe_mode || g.segmented_refine || g.chain_tiled || g.motion_sparse_after || g.final_mode==="luna" || g._pass2_external);
+      const hgStackConflict = !!(a.sparse || a.spark || a.teacache || a.forecastcache || a.compile);
+      const hgAvailable = !!(caps.hourglass && caps.kitchen);
+      // A new trial is project-local, even when the previous project followed global settings.
+      const hgPut = patch => this.mutate(p=>{p.settings.settings_scope="project";p.settings.accel=C.normalizeAccel({...a,hourglass_auto:false,...patch});});
+      const hgTrial = veda=>hgPut({attention:"kitchen",hourglass:true,hourglass_audio:2,veda,
+        ...(veda?{veda_predictor:hgPredictor,veda_generated_sparsity:"32",veda_reference_sparsity:"32",
+          veda_full_attention_layers:"0,1,49",veda_full_attention_steps:"",veda_verbose:true}:{}),
+        sparse:false,spark:false,teacache:false,forecastcache:false,compile:false});
+      const hgCanvas=C.suggestVedaCanvas(g);
+      const [hgW,hgH]=C.resolution(g);
+      const [hgDW,hgDH]=C.workResolution(g,"draft");
+      const hgGrid=hgW%64===0 && hgH%64===0 && (g.final_mode!=="refine" || (hgDW%64===0 && hgDH%64===0));
+      const forecastConflict = a.attention !== "kitchen" || a.hourglass || a.teacache || a.veda || a.spark || a.sparse || a.compile || g.codecopsd_enabled || !!g.piflow_steps;
       const cmpHint = caps.compile
         ? T("torch.compile через comfy_api (как нода TorchCompileModel). Первый проход медленнее.")
         : T("comfy_api.torch_helpers недоступен в этой сборке ComfyUI.");
@@ -613,6 +643,28 @@ export function installSettings(Editor, { C, h, ICON }) {
           const sel=h("select",{class:"h3l-sel"},...[["50","50% ? "+T("??????????")],["66","66% ? "+T("????????????????")],["70","70% ? "+T("???????")]].map(([v,label])=>h("option",{value:v},label)));
           sel.value=String(g.codecopsd_drop??66);sel.onchange=()=>set("codecopsd_drop",Number(sel.value));return sel;})()):null,
         g.codecopsd_enabled?h("div",{class:"h3l-note"},T("????? Kitchen. ????????? VEDA, Spark, Sparse, TeaCache, compile ? ???????? ?????? FFN. ?????????? ?????????? ???????????, ? ?? ????????????? ???????. LoRA ?????????????? ?????????????. ???? ?????? ? ??????? ?????? LoRA ????????? ?? ?????.")):null,
+        h("div",{class:"h3l-lbl"},T("Hourglass / VEDA — проверенный профиль Ref2VA")),
+        h("div",{class:"h3l-note"},T("Hourglass: проходы с масками A/V и фиксацией стыка выполняются на Kitchen / VEDA без Hourglass. Защита звука и переходов сохраняется.")),
+        h("div",{class:"h3l-note"},T("Тест Ref2VA (28,75 с, 8+3): Kitchen 32:30; VEDA 29:21; VEDA + Hourglass 27:03. Автовыбор для новых проектов; сохранённые проекты не меняются.")),
+        h("div",{class:"h3l-note"},a.hourglass_auto
+          ? T("Авто Ref2VA: ")+(a.hourglass?"Kitchen + VEDA + Hourglass":a.veda?"Kitchen + VEDA":"Kitchen")
+          : T("Ручной выбор ускорения")),
+        h("div",{class:"h3l-row wrap"},
+          h("button",{type:"button",class:"h3l-btn sm",disabled:!hgAvailable||!caps.veda||!preds.includes(hgPredictor),onclick:()=>hgPut({hourglass_auto:true})},T("Авто Ref2VA (по умолчанию)")),
+          h("button",{type:"button",class:"h3l-btn sm",disabled:!hgAvailable||!caps.veda||!preds.includes(hgPredictor)||hgModeConflict,onclick:()=>hgTrial(true)},T("Kitchen + VEDA + Hourglass")),
+          h("button",{type:"button",class:"h3l-btn sm",disabled:!hgAvailable||hgModeConflict,onclick:()=>hgTrial(false)},T("Kitchen + Hourglass"))),
+        this.toggle("Hourglass",a.hourglass,v=>v?hgTrial(a.veda):hgPut({hourglass:false}),
+          T("Новый патч для каждого прохода. Требуются Kitchen, CFG 1, размеры кратные 64. Дополнительная экономия памяти FFN на этот прогон отключается."),!a.hourglass&&(!hgAvailable||hgModeConflict||(a.veda&&(!caps.veda||!preds.includes(hgPredictor))))),
+        (a.hourglass||a.hourglass_auto)?h("div",null,
+           a.hourglass_auto&&!a.hourglass?h("div",{class:"h3l-note"},T("Hourglass включится при совместимых размере и CFG=1, без конфликтующих режимов.")):null,
+           this.field(T("Защита аудио Hourglass"),this.themedSelect({value:String(a.hourglass_audio),options:[{value:"0",label:"0"},{value:"2",label:"2 (рекомендуется)"}],onChange:v=>hgPut({hourglass_audio:Number(v)})})),
+          (!hgAvailable||hgModeConflict||hgStackConflict||a.attention!=="kitchen"||(!a.hourglass_auto&&!hgGrid)||(a.veda&&(!caps.veda||a.veda_predictor!==hgPredictor||!preds.includes(hgPredictor))))?
+            h("div",{class:"h3l-note err"},T("Несовместимые настройки Hourglass. Проверьте Kitchen, предиктор Ref2VA, другие ускорители, режим генерации и кратность размеров 64.")):null,
+          h("div",{class:"h3l-note"},T("Для VEDA предпочтительны размеры, кратные 256 на каждом проходе. Подбор необязателен, длительность и тайминг не меняются.")),
+          hgCanvas?h("button",{type:"button",class:"h3l-btn sm",onclick:()=>this.mutate(p=>{Object.assign(p.settings,{settings_scope:"project",res_mode:"custom",width:hgCanvas.width,height:hgCanvas.height,draft_scale:hgCanvas.draft_scale});})},
+            T("Применить размеры под VEDA")+" "+hgCanvas.width+"x"+hgCanvas.height+(g.final_mode==="refine"?" / "+hgCanvas.draftWidth+"x"+hgCanvas.draftHeight:"")):
+            h("div",{class:"h3l-note"},T("Нет близких размеров, кратных 256, в безопасных пределах площади и пропорций. Выберите размер вручную.")),
+          h("button",{type:"button",class:"h3l-btn sm",onclick:()=>this.mutate(p=>{Object.assign(p.settings,{settings_scope:"project",res_mode:"custom",width:1536,height:1024,draft_scale:.5});})},T("Применить проверенные 1536x1024 / 768x512"))) : null,
         this.toggle(T("Veda Sparse Attention (MiniMax H3)"), a.veda, (v) => put({ veda: !!v }), vedaHint, !caps.veda || a.spark),
         a.veda && caps.veda && !a.spark ? this.field(T("Предиктор Veda"), predSel) : null,
         a.veda && caps.veda && !a.spark ? h("div",null,
@@ -624,6 +676,12 @@ export function installSettings(Editor, { C, h, ICON }) {
           h("div",{class:"h3l-note"},T("32 — число сохраняемых тайлов, 0% — полное внимание. Слои и шаги нумеруются с 0. Стандарт: 32 / 32 / 0,1,49 / пусто. Другие профили требуют проверки качества."))) : null,
         this.toggle(T("TeaCache (кэш шагов H3)"), a.teacache, (v) => put({ teacache: !!v }), teaHint, !caps.teacache),
         a.teacache && caps.teacache ? this.field(T("порог TeaCache"), thr) : null,
+        this.toggle("ForecastCache (experimental)", a.forecastcache, (v) => put({forecastcache: !!v}), forecastHint, (!caps.forecastcache || forecastConflict) && !a.forecastcache),
+        a.forecastcache ? h("div",null,
+          forecastConflict ? h("div",{class:"h3l-note err"},T("Для ForecastCache отключите TeaCache, VEDA, Spark, VSA/SLA, compile, CodecOPSD и pi-H3; выберите Kitchen.")) : null,
+          this.field(T("Область ForecastCache"), this.themedSelect({value:a.forecast_scope,options:[{value:"low",label:"Low / Draft"},{value:"single",label:"Single pass"}],onChange:v=>put({forecast_scope:v})})),
+          this.field(T("Forecast threshold"),h("input",{class:"h3l-in sm",type:"number",min:"0.05",max:"0.30",step:"0.01",value:a.forecast_threshold,onchange:e=>put({forecast_threshold:Number(e.target.value)})})),
+          this.field(T("Forecast max skip"),h("input",{class:"h3l-in sm",type:"number",min:"1",max:"2",step:"1",value:a.forecast_max_skip,onchange:e=>put({forecast_max_skip:Number(e.target.value)})}))) : null,
         this.toggle(T("torch.compile"), a.compile, (v) => put({ compile: !!v }), cmpHint, !caps.compile));
     },
 
@@ -1223,13 +1281,14 @@ export function installSettings(Editor, { C, h, ICON }) {
         r.oninput = () => { sp(); v.textContent = T("{0} с", Number(r.value).toFixed(2)); set("audio_xfade_sec", Number(r.value), { coalesce: "xf", render: "none" }); };
         return h("div", { class: "h3l-row" }, r, v); })();
       const extGroup=(label,...kids)=>h("details",{class:"h3l-gen-manage"},h("summary",null,T(label)),...kids);
-      const nativeExt=["lf_protected","lf_guide"].includes(g.continuation_method);
+      const nativeExt=["lf_protected","lf_guide","lf_av_tail","lf_audio_tail"].includes(g.continuation_method);
       const nativePi=["lf_pi_protected","lf_pi_guide"].includes(g.continuation_method);
       const chooseNative=(mode)=>this.mutate(p=>{
         p.settings.settings_scope="project";
         this.leaveLegacyPi(p);
         Object.assign(p.settings,{continuation_method:mode,context_carry:"latent",lock_overlap:true,legacy_continuation:false,video_ramp_frames:0,latent_norm:"off",anchor:0,ld_context:"off",motion_masked_hold:false,motion_drop:0,motion_sparse_after:0,chain_tiled:false,draft_from_final:false,audio_context_sec:0,motion_decode_context:0,motion_disk_decode:false});
         if(p.settings.final_mode==="luna")p.settings.final_mode="full";
+        if(["lf_av_tail","lf_audio_tail"].includes(mode))p.settings.overlap_blocks=2;
       });
       const autoIndex=this.sel;
       const autoSeg=this.p.segments[autoIndex];
@@ -1251,7 +1310,11 @@ export function installSettings(Editor, { C, h, ICON }) {
         h("div",{class:"h3l-lbl"},T("Способ продолжения видео")),
         h("div",{class:"h3l-pills"},
           pill(g.continuation_method==="lf_protected","Protected",T("Нативная маска: фиксирует хвост предыдущего отрезка"),()=>chooseNative("lf_protected")),
-          pill(g.continuation_method==="lf_guide","Guide",T("Скрытый префикс пересэмплируется с латентным ориентиром"),()=>chooseNative("lf_guide"))),
+          pill(g.continuation_method==="lf_guide","Guide",T("Скрытый префикс пересэмплируется с латентным ориентиром"),()=>chooseNative("lf_guide")),
+          pill(g.continuation_method==="lf_av_tail","AV Tail 39",T("Эксперимент: декодировать 39 кадров и звук предыдущего дубля, заново кодировать VAE. Требуется 39 кадров на каждом Extend. Pass 2 сохраняет обычный Protected."),()=>chooseNative("lf_av_tail")),
+          pill(g.continuation_method==="lf_audio_tail","Guide + Audio Tail",T("Experimental: native Guide video latent, re-encoded 65 audio tokens. 39-frame overlap. Pass 2 protected."),()=>chooseNative("lf_audio_tail"))),
+        g.continuation_method==="lf_av_tail"?h("div",{class:"h3l-note warn"},T("Экспериментальный Ref2VA AV Tail · 39 кадров, 65 аудиотокенов. GPU: проверен запуск; возможен резкий визуальный стык. Не меняет ручные перекрытия. Без pi-Flow и внешней звуковой дорожки.")):null,
+        g.continuation_method==="lf_audio_tail"?h("div",{class:"h3l-note warn"},T("Experimental: Guide video + Audio Tail. 39 frames, 65 audio tokens; audio VAE and audio lock required. No locked external track, pi-Flow or UltraFrame.")):null,
         nativeExt?h("div",{class:"h3l-note"},T("Ref2VA · исходные референсы · нативное AV-перекрытие. Для ручного режима начните с 22 кадров.")):null,
         nativePi?h("div",{class:"h3l-note warn"},T("Активна тестовая ветка pi-Flow. Выбор обычного режима продления отключит pi.")):null,
         !nativeExt&&!nativePi?h("div",{class:"h3l-note warn"},T("Текущий архивный способ: {0}. Настройки сохранены. Для Ref2VA доступны проверенные режимы продления.",g.continuation_method)):null,
@@ -1509,19 +1572,7 @@ export function installSettings(Editor, { C, h, ICON }) {
         T("Стеклянный эффект панелей. Выключение может сделать интерфейс чуть быстрее.")
       ));
       const fxRow = this._safeSection(T("Эффекты Lab"), () => labFx.settingsSection(h, T));
-      // Two distinct working spaces. The saved preference is UI-only: no sampling settings change.
-      const workspaceRow = h("div", { class: "h3l-workspace-picker" },
-        h("div", { class: "h3l-lbl" }, T("Рабочий стол")),
-        h("div", { class: "h3l-note" }, T("Классический — знакомый интерфейс. Новый — статус генерации, быстрые действия, навигация и улучшенное сохранение. Переключение не изменяет проект.")),
-        h("div", { class: "h3l-workspace-choices" }, [["classic", T("Классический")], ["modern", T("Новый")]].map(([id, label]) =>
-          h("button", { type: "button", disabled: !!this.run?.active, class: "h3l-workspace-choice" + (this.isModern() === (id === "modern") ? " on" : ""),
-            "aria-pressed": String(this.isModern() === (id === "modern")), onclick: (e) => {
-              if (this.setWorkspaceMode(id) === false) return;
-              e.currentTarget.parentElement.querySelectorAll("button").forEach((b) => {
-                const on = b === e.currentTarget; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
-              });
-            } }, h("b", null, label), h("small", null, id === "modern" ? T("Новые инструменты и обзор") : T("Привычное расположение"))))));
-      TABS.find((t) => t[0] === "appearance")[2].push(workspaceRow, themeRow, fxRow, blurRow);
+      TABS.find((t) => t[0] === "appearance")[2].push(themeRow, fxRow, blurRow);
       // LAB: settings live in their own window (macOS System Settings style): sections left, form right
       const general = [langRow, resetBtn];
       const side = h("nav", { class: "h3l-setside", "aria-label": T("Разделы настроек") }, tabs);

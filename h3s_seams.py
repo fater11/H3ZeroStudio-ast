@@ -46,7 +46,9 @@ def rate_video(before, after, n=12):
     typical = float(around.median()) if around.numel() else 0.0
     ratio = step / max(typical, 0.35)               # floor: a still shot must not turn sensor noise into a «cut»
     verdict = "ok" if ratio < SEAMLESS else "soft" if ratio < SOFT else "hard"
-    return {"ratio": round(ratio, 2), "verdict": verdict, "step": round(step, 2), "typical": round(typical, 2)}
+    result = {"ratio": round(ratio, 2), "verdict": verdict, "step": round(step, 2), "typical": round(typical, 2)}
+    result["quality"] = video_quality(y, j)
+    return result
 
 
 def motion_probe(before,after,overlap,n=12):
@@ -66,7 +68,9 @@ def motion_probe(before,after,overlap,n=12):
     if overlap and len(before)>=overlap and len(after)>=overlap and before.shape[1:]==after.shape[1:]:
         k=min(int(overlap),n)
         # Compare corresponding frames at the END of the carried head.
-        result["overlap_rgb_mae"]=round(float((before[-k:].float()-after[overlap-k:overlap].float()).abs().mean()),6)
+        error=(before[-k:].float()-after[overlap-k:overlap].float()).abs()
+        result["overlap_rgb_mae"]=round(float(error.mean()),6)
+        result["pin_error_curve"]=[round(float(v),6) for v in error.mean((1,2,3)).cpu()]
     return result
 
 
@@ -113,7 +117,8 @@ def rate_audio(wave, sr, at, win=0.05, ctx=0.6):
     typical = sorted(steps)[len(steps) // 2] if steps else 0.0
     if max(lev(at), lev(at - W)) < -55:              # silence on both sides
         return {"db": round(jump, 1), "warn": False}
-    return {"db": round(jump, 1), "typical_db": round(typical, 1), "warn": jump - typical > AUDIO_WARN_DB}
+    return {"db": round(jump, 1), "typical_db": round(typical, 1), "warn": jump - typical > AUDIO_WARN_DB,
+            "quality": audio_quality(x, sr, at)}
 
 
 def declick(wave, sr, positions, ms=DECLICK_MS):
@@ -220,3 +225,65 @@ def span_seams(images, a, e, n=0, wave=None, sr=None, fps=24, head=True, tail=Tr
         r["at"] = at
         out[side] = r
     return out
+
+
+def video_quality(y, j, fps=24):
+    """Luma [N,H,W] in 0..255. Diagnostic only; no auto-rejection."""
+    y = y.detach().float().cpu()
+    left, right = y[:j+1], y[j+1:]
+    def sharp(z):
+        if min(z.shape[-2:]) < 3:
+            return 0.0
+        lap = (z[:, 1:-1, :-2] + z[:, 1:-1, 2:] + z[:, :-2, 1:-1]
+               + z[:, 2:, 1:-1] - 4*z[:, 1:-1, 1:-1])
+        return float(lap.square().mean())
+    a, b = sharp(left), sharp(right)
+    diff = (y[1:]-y[:-1]).abs().mean((1,2))
+    body = torch.cat((diff[:j], diff[j+1:]))
+    threshold = max(0.2 * float(body.median()), 0.05)
+    # Consecutive near-identical frame transitions touching the join.
+    run = 0
+    if float(diff[j]) <= threshold:
+        run = 1
+        for k in range(j-1, -1, -1):
+            if float(diff[k]) > threshold: break
+            run += 1
+        for k in range(j+1, len(diff)):
+            if float(diff[k]) > threshold: break
+            run += 1
+    return {"luma_step": round(float(right.mean()-left.mean()), 3),
+            "head_sharpness": round(b, 4),
+            "sharpness_ratio": round(b/a, 4) if a > 1e-6 else None,
+            "contrast_step": round(float(right.std(unbiased=False)-left.std(unbiased=False)), 3),
+            "freeze_ms": round(run*1000/fps, 1),
+            "freeze_threshold": round(threshold, 4)}
+
+
+def audio_quality(x, sr, at):
+    """Local spectrum, click and noise-floor diagnostics; silence is undefined."""
+    x = x.detach().float().cpu()
+    n = min(int(sr*.5), at, len(x)-at)
+    if n < max(8, int(sr*.05)):
+        return {}
+    a,b = x[at-n:at], x[at:at+n]
+    z = torch.cat((a,b))
+    steps = (z[1:]-z[:-1]).abs()
+    typical = float(torch.quantile(steps, .99))
+    click = float(steps[max(0,n-1-int(sr*.005)):n+int(sr*.005)].max())
+    def bands(w):
+        p = torch.fft.rfft(w*torch.hann_window(len(w))).abs().square()
+        f = torch.fft.rfftfreq(len(w), 1/sr)
+        total = float(p.sum())
+        if total < 1e-10: return None, None
+        return float(p[(f>=20)&(f<=150)].sum())/total, float(p[(f>=3000)&(f<=7500)].sum())/total
+    lo_a, hi_a = bands(a)
+    lo_b, hi_b = bands(b)
+    def floor(w):
+        k=max(1,int(sr*.02))
+        rms=w[:len(w)//k*k].reshape(-1,k).square().mean(1).sqrt()
+        return 20*math.log10(float(torch.quantile(rms,.1))+1e-6)
+    return {"click_ratio":round(click/typical,4) if typical>1e-8 else None,
+            "click_peak":round(click,6),
+            "low_band_ratio":round(lo_b/lo_a,4) if lo_a is not None and lo_b is not None and lo_a>1e-8 else None,
+            "high_band_ratio":round(hi_b/hi_a,4) if hi_a is not None and hi_b is not None and hi_a>1e-8 and sr>=15000 else None,
+            "noise_floor_step_db":round(floor(b)-floor(a),3)}

@@ -115,6 +115,24 @@ export function installModelTab(Editor, { C, h }) {
       const n = pr.loras.length, on = pr.loras.filter((l) => l.on).length;
       this._lrInfo = this._lrInfo || new Set();
       const box = h("div", { class: "h3l-lr-stack" });
+      const field = (value, min, max, step, title, save) => {
+        const input = h("input", { class: "h3l-in", type: "number", value, min, max, step,
+          title, "aria-label": title, style: "width:76px" });
+        input.onchange = () => {
+          if (!Number.isFinite(input.valueAsNumber)) { input.value = value; return; }
+          save(Math.max(min, Math.min(max, input.valueAsNumber)));
+        };
+        input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") input.blur(); });
+        return input;
+      };
+      const bridge = h("input", { type: "checkbox", checked: !!pr.kinetix_alpha });
+      bridge.onchange = () => ed(p => { if (bridge.checked) p.kinetix_alpha = 0.12; else delete p.kinetix_alpha; });
+      const bridgeRow = h("div", { class: "h3l-lr-bar", style: "flex-wrap:wrap;gap:8px" },
+        h("label", { title: T("Для Ref2VA. Обрабатывает вторую половину токенов на CPU. Рекомендуемая сила 0,10–0,12.") }, bridge, " KinetiX Combat Bridge"));
+      if (pr.kinetix_alpha) bridgeRow.append(h("label", null, "α ",
+        field(pr.kinetix_alpha, 0, 0.25, 0.01, T("Сила KinetiX"), v => ed(p => { p.kinetix_alpha = v; }))),
+        h("span", { class: "h3l-note" }, "v1.1 · Ref2VA · CPU"));
+      box.append(bridgeRow);
       const add = h("button", { class: "h3l-btn h3l-lr-add", disabled: n >= C.MAX_PRESET_LORAS || !files.length || undefined,
         title: files.length ? T("Добавить LoRA из models/loras (до {0})", C.MAX_PRESET_LORAS) : T("В models/loras нет файлов — «⟳ Обновить списки»") }, T("＋ Добавить LoRA"));
       add.onclick = () => this.mpLoraPicker(add, "", (f) => ed((p) => { p.loras.push({ file: f, on: true, sm: 1, sc: 1, auto_trigger: false, trigger_words: "" }); }));
@@ -145,13 +163,32 @@ export function installModelTab(Editor, { C, h }) {
         const st = h("div", { class: "st" }, num, h("div", { class: "ud" },
           h("button", { title: "+0.05", onclick: () => setS(Number(l.sm) + 0.05) }, "▲"), h("button", { title: "−0.05", onclick: () => setS(Number(l.sm) - 0.05) }, "▼")));
         const key = pr.id + "|" + k;
-        const inf = h("button", { class: "inf" + (this._lrInfo.has(key) ? " on" : ""), title: T("Подробнее: путь, сила для энкодера"), html: IC.info });
+        const inf = h("button", { class: "inf" + (this._lrInfo.has(key) ? " on" : ""), title: T("Настройки LoRA, раздельная сила для двух проходов и энкодера"), html: IC.info });
         inf.onclick = () => { this._lrInfo.has(key) ? this._lrInfo.delete(key) : this._lrInfo.add(key); this.mpRefreshManager(); };
         const sw = h("div", { class: "h3l-sw" + (l.on ? " on" : ""), title: l.on ? T("Выключить (останется в списке, в ключ кэша не входит)") : T("Включить") });
         sw.onclick = () => ed((p) => { p.loras[k].on = !p.loras[k].on; });
         const x = h("button", { class: "x", title: T("Убрать LoRA из стека") }, "✕");
         x.onclick = () => ed((p) => { p.loras.splice(k, 1); });
         row.append(grip, nm, st, inf, sw, x);
+        const split = l.sm2 != null;
+        const toggle = h("input", { type: "checkbox", checked: split, style: "width:auto" });
+        toggle.onchange = () => ed(p => {
+          const item = p.loras[k];
+          if (toggle.checked) { item.sm2 = item.sm; item.sc2 = item.sc; }
+          else { delete item.sm2; delete item.sc2; }
+        });
+        const pass = h("div", { class: "h3l-lr-info" },
+          h("label", { title: T("В режиме Refine верхнее поле задаёт первый проход. Отключите флажок для общей силы.") },
+            toggle, T(" Отдельная сила для второго прохода")));
+        if (split) {
+          pass.append(h("label", null, T("Модель 2 "),
+            field(l.sm2, -10, 10, 0.05, T("Сила LoRA для модели второго прохода"), v => ed(p => {
+              const item = p.loras[k]; if (item.sc2 === item.sm2) item.sc2 = v; item.sm2 = v;
+            }))),
+            h("label", null, T("Энкодер 2 "),
+              field(l.sc2, -10, 10, 0.05, T("Сила LoRA для энкодера второго прохода"), v => ed(p => { p.loras[k].sc2 = v; }))));
+        }
+        row.append(pass);
         if (this._lrInfo.has(key)) {
           const sc = h("input", { class: "h3l-in", type: "number", step: 0.05, min: -10, max: 10, value: l.sc });
           sc.onchange = () => ed((p) => { p.loras[k].sc = Math.round((Number(sc.value) || 0) * 100) / 100; });

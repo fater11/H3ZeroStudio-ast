@@ -155,8 +155,8 @@ export class H3Editor {
     if (this.root) return;
     this.p = C.normalizeProject(this.host.load());
     if (this.sel >= this.p.segments.length || this.sel < 0) this.sel = this.p.segments.length ? 0 : -1;
-    this._workspaceMode = workspaceMode();
-    this.root = h("div", { class: "h3l-root" + (this.isModern() ? " h3l-workspace-modern" : ""), tabindex: "-1" });
+    workspaceMode();
+    this.root = h("div", { class: "h3l-root h3l-workspace-modern", tabindex: "-1" });
     applyUiScale(uiScaleSetting(), false, this.root); // before first paint
     this.$ = {};
     this.build();
@@ -190,6 +190,7 @@ export class H3Editor {
   close() {
     if (!this.root) return;
     if(this.pe){if(this.pe.confirm)return;if(this.pe.loading&&!this.pe.el)this.pe=null;else{this.closePromptEditor?.(false);if(this.pe)return;}}
+    this._quickImprove?.ac.abort();
     this.flushSave();
     this.stopAllMedia(true);
     this._tlDragEnd?.();this._tlObserver?.disconnect();this._stageObserver?.disconnect();
@@ -378,13 +379,13 @@ export class H3Editor {
   /** Panel sizes and visibility persist; automatic collapsing stops after the first manual choice. */
   layoutDefaults() {
     const { W, H } = uiLayoutViewport(this.root);
-    return { lw: clamp(Math.round(W * 0.2), 300, 600), rw: clamp(Math.round(W * 0.2), 340, 680), th: clamp(Math.round(H * 0.26), 220, 460) };
+    return { lw: clamp(Math.round(W * 0.2), 300, 600), rw: clamp(Math.round(W * 0.2), 340, 680), th: clamp(Math.round(H * 0.26), H < 700 ? 148 : 220, 460) };
   }
   layoutSizes() {
     const d = this.layoutDefaults(), u = loadLS(LAYOUT_KEY, {}), { W, H } = uiLayoutViewport(this.root);
     return {
       lw: clamp(u.lw || d.lw, 200, Math.max(220, W * 0.4)), rw: clamp(u.rw || d.rw, 300, Math.max(320, W * 0.45)),
-      th: clamp(u.th || d.th, 190, Math.max(200, H * 0.7)),
+      th: clamp(u.th || d.th, H < 700 ? 140 : 190, Math.max(200, H * (H < 700 ? 0.50 : 0.7))),
       lc: typeof u.lc === "boolean" ? u.lc : W < 1080, rc: typeof u.rc === "boolean" ? u.rc : W < 1280,
     };
   }
@@ -913,6 +914,8 @@ export class H3Editor {
       + (q.raw ? T("\nВыравнивание яркости и цвета: до ×{0} ({1}) → после ×{2}", q.raw.ratio, SEAM_TXT[q.raw.verdict], q.ratio)
         + (q.level?.offset ? T(" · сдвиг {0} (R/G/B из 255)", q.level.offset.map((x) => (x > 0 ? "+" : "") + x).join("/")) : "") : "")
       + (q.audio ? T("\nЗвук: скачок громкости {0} дБ", q.audio.db) + (q.audio.warn ? T(" — заметно") : "") : "")
+      + (q.quality ? "\nFreeze: "+q.quality.freeze_ms+" ms; sharpness ×"+(q.quality.sharpness_ratio??"—")+"; luma Δ"+q.quality.luma_step : "")
+      + (q.audio?.quality ? "\nClick ×"+(q.audio.quality.click_ratio??"—")+"; LF ×"+(q.audio.quality.low_band_ratio??"—")+"; HF ×"+(q.audio.quality.high_band_ratio??"—")+"; floor Δ"+q.audio.quality.noise_floor_step_db+" dB" : "")
       + (q.verdict !== "ok" || q.audio?.warn ? T("\n«Ещё дубль» (новый сид) обычно даёт более гладкий стык") : "");
   }
 
@@ -1223,9 +1226,7 @@ export class H3Editor {
     $.volBtn = h("button", { class: "h3l-btn icon", title: T("Звук вкл/выкл"), onclick: () => { this.vol.muted = !this.vol.muted; this.userGesture = true; this.autoMuted = false; saveLS("h3ls.volume", this.vol); this.applyVolume(); } });
     $.volR = h("input", { class: "h3l-range vol", type: "range", min: 0, max: 1, step: 0.02, value: this.vol.v, title: T("Громкость") });
     $.volR.oninput = () => { this.vol.v = Number($.volR.value); this.vol.muted = this.vol.v === 0; this.userGesture = true; this.autoMuted = false; saveLS("h3ls.volume", this.vol); this.applyVolume(); };
-    // полоса действий отрезка — над переключателем «Весь ролик / Отрезок»: так она ближе к шапке,
-    // а не висит отдельной строкой между ним и плеером
-    $.center.append(this.buildModernQuick(), h("div", { class: "h3l-pv-top" }, $.pvTabs, $.pvInfo), $.stage,
+    $.center.append(h("div", { class: "h3l-pv-top" }, $.pvTabs, $.pvInfo), $.stage,
       h("div", { class: "h3l-transport" },
         h("button", { class: "h3l-btn icon", html: ICON.prev, title: T("К предыдущему отрезку ([)"), onclick: () => this.jumpSeg(-1) }),
         $.playBtn,
@@ -2420,6 +2421,7 @@ export class H3Editor {
       // One helper makes the export idempotent across either delivery order.
       this.continuePendingVideoSave(d);
       this.maybeAutoAssemble(d);
+      this.qualityAfterRun?.(d).catch(e=>console.warn("[H3Lab QA]",e));
       return;
     }
     if (!wasActive && this.run.active && this.root) this.renderHeader();
@@ -2589,6 +2591,8 @@ export class H3Editor {
       if (bar) bar.style.width = running && r.steps ? (r.step / r.steps * 100) + "%" : "0%";
     });
     this.monitorRun?.();
+    // Rebuild quick-action availability only on active/idle transitions, not every step.
+    if (this._modernQuickActive !== !!r.active) { this._modernQuickActive = !!r.active; this.renderModernQuick?.(); }
     this.renderModernStatus?.();
   }
 

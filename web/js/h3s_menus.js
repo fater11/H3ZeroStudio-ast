@@ -1,4 +1,6 @@
 import { T } from "./h3s_i18n.js";
+import { installQuality } from "./h3s_quality.js";
+import { installMemory } from "./h3s_memory.js";
 import { uiLocalPoint, uiLocalDelta, uiLocalSize, uiLocalBounds } from "./h3s_ui_scale.js";
 // Context menus (clips, audio clips, assets) and «Сохранить видео» (server-side export to a chosen folder).
 // labels are text, never HTML: "<Video>" in a label used to become a real <video> element (a big blurred block)
@@ -10,13 +12,15 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 // Locked timeline audio is supported by streaming export (mixed_audio / assembly_audio_seam).
 // It must not force the entire decoded film into RAM.
 export function needsLegacyVideoAssembly(project, items, segments = project.segments) {
-  return !!(project.regions?.length
+  return !!(project.regions?.some(r => r.active_take !== null && (!r.native_edit || r.upscale))
     || items.slice(0, segments.length).some((it) => it.gap)
     || segments.some((s) => s.upscale || s.fr || s.ar || s.freeze
       || (s.source && !s.source.swap && !Number(s.source.denoise))));
 }
 
 export function installMenus(Editor, { C, h, ICON }) {
+  installQuality(Editor,{C,h});
+  installMemory(Editor,{C,h});
   Object.assign(Editor.prototype, {
     /** Generic menu: entries = {icon, label, fn, dis, danger, hint, why, sub:[entries]} | "sep" | {el} | null. */
     /** Folder input + «▤ Обзор…' (native dialog on the ComfyUI computer). */
@@ -194,6 +198,8 @@ export function installMenus(Editor, { C, h, ICON }) {
         takes.length > 1 ? { label: T("Дубли ({0}/{1})", this.takeIndex(s, s.active_take) + 1, takes.length), sub: takes } : null,
         { icon: this.constructor.VIEWER_ICONS?.view || "", label: T("Удобный просмотр"), title: T("Этот клип во весь экран: масштаб до ×4, покадрово, скорость, петля"), fn: () => this.viewerForClip(i), dis: !this.viewerClipSpec(i) },
         { label: T("⇢ Bridge: изменить сегмент, сохранить следующий…"), title: T("Создать участок с контекстом до и после. Промпт редактируется в участке, а кеш следующего сегмента сохраняется. Короткое начало следующего перекрывается результатом Bridge."), fn: () => this.bridgeSegment(i), dis: busy || !s.result?.video || !this.seg(i + 1)?.result?.video },
+        { label: T("Переснять участок без изменения звука"), fn: () => this.maskedRetake(f), dis: busy || !s.result?.video },
+        { label: T("Заменить сцену целиком…"), title:T("Все связанные отрезки сцены, без изменения длины и других сцен"), fn: () => this.replaceScene(i), dis: busy || !s.result?.video },
         { label: T("↻ Перегенерировать участок…"), title: T("Выделить часть ролика вокруг этого места и пересоздать только её (контекст до и после сохраняется). Основной способ — кнопка «Участок» над таймлайном"), fn: () => this.regionAt(f), dis: busy || !s.result?.video && !C.isFootage(s) },
         s.freeze ? { label: T("⊡ Разморозить"), fn: () => this.unfreezeSeg(i) } : { label: T("⊠ Зафиксировать"), fn: () => this.freezeSeg(i), dis: busy || stale },
         ...this.stageMenuEntries(i),
@@ -205,6 +211,19 @@ export function installMenus(Editor, { C, h, ICON }) {
         "sep",
         s.result || (s.takes || []).length ? { label: T("ℹ Параметры генерации"), title: T("Промпт, модель, LoRA, сид, шаги, апскейл — как было при генерации"), fn: () => this.openGenMeta({ segIndex: i }) } : null,
         s.result || (s.takes || []).length ? { label: T("↺ Повторить"), title: T("Восстановить промпт, референсы, пресет и настройки этого дубля"), fn: () => this.repeatFromMeta(this.genMetaOf(i)) } : null,
+        { label: this._quickImprove?.segmentId === s.id ? T("⏳ Улучшение промпта…") : T("✨ Улучшить промпт"), title: T("Отправить промпт в LLM и автоматически заменить после ответа"), fn: () => this.quickImproveSegment(i), dis: busy || !!s.freeze || C.isFootage(s) || !s.prompt?.trim() || !!this._quickImprove || !!this._ast?.busy },
+        { label: T("Story: адаптировать по предыдущему дублю…"), title:T("Два фактических кадра конца выбранного предшественника, фиксированная цель и проверка нового промпта без запуска генерации"), fn:()=>this.storyAdapt(i), dis:busy||!!this._qualityBusy||!this.storyAdaptTarget(i) },
+        { label: T("Visual Memory / Story Bible"), sub:this.memoryMenu(i) },
+        { label: T("AI Quality Control"), sub:[
+          {label:T("Проверить речь (Whisper CPU)"),fn:()=>this.qualityOne(i,"speech"),dis:busy||stale||!s.result?.video||!!this._qualityBusy},
+          {label:T("Диагностика AV-стыка (CPU)"),fn:()=>this.qualityOne(i,"seam"),dis:busy||stale||!s.result?.video||!!this._qualityBusy},
+          {label:T("Комплексная проверка: AV + речь + VLM"),fn:()=>this.qualitySuite(i),dis:busy||stale||!s.result?.video||!!this._qualityBusy||!!this._qualitySuite},
+          {label:T("Сходство лица (CPU, эксперимент)"),dis:busy||stale||!s.result?.video||!!this._qualityBusy,sub:C.orderedRefs(this.p,s).filter(a=>a.category==="character"||a.memory?.role==="identity").map(a=>({label:a.name,fn:()=>this.qualityOne(i,"face",false,a.id)}))},
+          {label:T("Проверить изображение (VLM)"),fn:()=>this.qualityOne(i,"visual"),dis:busy||stale||!s.result?.video||!!this._qualityBusy},
+          {label:T("Отчёт по текущему дублю"),fn:()=>this.qualityOne(i,"report"),dis:busy||stale||!s.result?.video},
+          {label:T("Проверить речь и стыки всех готовых отрезков"),fn:()=>this.qualityBatch(),dis:busy||!!this._qualityBatch},
+          {label:T("Автопроверка речи и стыков после генерации"),on:this.qualityAuto(),fn:()=>this.qualityToggle()}
+        ]},
         { icon: ICON.copy, label: T("Копировать промпт и референсы"), fn: () => this.copySegSpec(i) },
         { label: T("⧉ Вставить промпт и референсы"), fn: () => this.pasteSegSpec(i), dis: !this._segClip, title: this._segClip ? T("Из «{0}»", this._segClip.from) : T("Сначала скопируйте у другого отрезка") },
         "sep",
@@ -567,7 +586,7 @@ export function installMenus(Editor, { C, h, ICON }) {
           // Studio needs its cached Lab colour pass before the no-sampling assembly.
           // Complex edits and frozen Studio takes still require the legacy pipeline.
           const exportSegments = x.upto >= 0 ? this.p.segments.slice(0, x.upto + 1) : this.p.segments;
-          const legacy = needsLegacyVideoAssembly(this.p, its, exportSegments);
+          const legacy = needsLegacyVideoAssembly(this.p, its, exportSegments) || (doneN < this.p.segments.length && this.p.regions?.some(r=>r.active_take));
           // Совместимая сборка тоже уважает границу: run.upto отдаёт ядру только первые doneN отрезков
           // (h3s_core.run_items), поэтому готовый префикс сохраняется и с футажом, паузами или обработками.
           const partial = doneN && doneN < this.p.segments.length;

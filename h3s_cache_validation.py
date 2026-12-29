@@ -39,9 +39,16 @@ def validate_av_cache(data, path, *, require_audio=False):
     return data
 
 
-def load_av_cache(path, *, require_audio=False):
+def load_av_cache(path, *, require_audio=False, expected_video_extent=None, expected_audio_extent=None, expected_canvas=None):
     try:
         data = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as exc:
         raise InvalidLatentCache(f"H3ZeroStudio: не удалось прочитать кеш {path}: {exc}") from exc
-    return validate_av_cache(data, path, require_audio=require_audio)
+    data=validate_av_cache(data, path, require_audio=require_audio)
+    if any(x is not None for x in (expected_video_extent,expected_audio_extent,expected_canvas)):
+        from .h3s_studio15 import checkpoint_contract
+        try:
+            checkpoint_contract(data,video_extent=expected_video_extent,audio_extent=expected_audio_extent,canvas=expected_canvas,require_audio=require_audio or expected_audio_extent is not None)
+        except ValueError as exc:
+            raise InvalidLatentCache(f"{path}: {exc}") from exc
+    return data

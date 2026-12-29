@@ -545,11 +545,11 @@ def clear(d, takes=False):
     for name in os.listdir(d):
         p = os.path.join(d, name)
         if os.path.isdir(p):
-            if name == "frozen" or (name == "takes" and not takes):
+            if name != "cache" and not (name == "takes" and takes):
                 continue
             n += len(os.listdir(p))
             shutil.rmtree(p, ignore_errors=True)
-        elif name.startswith("full_") or (takes and name.startswith("seg_")):   # seg_* = the takes' previews
+        elif takes and name.startswith("seg_"):   # explicit take cleanup only; keep final exports
             os.remove(p)
             n += 1
     return n

@@ -922,6 +922,9 @@ def render(plan, destination, out_audio, encoder="cpu", progress=None):
                         except ImportError:
                             pass  # standalone tests do not import ComfyUI
                         block_frames=frames[at:at+8]
+                        if plan.get("edits"):
+                            from .h3s_native_edit import overlay
+                            block_frames = overlay(block_frames,done,plan["edits"])
                         if plan.get("export_film_grain"):
                             block_frames=grain_processor.apply(block_frames,done)
                         block = media.to_uint8(block_frames)

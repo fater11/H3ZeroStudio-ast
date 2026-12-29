@@ -55,3 +55,20 @@ def test_director_partial_answer_on_disconnect(monkeypatch):
     with pytest.raises(OSError) as err:
         h3s_llm.collect_chat([{"role":"user","content":"x"}],preserve_partial=True)
     assert err.value.partial_answer=='{"beats":['
+
+
+@pytest.mark.parametrize("base,thinking,expected", [
+    ("https://openrouter.ai/api/v1", False, {"enabled": False}),
+    ("https://openrouter.ai/api/v1", True, None),
+    ("http://127.0.0.1:1234/v1", False, None),
+])
+def test_openrouter_explicitly_disables_reasoning_for_service_requests(monkeypatch, base, thinking, expected):
+    bodies = []
+    def stream(_base, _key, body, _timeout):
+        bodies.append(dict(body))
+        yield "token", "OK"
+    monkeypatch.setattr(h3s_llm, "_stream_once", stream)
+    assert list(h3s_llm.stream_chat([{"role": "user", "content": "x"}],
+                                    api_base_url=base, api_model="test", thinking=thinking)) == [("token", "OK")]
+    assert bodies[0].get("reasoning") == expected
+    assert bodies[0]["think"] is thinking

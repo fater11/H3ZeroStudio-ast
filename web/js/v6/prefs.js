@@ -7,7 +7,6 @@ import { HELP } from "../h3s_help.js";
 import { UI_SCALES, uiScaleSetting } from "../h3s_ui_scale.js";
 import { I, btn, seg, sw, group, row, modal, setTip, kbd, empty } from "./kit.js";
 import { SCHEMES, schemeSetting, applyScheme, motionReduced, setMotionReduced } from "./css.js";
-import { workspaceMode } from "../h3s_workspace.js";
 
 const SECTIONS = () => [
   ["general", I.gear, T("Основные")],
@@ -181,14 +180,6 @@ export function installPrefs(Studio, { C, h }) {
       ]));
     },
     prefsAppearance(box) {
-      const workspace = seg([
-        { value: "classic", label: T("Классический"), disabled: !!this.run?.active, tip: T("Текущий интерфейс Studio v6") },
-        { value: "modern", label: T("Новый"), disabled: !!this.run?.active, tip: T("Новый рабочий стол с прогрессом и быстрыми действиями") },
-      ], workspaceMode(), (mode) => this.setWorkspaceMode(mode), { full: true, label: T("Рабочий стол") });
-      box.append(group(T("Рабочий стол"), [
-        row({ label: T("Расположение панелей"), sub: T("Классический — Studio v6; Новый — панель прогресса, быстрые действия с отрезком, компактный таймлайн и улучшенное сохранение."), stack: true, control: workspace }),
-        this.run?.active ? h("p", { class: "v6-muted" }, T("Переключение рабочего стола доступно после завершения генерации.")) : null,
-      ]));
       const cur = schemeSetting();
       // named colour schemes: a small preview of the surfaces + the accent (selected-state bar and the CTA dot)
       const pick = h("div", { class: "v6-schemes", role: "radiogroup", "aria-label": T("Цветовая схема") }, SCHEMES.map(([id, name, acc, ink, win, bg, s1, s2]) => {

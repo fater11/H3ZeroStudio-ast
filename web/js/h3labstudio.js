@@ -4,8 +4,6 @@ import { api } from "../../scripts/api.js";
 import * as C from "./h3s_core.js";
 import { injectStyle } from "./h3s_style.js";
 import { H3Editor, PALETTE, ICON, h } from "./h3s_editor.js";
-import { workspaceMode, WORKSPACE_KEY } from "./h3s_workspace.js";
-import { Studio } from "./v6/studio.js";   // Lab v6: the new front end on top of the H3Editor engine
 import { SpritePlayer } from "./h3s_polish.js";
 import { T, tServer, tDeep, noteComfyLocale, loadLang } from "./h3s_i18n.js";
 
@@ -40,7 +38,6 @@ function hideWidget(node, w) {
 
 function makeHost(node) {
   return {
-    switchWorkspace: (mode) => switchWorkspace(node, mode),
     load: () => projectWidget(node)?.value || "",
     save: (json) => {
       const w = projectWidget(node);
@@ -178,7 +175,7 @@ function makeHost(node) {
 }
 
 function defaultProject() {
-  return { id: C.newId("p"), name: T("H3 проект"), settings: { settings_scope: "global" }, segments: [{ id: C.newId("s"), frames: 124, color: 0, link: "extend" }] };
+  return { id: C.newId("p"), name: T("H3 проект"), settings: { settings_scope: "global", accel: {hourglass_auto:true} }, segments: [{ id: C.newId("s"), frames: 124, color: 0, link: "extend" }] };
 }
 
 function ensureProject(node) {
@@ -269,41 +266,10 @@ function renderCompact(node) {
   st.prog.firstChild.style.width = r.total ? (r.done / r.total * 100).toFixed(1) + "%" : "0%";
 }
 
-/** Switch the actual editor implementation; the v6 and new workspaces share the same project and engine. */
-function switchWorkspace(node, mode) {
-  const wanted = mode === "modern" ? "modern" : "classic";
-  const old = node.h3s;
-  if (old?.run?.active) { old.toast?.(T("Переключение рабочего стола доступно после завершения генерации."), true); return false; }
-  const same = old && (old instanceof Studio) === (wanted === "classic");
-  if (same) { try { localStorage.setItem(WORKSPACE_KEY, wanted); } catch {} return true; }
-  const wasOpen = !!old?.root, previous = workspaceMode();
-  const state = { sel: old?.sel ?? -1, playhead: old?.playhead || 0, zoom: old?.zoom || 1 };
-  const Next = wanted === "modern" ? H3Editor : Studio;
-  const next = new Next(makeHost(node));
-  next.sel = state.sel; next.playhead = state.playhead; next.zoom = state.zoom;
-  try {
-    old?.flushSave?.();
-    old?.close?.();
-    try { localStorage.setItem(WORKSPACE_KEY, wanted); } catch {}
-    node.h3s = next;
-    if (wasOpen) next.open();
-    renderCompact(node);
-    return true;
-  } catch (e) {
-    console.error("[H3 Lab] workspace switch", e);
-    try { localStorage.setItem(WORKSPACE_KEY, previous); } catch {}
-    try { next.close?.(); } catch {}
-    node.h3s = old;
-    if (wasOpen) try { old.open(); } catch (restoreError) { console.error("[H3 Lab] workspace restore", restoreError); }
-    old?.toast?.(T("Не удалось переключить рабочий стол: ") + (e?.message || e), true);
-    return false;
-  }
-}
-
+/** The modern editor is the only supported workspace. Keep its instance on reopen. */
 function openEditor(node) {
-  const wanted = workspaceMode();
-  if (!node.h3s || (node.h3s instanceof Studio) !== (wanted === "classic")) switchWorkspace(node, wanted);
-  node.h3s?.open();
+  if (!node.h3s) node.h3s = new H3Editor(makeHost(node));
+  node.h3s.open();
 }
 
 function setup(node) {
@@ -311,7 +277,7 @@ function setup(node) {
     hideWidget(node, projectWidget(node));
     hideWidget(node, node.widgets?.find((w) => w.name === "assembly_mode"));
     ensureProject(node);
-    node.h3s = new (workspaceMode() === "modern" ? H3Editor : Studio)(makeHost(node));
+    node.h3s = new H3Editor(makeHost(node));
     const el = buildCompact(node), CH = COMPACT_H + (node.type === LEGACY_ID ? 38 : 0);
     const opts = { serialize: false, hideOnZoom: false, getMinHeight: () => CH, getMaxHeight: () => CH + 260, getValue: () => undefined, setValue: () => {} };
     const w = node.addDOMWidget("h3s_compact", "h3s_compact", el, opts);

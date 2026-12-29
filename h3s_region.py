@@ -140,6 +140,9 @@ def sample_region(model, clip, vae, proj, region, win, src_v, src_a, kind, ref_i
             sel = wt > 0.5
             audio[..., sel] = sl[..., sel].to(audio.device, audio.dtype)
             keep_a = torch.maximum(keep_a, (wt > 0.5).float())
+    if region.get("keep_audio") is True:
+        audio = src_a.clone().to(dev)
+        keep_a = torch.ones(A)
     keyframes = []
     if ctx is not None and refine is None and ha > 0:
         za, ext = ctx
@@ -194,6 +197,13 @@ def sample_region(model, clip, vae, proj, region, win, src_v, src_a, kind, ref_i
     ea = float((oa[..., ka] - audio.float().cpu()[..., ka]).abs().max()) if bool(ka.any()) else 0.0
     gen.log(f"  region context check: kept video max |out - src| = {ev:.2e}, kept audio {ea:.2e}"
             + ("" if ev < 1e-2 and ea < 1e-2 else "  <-- NOT KEPT"))
+    if region.get("keep_audio") is True:
+        oa = src_a.detach().float().cpu().clone()
+    if region.get("native_edit"):
+        # An external sampler may not honour the mask exactly.
+        ov, oa = ov.clone(), oa.clone()
+        ov[:, :, kv] = src_v.float().cpu()[:, :, kv]
+        oa[..., ka] = audio.float().cpu()[..., ka]
     return ov, oa
 
 
@@ -315,3 +325,11 @@ def plan_regions(proj, all_items, items, first, keys, dkeys, ref_sigs, env, kind
                 steps = n
         out.append({"rg": rg, "win": win, "key": key, "dkey": dkey, "pt": pt, "cached": cached, "steps": steps, "gen": gen_it})
     return out
+
+def local_window(win, origin):
+    """Translate frame positions only for indexing local RGB and PCM buffers."""
+    if not origin:
+        return win
+    if origin > win["ws"]:
+        raise ValueError("Bridge source starts after its conditioning window")
+    return dict(win, **{key: win[key] - origin for key in ("ws", "we", "a", "b")})

@@ -161,8 +161,9 @@ DEFAULT_SETTINGS = {
     # «Настройки → Ускорение»: dense attention backend + optional Veda / TeaCache / torch.compile (no wires)
     "accel": {"attention": "kitchen", "sparse": False, "sparse_keep": 10, "sparse_method": "vsa",
               "sparse_start": 0.0, "veda": False, "veda_predictor": "", "veda_generated_sparsity": "32", "veda_reference_sparsity": "32",
-              "veda_full_attention_layers": "0,1,49", "veda_full_attention_steps": "", "veda_verbose": False, "teacache": False,
-              "teacache_thresh": 0.15, "compile": False, "compile_backend": "inductor"},
+              "veda_full_attention_layers": "0,1,49", "veda_full_attention_steps": "", "veda_verbose": False, "hourglass": False, "hourglass_auto": False, "hourglass_audio": 2, "teacache": False,
+              "teacache_thresh": 0.15, "forecastcache": False, "forecast_threshold": 0.15,
+              "forecast_max_skip": 1, "forecast_scope": "low", "compile": False, "compile_backend": "inductor"},
     # v6m «Настройки → Экономия памяти»: chunked feed-forward of the DiT blocks (h3s_memory), off / auto / on
     "memsave": {"mode": "auto", "chunks": 2, "threshold": 4096},
     # stage parameters ("" / 0 = as the main sampling parameters)
@@ -305,6 +306,9 @@ DEFAULT_REGION = {
     "cards": [],
     "seed": 0,
     "takes": [],         # [{id, key, sig, seed, created, snap{...}, result{...}}]
+    "native_edit": False,
+    "bridge_retry": False,
+    "keep_audio": False, # visual-only retake, keep original mixed PCM
     "active_take": None, # take applied to the video; None = the original
     "upscale": None,     # «Апскейл участка»: the take's window upscaled + refined (same dict as a clip upscale)
 }
@@ -747,7 +751,12 @@ def normalize_preset(p, pid=None):
         loras.append({"file": l["file"][:300], "on": l.get("on") is not False, "sm": sm, "sc": sc,
                       "trigger_words": str(l.get("trigger_words") or "")[:1000],
                       "auto_trigger": l.get("auto_trigger") is True})
-    return {"id": pid, "name": (sv("name") or pid)[:80], "base": p.get("base") if p.get("base") in ("unet", "checkpoint") else "unet",
+        if _num(l.get("sm2"), None) is not None:
+            v = _r3(max(-10.0, min(10.0, _num(l["sm2"], sm))))
+            loras[-1].update(sm2=v, sc2=_r3(max(-10.0, min(10.0, _num(l.get("sc2"), v if sm == sc else sc)))))
+    alpha = _r3(max(0.0, min(0.25, _num(p.get("kinetix_alpha"), 0.0))))
+    return {**({"kinetix_alpha": alpha} if alpha else {}),
+            "id": pid, "name": (sv("name") or pid)[:80], "base": p.get("base") if p.get("base") in ("unet", "checkpoint") else "unet",
             "model": sv("model"), "dtype": p.get("dtype") if p.get("dtype") in PRESET_DTYPES else "default",
             "clip": sv("clip"), "vae": sv("vae"), "audio_vae": sv("audio_vae"), "loras": loras, "note": sv("note")[:500],
             # v6m «Модель для FLF»: the diffusion model this preset uses for frame clips (i2v / first+last / l2v)
@@ -873,12 +882,30 @@ def gen_mode(project, seg):
         return "ref"
     return "t2v"
 
+def pass_loras(preset, refine=False):
+    """The base preset is immutable. Unsplit rows inherit both first-pass strengths."""
+    rows = (preset or {}).get("loras", [])
+    if not refine:
+        return rows
+    return [dict(l, sm=l["sm2"], sc=l["sc2"]) if "sm2" in l else l for l in rows]
+
+
+def refine_lora_key(preset):
+    if not any(l["on"] and "sm2" in l and (l["sm2"], l["sc2"]) != (l["sm"], l["sc"])
+               for l in pass_loras(preset)):
+        return []
+    return [[l["file"], l["sm"], l["sc"], l.get("trigger_words", "") if l.get("auto_trigger") else ""]
+            for l in pass_loras(preset, True) if l["on"] and (l["sm"] or l["sc"])] or [["off"]]
+
+
 def preset_fingerprint(p):
     """What of a preset decides a clip's result (no name / note / VAE); "" = no preset."""
     if not p:
         return ""
     return json.dumps([p["base"], p["model"], p["dtype"], p["clip"],
-                       [[l["file"], l["sm"], l["sc"]] for l in p["loras"] if l["on"] and (l["sm"] or l["sc"])]],
+                       [[l["file"], l["sm"], l["sc"]] for l in p["loras"] if l["on"] and (l["sm"] or l["sc"])]]
+                      + ([["kinetix_v11", p["kinetix_alpha"]]] if p.get("kinetix_alpha") else [])
+                      + ([["refine_loras", refine_lora_key(p)]] if refine_lora_key(p) else []),
                       separators=(",", ":"), ensure_ascii=False)
 
 
@@ -931,6 +958,12 @@ def normalize_project(p):
         out["end"] = 0
     out["cards"] = normalize_card_snaps(p.get("cards"))
     out["assistant"] = normalize_assistant(p.get("assistant"))
+    bible=p.get("story_bible")
+    if isinstance(bible,dict):
+        states=bible.get("states")
+        out["story_bible"]={"text":bible["text"][:8000] if isinstance(bible.get("text"),str) else "",
+                            "states":{k:v[:2000] for k,v in list(states.items())[:120]
+                                      if isinstance(k,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}",k) and k not in ("__proto__","constructor","prototype") and isinstance(v,str)} if isinstance(states,dict) else {}}
     out["model_presets"] = {}
     if isinstance(p.get("model_presets"), dict):
         for k, v in list(p["model_presets"].items())[:MAX_PRESETS]:
@@ -951,8 +984,8 @@ def normalize_project(p):
     ir = parse_ratio(_num(st.get("image_ratio"), 0))
     st["image_ratio"] = round(ir, 5) if ir else 0.0
     st["kf_fit"] = st.get("kf_fit") if st.get("kf_fit") in KF_FITS else "crop"
-    st["continuation_method"] = st.get("continuation_method") if st.get("continuation_method") in ("protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") else "h3studio"
-    if st["continuation_method"] in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
+    st["continuation_method"] = st.get("continuation_method") if st.get("continuation_method") in ("protected", "overlap", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide") else "h3studio"
+    if st["continuation_method"] in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"):
         st["lock_overlap"] = True
     st["kf_pad"] = st.get("kf_pad") if st.get("kf_pad") in KF_PADS else "blur"
     st["quality"] = "draft" if st.get("quality") == "draft" else "final"
@@ -963,7 +996,7 @@ def normalize_project(p):
     st["piflow_steps"] = int(_num(st.get("piflow_steps"), 0)) if int(_num(st.get("piflow_steps"), 0)) in (2, 4) and st["final_mode"] == "full" else 0
     st["piflow_reencode_overlap"] = st.get("piflow_reencode_overlap") is True
     st["context_carry"] = st.get("context_carry") if st.get("context_carry") in ("both", "latent", "keyframe") else "both"
-    if st["continuation_method"] in ("lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
+    if st["continuation_method"] in ("lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"):
         st["context_carry"] = "latent"
     st["legacy_continuation"] = bool(st.get("legacy_continuation", False))
     if st["legacy_continuation"]:            # исторический алгоритм: тот же, что был до f655465..HEAD
@@ -1089,6 +1122,8 @@ def normalize_project(p):
     for k in ("sigmas", "draft_sigmas", "refine_sigmas"):
         st[k] = str(st.get(k) or "")[:SIGMAS_TEXT_MAX]
     st["settings_scope"] = "global" if st.get("settings_scope") == "global" else "project"
+    from .h3s_accel import resolve_auto_profile
+    st["accel"] = resolve_auto_profile(st)
     pr = p.get("run")
     if not isinstance(pr, dict):
         pr = {}
@@ -1182,6 +1217,11 @@ def normalize_project(p):
             except (TypeError, ValueError):
                 asset["strip_n"] = 0
             asset["frozen"] = str(a.get("frozen") or "")
+        mem=a.get("memory")
+        if cat in CATEGORY_ORDER and isinstance(mem,dict) and mem.get("role") in ("identity","wardrobe","location","prop","style"):
+            asset["memory"]={"role":mem["role"],"note":str(mem.get("note") or "")[:400],
+                             "segment":str(mem.get("segment") or "")[:100],"key":str(mem.get("key") or "")[:200],
+                             "time":max(0,min(120,_num(mem.get("time"),0)))}
         out["assets"].append(asset)
     out["audio"] = _normalize_audio(p, out["assets"])
     video_ids = {a["id"] for a in out["assets"] if a["category"] == "video"}
@@ -1826,11 +1866,11 @@ def uses_continuity(project, index):
     return seg["link"] == "extend" and not is_footage(seg) and not seg.get("gap") and not kf_assets(project, seg)[0]
 
 
-def lora_trigger_words(project, index):
+def lora_trigger_words(project, index, refine=False):
     """Only enabled LoRAs of the effective scene preset contribute words."""
     preset = segment_preset(project, index)
     seen, result = set(), []
-    for l in (preset or {}).get("loras", []):
+    for l in pass_loras(preset, refine):
         if not l.get("on") or not l.get("auto_trigger") or not (l.get("sm") or l.get("sc")):
             continue
         for word in str(l.get("trigger_words") or "").replace("\n", ",").split(","):
@@ -1857,7 +1897,7 @@ def add_visual_triggers(prompt, words):
     return prompt.rstrip() + "\nVisual LoRA trigger words: " + addition
 
 
-def compose_prompt(project, index, video=True, identity_image_ids=()):
+def compose_prompt(project, index, video=True, identity_image_ids=(), refine=False):
     """Global + segment prompt; Stage 2 can remap photo-stack character cards from Video to Picture.
     video=False: ordinary video references and their tags stay excluded in refine passes."""
     s = project["settings"]
@@ -1878,6 +1918,12 @@ def compose_prompt(project, index, video=True, identity_image_ids=()):
                     boost.append(pics[aid])
     if boost:
         parts.append(BOOST_PHRASE.replace("{pics}", ", ".join(f"<Picture {n}>" for n in sorted(boost))))
+    if not kfm:
+        for i,a in enumerate(ordered_refs(project,seg),1):
+            mem=a.get("memory")
+            if mem:
+                note=str(mem.get("note") or "").replace("<","").replace(">","").strip()
+                parts.append(f'Visual memory <Picture {i}>: retain {mem["role"]} only'+(f" ({note})" if note else "")+". Preserve the current shot action, camera and original references; do not replay the earlier scene.")
     text = "\n".join(parts)
     n = continuity_picture(project, index)
     if n:
@@ -1927,7 +1973,7 @@ def compose_prompt(project, index, video=True, identity_image_ids=()):
     if not video:
         text = re.sub(r"[ \t]*<Video\s*\d+>", "", text)
         text = re.sub(r"[ \t]+\n", "\n", text).strip()
-    return add_visual_triggers(text, lora_trigger_words(project, index))
+    return add_visual_triggers(text, lora_trigger_words(project, index, refine))
 
 def fmt_sec10(frames):
     """Frames -> seconds with one decimal, integer-exact (same result in JS)."""
@@ -2238,7 +2284,7 @@ def card_key(project, holder, video=True):
 
 def continuity_picture(project, index):
     """Picture number of the previous segment's last frame, or 0 (frames mode: no reference pictures at all)."""
-    if not uses_continuity(project, index) or project["settings"].get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") or not project["settings"].get("continuity_ref", True):
+    if not uses_continuity(project, index) or project["settings"].get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide") or not project["settings"].get("continuity_ref", True):
         return 0
     if kf_mode(project, project["segments"][index]) != "t2v":
         return 0
@@ -2568,8 +2614,10 @@ def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts
         i = it["index"]
         seg = project["segments"][i]
         env_i = env_sig[i] if isinstance(env_sig, (list, tuple)) else env_sig   # per-clip model presets
+        bridge = (segment_preset(project, i) or {}).get("kinetix_alpha", 0)
         data = {
             "v": KEY_VERSION, "env": env_i, "wh": [w, h], "frames": it["frames"], "ov": it["overlap"],
+            **({"kinetix_v11": bridge} if bridge else {}),
             # the noise field is keyed by the absolute frame: the same clip at another place on the
             # timeline samples other noise, so its place belongs to the key
             "at": it["start"],
@@ -2580,7 +2628,7 @@ def segment_keys(project, ref_sigs=None, env_sig="", kind=None, up_env="", parts
             "refs": [[a["id"], *asset_kf(a), ref_sigs.get(a["id"], "")] for a in ordered_refs(project, seg)],
             "params": pass_params(project, i, kind), **({"piflow_env": s.get("_piflow_env")} if s.get("piflow_steps") else {}), "luna_two_resolution": "high_denoise_065_v1" if s.get("final_mode") == "luna" and kind == "full" else False, "luna_upscale": s.get("_luna_upscale_env") if s.get("final_mode") == "luna" else None, "pass2": s.get("_pass2_external") if s.get("final_mode") == "luna" and kind == "full" else None, "lock": bool(s.get("lock_overlap", True)),
             "cref": continuity_picture(project, i), "ref_size": s.get("ref_size"),
-            **({"handover": {"protected":"protected_v1","h3studio":"h3studio_lab_tone_bridge_v3","lf_protected":"lf_native_protected_v1","lf_guide":"lf_native_guide_v1","lf_pi_protected":"lf_pi_protected_v1","lf_pi_guide":"lf_pi_guide_v1"}[s["continuation_method"]]} if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide") and it["link"] == "extend" and i > 0 and it["overlap"] else {}),
+            **({"handover": {"protected":"protected_v1","h3studio":"h3studio_lab_tone_bridge_v3","lf_protected":"lf_native_protected_v1","lf_guide":"lf_native_guide_v1","lf_av_tail":"lf_av_tail_39_v1","lf_audio_tail":"lf_native_guide_audio_tail_39_v1","lf_pi_protected":"lf_pi_protected_v1","lf_pi_guide":"lf_pi_guide_v1"}[s["continuation_method"]]} if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide") and it["link"] == "extend" and i > 0 and it["overlap"] else {}),
             **({"vramp": int(s.get("video_ramp_frames") or 0)} if it["link"] == "extend" and i > 0 and it["overlap"] and int(s.get("video_ramp_frames") or 0) else {}),
             "audio": [[c + [ref_sigs.get(c[0], "")] for c in segment_track(project, it)],
                       [[a["id"], ref_sigs.get(a["id"], "")] for a in audio_refs(project, seg)][:MAX_REF_AUDIOS]]
@@ -2772,6 +2820,12 @@ def _refine_keys(project, draft_keys, full_keys, up_env="", parts=None, dparts=N
                 data["scene_palette_v1"]=[strength]
             if s.get("segmented_refine"):
                 data["window_pass_params_v1"]=pass_params(project,it["index"],"refine")
+            split = refine_lora_key(segment_preset(project, it["index"]))
+            if split:
+                data["refine_loras_v1"] = split
+                files = s.get("_refine_lora_files", {}).get(str(it["index"]))
+                if files:
+                    data["refine_lora_files"] = files
             mk = motion_key(project, items, it["index"], "refine")
             # Only the new context settings, not draft-only motion operations.
             ck = [] if s.get("ld_refine_independent") else [x for x in mk if x[0] in ("context_carry_v1", "latent_norm_v1", "ld_motion_v1")]
@@ -2804,6 +2858,9 @@ def normalize_region(r, i=0):
             rg[k] = max(-1, min(MAX_OVERLAP_BLOCKS, int(float(rg[k]))))
         except (TypeError, ValueError):
             rg[k] = -1
+    rg["native_edit"] = rg.get("native_edit") is True
+    rg["bridge_retry"] = rg["native_edit"] and rg.get("bridge_retry") is True
+    rg["keep_audio"] = rg.get("keep_audio") is True
     rg["prompt"] = str(rg["prompt"] or "")
     rg["refs"] = [str(x) for x in (rg["refs"] if isinstance(rg["refs"], list) else [])]
     rg["cards"] = normalize_card_refs(rg.get("cards"))
@@ -2994,6 +3051,10 @@ def region_key(project, region, win, seg_keys, ref_sigs=None, env_sig="", kind=N
         kind = "full" if kind == "refine" else kind
         env_sig = env_sig.split("|")[0]
     extra = {"bridge": [win["ws"], win["a"], win["b"], win["we"], win.get("gaps") or [], level_lock_frames(project)]} if win.get("mode") == "bridge" else {}
+    if region.get("keep_audio") is True:
+        extra["keep_audio"] = True
+    if region.get("native_edit"):
+        extra["native_edit"] = 2 if region.get("bridge_retry") and win.get("mode")=="bridge" else 1
     if card_key(project, region):
         extra["cards"] = card_key(project, region)
     return _h({"v": KEY_VERSION, "region": 1, **extra, "env": env_sig, "kind": kind, "wh": list(wh or []),

@@ -181,3 +181,14 @@ def test_splice_audio_is_sample_exact_on_both_seams():
         ref = outw[0, x - 200:x + 360]
         if x < a:
             assert float((seg - ref).abs().max()) < 0.02
+
+
+def test_visual_only_retake_preserves_mixed_audio(patcher, dirs):
+    vae, avae = FakeVAE(), FakeAudioVAE()
+    img0, au0, _, _ = gen.run_project(patcher, FakeClip(), vae, project(), avae)
+    rg = {"id":"r1","start":20,"end":40,"prompt":"she waves","seed":5,"keep_audio":True}
+    img1, au1, _, info = gen.run_project(patcher, FakeClip(), vae, project(regions=[rg],run={"region":"r1"}), avae)
+    assert info["regions"][0]["keep_audio"] is True
+    assert torch.equal(au0["waveform"],au1["waveform"])
+    assert _near(img0[:17],img1[:17]) and _near(img0[34:],img1[34:])
+    assert not _near(img0[17:34],img1[17:34])

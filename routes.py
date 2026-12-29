@@ -40,7 +40,7 @@ def accel_caps():
         return h3s_accel.capabilities()
     except Exception as e:
         return {"kitchen": False, "sage": False, "flash": False, "pytorch": True,
-                "veda": False, "veda_predictors": [], "teacache": False, "compile": False,
+                "veda": False, "hourglass": False, "veda_predictors": [], "teacache": False, "compile": False,
                 "attention_backends": ["pytorch"], "error": str(e)}
 
 
@@ -734,9 +734,9 @@ def register():
                     attachments=b.get("attachments") or []
                     return h3s_llm.collect_chat(messages, attachments=attachments, temperature=0.2 if review_mode else float(b.get("temperature") or 0.6),
                                                 # thinking-модели тратят токены и на размышления, поэтому потолок выше
-                                                max_tokens=h3s_review.token_budget(messages) if review_mode else series.director_token_budget(messages) if director_mode else min(6144 if b.get("only") is not None else 32000, int(b.get("max_tokens") or (4096 if b.get("only") is not None else 16000))),
+                                                max_tokens=h3s_review.token_budget(messages) if review_mode else series.director_token_budget(messages,b.get("api_model")) if director_mode else min(6144 if b.get("only") is not None else 32000, int(b.get("max_tokens") or (4096 if b.get("only") is not None else 16000))),
                                                 max_output_chars=22000 if review_mode else 24000 if director_mode else 12000 if b.get("only") is not None else None,
-                                                preserve_partial=director_mode,
+                                                preserve_partial=director_mode, reasoning_fallback=not director_mode,
                                                 max_elapsed=90 if review_mode else None,
                                                 api_base_url=str(b.get("api_base") or ""),
                                                 api_key=str(b.get("api_key") or ""),
@@ -765,7 +765,7 @@ def register():
             if b.get("writer_mode")=="director":
                 return series.write_director(plan,fetch,style=str(b.get("style") or ""),extra=str(b.get("extra") or ""),
                     profile=str(b.get("profile") or "auto"),song=dict(b.get("song") or {}) or None,prior=b.get("prior") or [],refs=b.get("ref_notes") or [],
-                    resume=b.get("director_resume"),progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))),require_visual_contract=True)
+                    resume=b.get("director_resume"),progress=lambda p:jobs.update_progress(b.get("request_id"),dict(p,model=str(b.get("api_model") or ""))),require_visual_contract=True,locked_beats=b.get("locked_beats") or [])
             only = b.get("only")
             # ref_notes — строки для писателя («<Picture 1> — героиня»), refs — id ассетов для проекта
             notes = b.get("ref_notes")
@@ -1067,6 +1067,21 @@ def register():
         except ValueError as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
         from . import h3s_store   # finished takes (latent sidecars, masters, previews) survive unless takes=true
+        running, pending = PromptServer.instance.prompt_queue.get_current_queue()
+        if running or pending:
+            return web.json_response({"ok": False, "error": "Дождитесь окончания очереди ComfyUI"}, status=409)
+        from . import h3s_integrity
+        saved = h3s_library.project_find(pid)
+        if saved is not None:
+            try:
+                audit = h3s_integrity.check(pid, full=False)
+                if audit["protected_cache"]:
+                    return web.json_response({"ok": False, "error": "Кеш содержит единственную копию используемых латентов. Очистка заблокирована."}, status=409)
+            except Exception as e:
+                return web.json_response({"ok": False, "error": "Не удалось проверить безопасность очистки: "+str(e)}, status=409)
+        if body.get("takes"):
+            if saved is None or h3s_integrity.referenced_keys(saved.get("project") or {}):
+                return web.json_response({"ok": False, "error": "Удаление дублей заблокировано: проект использует генерации или не сохранён. Удаляйте отдельные дубли через редактор."}, status=409)
         n = h3s_store.clear(d, takes=bool(body.get("takes"))) if os.path.isdir(d) else 0
         return web.json_response({"ok": True, "removed": n})
 
@@ -1441,6 +1456,70 @@ def register():
     async def project_queue_results(request):
         from . import h3s_queue_results as qr
         return await _json_call(qr.receipts,request.rel_url.query.get("id",""))
+
+    @routes.post("/h3lab/memory/capture")
+    async def memory_capture(request):
+        from . import h3s_visual_memory as memory
+        b=await request.json()
+        def run():
+            running,pending=PromptServer.instance.prompt_queue.get_current_queue()
+            if running or pending:
+                raise ValueError("Дождитесь окончания очереди ComfyUI")
+            return memory.capture(b.get("id"),b.get("segment"),b.get("key"),b.get("prompt"),b.get("seconds"),b.get("role"),b.get("note",""))
+        return await _json_call(run)
+
+    @routes.post("/h3lab/quality/audit")
+    async def quality_audit(request):
+        from . import h3s_quality as qa
+        b=await request.json()
+        def run():
+            running,pending=PromptServer.instance.prompt_queue.get_current_queue()
+            if running or pending:
+                raise ValueError("Дождитесь окончания очереди ComfyUI")
+            if not isinstance(b.get("key"),str) or not b["key"] or not isinstance(b.get("prompt"),str):
+                raise ValueError("Required selected take key and prompt")
+            return qa.audit(b.get("id"),b.get("segment"),b["key"],b["prompt"],b.get("mode","speech"),b.get("cfg"),b.get("refs"))
+        return await _json_call(run)
+
+    @routes.post("/h3lab/quality/report")
+    async def quality_report(request):
+        from . import h3s_quality as qa
+        b=await request.json()
+        return await _json_call(qa.get_report,b.get("id"),b.get("segment"),b.get("key"),b.get("prompt"))
+
+    @routes.post("/h3lab/story/adapt")
+    async def story_adapt(request):
+        from . import h3s_story_adapt as story
+        b=await request.json()
+        def run():
+            running,pending=PromptServer.instance.prompt_queue.get_current_queue()
+            if running or pending:
+                raise ValueError("Wait for the ComfyUI queue to finish")
+            return story.propose(b.get("id"),b.get("previous_segment"),b.get("previous_key"),
+                                 b.get("previous_prompt"),b.get("target_segment"),b.get("target_prompt"),
+                                 b.get("locked_beat",""),b.get("cfg") or {})
+        return await _json_call(run)
+
+    @routes.get("/h3lab/project/check")
+    async def project_check(request):
+        from . import h3s_integrity as integrity
+        def run():
+            running, pending = PromptServer.instance.prompt_queue.get_current_queue()
+            if running or pending:
+                raise ValueError("Дождитесь окончания очереди ComfyUI")
+            return integrity.check(request.query.get("id", ""), request.query.get("full") == "1")
+        return await _json_call(run)
+
+    @routes.post("/h3lab/project/recover")
+    async def project_recover(request):
+        from . import h3s_integrity as integrity
+        b = await request.json()
+        def run():
+            running, pending = PromptServer.instance.prompt_queue.get_current_queue()
+            if running or pending:
+                raise ValueError("Дождитесь окончания очереди ComfyUI")
+            return integrity.recover(b.get("id"))
+        return await _json_call(run)
 
     @routes.post("/h3lab/project/save")
     async def project_save(request):

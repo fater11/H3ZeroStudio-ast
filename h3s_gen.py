@@ -1198,6 +1198,7 @@ def _run_metrics(project, index, kind, wall_s, alloc_gb, resv_gb, dev_gb, **extr
                "scheduler": s.get("scheduler"), "final_mode": s.get("final_mode"),
                "attention": acc.get("attention"), "sparse": acc.get("sparse"), "sparse_method": acc.get("sparse_method"),
                "sparse_keep": acc.get("sparse_keep"), "sparse_start": acc.get("sparse_start"),
+               "hourglass": acc.get("hourglass"), "hourglass_audio": acc.get("hourglass_audio"),
                "veda": acc.get("veda"), "spark": acc.get("spark"), "compile": acc.get("compile"),
                "overlap_blocks": s.get("overlap_blocks"), "lock_overlap": s.get("lock_overlap"),
                "level_lock": s.get("level_lock"), "video_ramp_frames": s.get("video_ramp_frames"),
@@ -1660,14 +1661,14 @@ def position_noise(video, audio, seed, start):
 
 def sample_segment(model, clip, vae, project, index, items, prev, ref_images, audio_z=None, step_cb=None, preview_cb=None,
                    audio_cov=None, ref_audios=None, ref_videos=None, init=None, kind="full", refine=None,
-                   sampling_started=None, guide=None):
+                   sampling_started=None, guide=None, audio_vae=None):
     return _sample_segment(model,clip,vae,project,index,items,prev,ref_images,audio_z,step_cb,preview_cb,
-                           audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide)
+                           audio_cov,ref_audios,ref_videos,init,kind,refine,sampling_started,guide,audio_vae)
 
 
 def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, audio_z=None, step_cb=None, preview_cb=None,
                    audio_cov=None, ref_audios=None, ref_videos=None, init=None, kind="full", refine=None,
-                   sampling_started=None, guide=None):
+                   sampling_started=None, guide=None, audio_vae=None):
     """prev: dict(v, a, last_frame) of the finished previous segment (or None), of the same pass kind.
     kind: "full" | "draft" (canvas/steps of the pass) | "refine": `refine` = (upscaled video latent, draft audio
     latent); the video is re-sampled with partial denoise, the draft audio is kept 1:1 through the H3 audio
@@ -1679,6 +1680,9 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     w, h = core.work_resolution(s, kind)
     T, A = it["latent_t"], it["audio_t"]
     accel_req = s.get("accel") or {}
+    if accel_req.get("hourglass"):
+        from . import h3s_accel as _hg
+        _hg.validate_hourglass(s, width=w, height=h, cfg=p["cfg"])
     if accel_req.get("veda"):
         log(f"  VEDA requested: stage={kind}, canvas={w}x{h}, latent_t={T}, steps={p['steps']}, "
             f"predictor={accel_req.get('veda_predictor') or 'auto'}; see Veda running/done for actual acceleration")
@@ -1724,8 +1728,11 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             + (" + source audio" if ga is not None else ""))
     cont = it["link"] == "extend" and prev is not None
     lf_pi = bool(cont and it["overlap"] and s.get("continuation_method") in ("lf_pi_protected","lf_pi_guide"))
-    lf_native = lf_pi or bool(cont and it["overlap"] and s.get("continuation_method") in ("lf_protected","lf_guide"))
-    lf_guide = lf_native and s["continuation_method"] in ("lf_guide","lf_pi_guide") and kind!="refine"
+    lf_native = lf_pi or bool(cont and it["overlap"] and s.get("continuation_method") in ("lf_protected","lf_guide","lf_av_tail","lf_audio_tail"))
+    av_tail_mode = s.get("continuation_method") in ("lf_av_tail","lf_audio_tail") and bool(it["overlap"]) and it["link"]=="extend"
+    if av_tail_mode and (not cont or it["overlap"]!=39 or audio_z is not None or not core.audio_lock_overlap(project) or s.get("ld_refine_independent")):
+        raise ValueError("AV Tail requires a predecessor, 39-frame overlap and native audio lock; no external locked soundtrack")
+    lf_guide = lf_native and s["continuation_method"] in ("lf_guide","lf_av_tail","lf_audio_tail","lf_pi_guide") and kind!="refine"
     if lf_native:
         from . import h3s_native_continue as lf
         if lf_pi:
@@ -1803,7 +1810,13 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         ov_t = core.latent_t(it["overlap"])                    # 5o+2 latent frames
         pv, pa = prev["v"], prev["a"]
         from . import h3s_pi_recycle as pi_recycle
-        if prepare == "history_anchor":
+        av_tail_audio=None
+        if av_tail_mode and kind!="refine" and s["continuation_method"]=="lf_av_tail":
+            from . import h3s_studio15 as ext
+            import sys
+            tail_v,av_tail_audio=ext.av_tail(sys.modules[__name__],vae,audio_vae,prev,it["overlap"],items[index-1]["frames"],dev)
+            log("  Native AV Tail: decoded previous RGB/PCM -> 39 frame/65 audio token guide")
+        elif prepare == "history_anchor":
             if prev.get("pi_history") is None:
                 raise RuntimeError("pi History Anchor: clean predecessor guides missing")
             tail_v = None
@@ -1813,6 +1826,11 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             tail_v=pi_recycle.validate_tail(prev["pi_rgb_tail"],(1,24,ov_t,h//16,w//16)).to(video.dtype)
         else:
             tail_v = pv[:, :, pv.shape[2] - ov_t:].to(video.dtype)
+        if av_tail_mode and kind!="refine" and s["continuation_method"]=="lf_audio_tail":
+            from . import h3s_studio15 as ext
+            import sys
+            av_tail_audio=ext.audio_tail(sys.modules[__name__],audio_vae,prev,it["overlap"],items[index-1]["frames"],dev)
+            log("  Native Guide + Audio Tail: original video latent / re-encoded 65 audio tokens")
         # Нормировка переносимого латента: за серию продлений среднее латента уползает вверх
         # (замеры на 8x56: +0.062 -> +0.089 плюс рост СКО) и кожа светлеет. Приводим перекрытие
         # к статистике первого отрезка — идея из WanGP (LATENTS_MEAN / LATENTS_STD).
@@ -1877,7 +1895,9 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         # audio: the new segment continues the previous sound (own switch, independent of the video lock)
         if a_ov and core.audio_lock_overlap(project) and refine is None:
             s0 = pa.shape[-1] - a_ov                       # audio frame of prev where the overlap starts
-            tail_a = pa[..., s0:].float()
+            tail_a = pa[..., s0:].float() if av_tail_audio is None else av_tail_audio
+            if tail_a.shape[-1]!=a_ov:
+                raise ValueError("Native AV Tail audio token count differs from target overlap")
             # 1) the overlap audio is copied into the target and protected with H3's audio denoise mask
             audio_guide_only = bool(pi_extend and s.get("pi_audio_guide_only"))
             ramp = 0
@@ -1958,7 +1978,7 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             if (project.get("cards", {}).get(cid) or {}).get("vkind") != "image"
         }
     prompt = core.compose_prompt(project, index, video=(kind != "refine"),
-                                 identity_image_ids=identity_image_ids)
+                                 identity_image_ids=identity_image_ids, refine=(kind == "refine"))
     if scene_ref_enabled:
         prompt += (f"\n<Picture {len(images)}> is the first frame of the same scene. "
                    "Preserve the same person, appearance, clothes, setting and light; continue the current action, not the reference pose.")
@@ -2039,6 +2059,12 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
     else:
         pos = encode_cond(clip, vae, prompt, images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards, **({"codec_drop":codec_drop} if codec_on else {}))
         neg = pos if p["cfg"] == 1.0 else encode_cond(clip, vae, s.get("negative") or "", images, w, h, s.get("ref_size", "match"), ref_audios, ref_videos, cards, **({"codec_drop":codec_drop} if codec_on else {}))
+    alpha = (core.segment_preset(project, index) or {}).get("kinetix_alpha", 0)
+    if alpha:
+        from . import h3s_kinetix
+        pos = h3s_kinetix.apply(pos, alpha, log)
+        if p["cfg"] == 1.0:
+            neg = pos
     if s.get("unload_text_encoder") and clip is not None:
         from . import h3s_memory as _deno_memory
         patcher=getattr(clip,"patcher",None)
@@ -2093,6 +2119,12 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
             amask=torch.ones((1,1,2,A),dtype=torch.float32)
         vmask=(1-w_v.float()).view(1,1,T,1,1).expand(1,1,T,video.shape[-2],video.shape[-1]).contiguous()
         noise_mask=comfy.nested_tensor.NestedTensor((vmask,amask))
+    if accel_req.get("hourglass"):
+        # A combined A/V mask (even an all-ones video branch) becomes tensor
+        # modulation in H3. Hourglass refuses this layout. Preserve every
+        # existing audio/overlap mask and keep Kitchen/optional VEDA active.
+        m = _hg.apply_hourglass_stage(m, s, kind, w, h, p["cfg"],
+                                      masked=(noise_mask is not None or lock_v is not None))
     if not (masked or chain_tiled) and (lock_v is not None or noise_mask is not None) and (s.get("final_mode") != "luna" or guide is not None):
         m.set_model_unet_function_wrapper(LockWrapper(lock_v, w_v, None, None, probe=int((w_a > 0.5).sum()) if noise_mask is not None else None))
     samples = comfy.nested_tensor.NestedTensor((video, audio))
@@ -2239,7 +2271,9 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         low_w = max(2, round(w_lat * lowhigh_scale / 2) * 2)
         low_tokens = t_lat * low_h * low_w // 4
         high_tokens = t_lat * h_lat * w_lat // 4
-        low_mem = _memsave(m, samples, tokens=low_tokens)
+        from . import h3s_accel as stage_accel
+        m_low = stage_accel.apply_forecast(m, s, "luna_low", transition, logger=log)
+        low_mem = _memsave(m_low, samples, tokens=low_tokens)
         high_mem = _memsave(m2, samples, tokens=high_tokens)
         phase_times = {}
         def stage_profile(stage, seconds, step_count):
@@ -2296,6 +2330,10 @@ def _sample_segment(model, clip, vae, project, index, items, prev, ref_images, a
         out=motion.tiled_refine(m,pos,video,audio,vmask,torch.zeros_like(amask),sigmas,p["seed"],core.motion_tiles(s))
         log("  Chain Tiled Refine: finished high-resolution overlap and draft audio retained")
     else:
+        from . import h3s_accel as stage_accel
+        if kind == "draft" or kind == "full":
+            stage = "draft" if kind == "draft" else "single"
+            m = stage_accel.apply_forecast(m, s, stage, p["steps"], logger=log)
         out = sample_pass(m, noise, p["steps"], p["cfg"], p["sampler"], p["scheduler"], pos, neg, samples, p["denoise"], cb, p["seed"],
                           noise_mask=noise_mask, sigmas=sigmas, fresh=fresh, second=refine is not None,
                           advanced=advanced_hires or pi_sigmas is not None, prefer_stage_sampler=prefer_stage_sampler)
@@ -2718,7 +2756,7 @@ def cache_file_structurally_valid(path):
         return False
 
 
-def usable_cache_file(path, *, frozen=False):
+def usable_cache_file(path, *, frozen=False, expected_video_extent=None, expected_audio_extent=None):
     """Preflight cache archive and decoded AV tensors before accepting a cache hit.
 
     Normal invalid entries are treated as misses and may be regenerated. Frozen
@@ -2731,7 +2769,8 @@ def usable_cache_file(path, *, frozen=False):
         reason = "truncated or malformed torch archive"
     else:
         try:
-            load_av_cache(path)
+            load_av_cache(path,**({"expected_video_extent":expected_video_extent} if expected_video_extent is not None else {}),
+                          **({"expected_audio_extent":expected_audio_extent,"require_audio":True} if expected_audio_extent is not None else {}))
             return True
         except InvalidLatentCache as exc:
             reason = str(exc)
@@ -3106,6 +3145,7 @@ def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=Non
         h3s_vram.acquire("gen", evict=True)
     except h3s_vram.VramBusy as e:
         raise RuntimeError(f"VRAM занята ассистентом ({e.holder}) — дождитесь ответа или остановите чат") from e
+    from .h3s_step_stats import remote_model
     assistant = core.normalize_project(project).get("assistant", {}).get("cfg", {})
     killed = False
     try:   # v6n: the model server Lab started for the assistant is closed (whole tree); servers it did not start stay
@@ -3115,6 +3155,8 @@ def _run_project_serialized(model, clip, vae, project, audio_vae=None, audio=Non
         log(f"WARNING: closing the assistant model server failed: {e}")
     if killed:
         log("assistant model server closed before video generation")
+    elif assistant.get("unload_on_generate") and remote_model(assistant):
+        log("OpenRouter model runs remotely, skipping local unload")
     elif assistant.get("unload_on_generate") and assistant.get("api_model"):
         try:
             from . import h3s_llm
@@ -3194,6 +3236,10 @@ def run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=N
 
 def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=None, preview_factory=None, stream_output=False, return_latent=True):
     proj = core.limited_project(core.normalize_project(project))
+    # Unapplied selections are editor state, not an instruction to assemble RGB.
+    req = proj.get("run") or {}
+    if not req.get("region") and req.get("operation") in ("generate", "assemble", "colour"):
+        proj["regions"] = [r for r in proj.get("regions", []) if r.get("active_take") is not None]
     def persist_queued_take(res):
         if str(node_id or "").startswith("h3lab-project-"):
             try:
@@ -3232,6 +3278,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     elif rk in ("refine", "full"):
         proj["settings"]["quality"] = "final"
         proj["settings"]["final_mode"] = "refine" if ultra_on else rk
+    if (proj["settings"].get("accel") or {}).get("hourglass_auto"):
+        from . import h3s_accel as _auto_accel
+        ps = proj["settings"]
+        ps["accel"] = _auto_accel.resolve_auto_profile(ps, _auto_accel.capabilities())
+        log(f"  Automatic Ref2VA profile: Kitchen, VEDA={ps['accel']['veda']}, "
+            f"Hourglass={ps['accel']['hourglass']} (canvas and masks preserved)")
     if ultra_on:
         ultra.validate(proj,model,CUSTOM)
     if not proj["segments"]:
@@ -3301,9 +3353,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     ultra_run=ultra.Timeline(proj,vae,audio_vae,clip) if ultra_on else None
     if ultra_run: _base_models=ultra_run.model
     _swap_models = {}
-    def MC(i):
+    def MC(i, refine=False):
         """Per-clip Character Swap LoRA; ordinary clips keep the original model."""
-        m, c = _base_models(i)
+        m, c = MR.models(i, refine=True) if refine and not ultra_run else _base_models(i)
         src = proj["segments"][i].get("source") or {}
         if not src.get("swap"):
             return m, c
@@ -3360,16 +3412,32 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         if _rightmost < 0 or _rightmost >= len(items):
             raise ValueError("H3ZeroStudio Bridge: соседние сегменты участка недоступны")
         if _rightmost + 1 < len(items):
-            log(f"Bridge scope: processing segments 1-{_rightmost + 1}; "
+            log(f"Bridge scope: checking prefix 1-{_rightmost + 1}; "
                 f"segments {_rightmost + 2}-{len(items)} remain untouched (outside bridge window)")
             items = items[:_rightmost + 1]
     s = proj["settings"]
+    if s.get("continuation_method") in ("lf_av_tail","lf_audio_tail") and not _region_id and (proj.get("run") or {}).get("operation") not in ("assemble","colour"):
+        extensions=[x for x in items if x["link"]=="extend" and x["overlap"]]
+        if extensions:
+            bad=[str(x["index"]+1) for x in extensions if x["overlap"]!=39]
+            if bad:
+                raise ValueError("Native AV/Audio Tail: set overlap to 39 frames on segments "+", ".join(bad))
+            if audio_vae is None or core.lock_clips(proj) or not core.audio_lock_overlap(proj) or s.get("piflow_steps") or s.get("ultraframe_mode") or s.get("segmented_refine") or s.get("ld_refine_independent") or s.get("final_mode")=="luna":
+                raise ValueError("Native AV/Audio Tail: ordinary Ref2VA or Hi-Res only, audio VAE and audio lock required; no locked timeline soundtrack, pi-Flow, UltraFrame, segmented refine or independent Pass 2")
     from . import h3s_ld_context as ld
     ld.validate_project(proj, items)
     if (s.get("ld_context","off")!="off" or s.get("ld_refine_independent")) and proj.get("run",{}).get("operation")=="bridge":
         raise ValueError("LD pilot: Bridge not validated")
     VERBOSE[0] = bool(s.get("verbose_log", True))
     UG = core.upscale_gen(s)   # «Настройки → Апскейл»: the refine's own model + LoRA (None = the presets)
+
+    def refine_models(i):
+        if not core.refine_lora_key(core.segment_preset(proj, i)):
+            model1, clip1 = MC(i)
+            return (CUSTOM["model_pass2"] if CUSTOM["model_pass2"] is not None else model1), clip1
+        model2, clip2 = MC(i, refine=True)
+        log(f"segment {i + 1} refine LoRAs: {MR.info(i)['refine_loras']}")
+        return model2, clip2
 
     def MC_UP(i):
         return (CUSTOM["model_pass2"], (MR.upscale_models(UG, i) if UG else MC(i))[1]) if CUSTOM["model_pass2"] is not None else (MR.upscale_models(UG, i) if UG else MC(i))
@@ -3430,6 +3498,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         log(f"CodecOPSD research: video references, drop={s['codecopsd_drop']}%, adapter={s['_codecopsd_env'][1]}; full/draft only")
     env = [MR.env(i) for i in range(len(proj["segments"]))] if MR.any else wired_sig   # per clip with presets
     kind = core.run_kind(s)
+    if kind == "refine":
+        for j in range(len(proj["segments"])):
+            if core.refine_lora_key(core.segment_preset(proj, j)):
+                if CUSTOM["model_pass2"] is not None or ultra_on:
+                    raise ValueError("Раздельные LoRA требуют обычного Refine без внешней модели второго прохода и UltraFrame.")
+                s.setdefault("_refine_lora_files", {})[str(j)] = MR.refine_files(j)
     from . import h3s_experimental as experimental
     steppe_name = s.get("upscale_model")
     if experimental.is_steppe(steppe_name) and s.get("final_mode")=="luna":
@@ -3507,6 +3581,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                          "Отключите совместимый полный запуск и отдельные апскейл/рефайн-проходы.")
     if operation in ("generate", "colour", "assemble") and not use_cache:
         raise ValueError("H3ZeroStudio: раздельные операции требуют включённого кэша готовых отрезков")
+    edge_keys = list(keys)
     keys = keys[:len(items)]
     # v6k: a segment under a control clip while the patch model is missing is made (and cached) without control —
     # under its own key, so installing the model later regenerates it with control
@@ -3518,7 +3593,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     if not any(_ctl_items):
         control.release_patch()
     from . import h3s_memory as _mem
-    MEM_RUN.update(cfg=_mem.normalize(s.get("memsave")), said=False)
+    if (s.get("accel") or {}).get("hourglass"):
+        MEM_RUN.update(cfg=_mem.normalize({"mode": "off"}), said=False)
+        log("  Hourglass: separate FFN memory-saving patch disabled for this run")
+    else:
+        MEM_RUN.update(cfg=_mem.normalize(s.get("memsave")), said=False)
     if any(_ctl_items):
         _pi = control.patch_info()
         if not _pi["name"]:   # v6l: no usable patch → stop before anything is sampled (never a silent run without control)
@@ -3575,8 +3654,14 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         src = (proj["segments"][index].get("source") or {})
         return not (src.get("swap") and src.get("swap_mask")) or os.path.isfile(
             os.path.join(d, "cache", f"swap_sam3_complete_{key}.ok"))
-    cached = [(usable_cache_file(seg_pt_path(d, k, True), frozen=True) if frozen[i] and os.path.isfile(seg_pt_path(d, k, True))
-           else (use_cache and usable_cache_file(seg_pt_path(d, k)))) and _swap_mask_complete(i, k)
+    # The experimental re-encoded tail is only safe on exact parent extents.
+    # Other legacy/optimizer cache layouts retain their original admission rules.
+    def cache_extents(i):
+        if s.get("continuation_method") in ("lf_av_tail","lf_audio_tail"):
+            return {"expected_video_extent":items[i]["latent_t"],"expected_audio_extent":items[i]["audio_t"]}
+        return {}
+    cached = [(usable_cache_file(seg_pt_path(d, k, True), frozen=True, **cache_extents(i)) if frozen[i] and os.path.isfile(seg_pt_path(d, k, True))
+           else (use_cache and usable_cache_file(seg_pt_path(d, k),**cache_extents(i)))) and _swap_mask_complete(i, k)
               for i, k in enumerate(keys)]
     # Separate post-production operations are read-only with respect to diffusion.
     if ultra_on:
@@ -3584,7 +3669,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         cached=[ok and os.path.isfile(store.master_path(d,k,run_w,run_h)) for ok,k in zip(cached,keys)]
     # Refuse an incomplete cache instead of silently sampling a missing segment.
     if operation in ("colour", "assemble"):
-        if proj.get("regions") or any(x.get("upscale") or x.get("fr") or x.get("ar") for x in proj["segments"]):
+        if any(not x.get("native_edit") or x.get("upscale") for x in proj.get("regions", [])) or any(x.get("upscale") or x.get("fr") or x.get("ar") for x in proj["segments"]):
             raise ValueError("H3ZeroStudio: для регионов, апскейла и отдельного рефайна пока используйте совместимый полный запуск")
         absent = [str(i + 1) for i, ok in enumerate(cached) if not ok]
         if absent:
@@ -3596,9 +3681,20 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # Bridge/span regeneration must never silently regenerate clips within its
     # required context. Clips after the bridge window were excluded above.
     requested_region = (proj.get("run") or {}).get("region")
+    local_first = 0
+    if requested_region and operation == "full" and not studio_mode and not any(ukeys):
+        # Keep absolute plan/latent coordinates. Only RGB and mixed PCM use a local origin.
+        local_first = min(_window["segs"])
+        if _window.get("mode") != "bridge":
+            local_first = min(local_first, _window["i0"])
+        while local_first and (items[local_first]["start"] > _window["ws"] or
+                               items[local_first]["start"] + items[local_first]["overlap"] > _window["ws"]):
+            local_first -= 1
+        if any(r.get("active_take") and r["id"] != requested_region for r in proj["regions"]):
+            local_first = 0
     if requested_region:
         missing_for_span = [i + 1 for i, ok in enumerate(cached)
-                            if not ok and not core.is_footage(proj["segments"][i])]
+                            if i >= local_first and not ok and not core.is_footage(proj["segments"][i])]
         if missing_for_span:
             raise ValueError(
                 "H3ZeroStudio Bridge/Участок: отменено, чтобы не пересоздавать "
@@ -3607,7 +3703,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 + ". Восстановите их исходные дубли/настройки или сгенерируйте "
                 "отдельно перед запуском Bridge. Сохранённые файлы не удалены."
             )
-        log(f"region-only guard: all {len(cached)} required base segments cached; no segment regeneration")
+        log(f"region-only guard: all {len(cached)-local_first} required base segments cached; no segment regeneration")
     for i_, k_ in enumerate(keys):   # [H3ZS] cache hit/miss: reason
         if i_ >= len(items):
             break
@@ -3632,8 +3728,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # Generate/Extend must fill every missing predecessor before the selected clip.
     # Legacy selective full runs and specialised audio/face passes still use run.only.
     only = int((proj.get("run") or {}).get("only", -1))
-    first = 0
-    if requested_operation != "generate" and 0 <= only < len(items):
+    first = local_first
+    if not requested_region and requested_operation != "generate" and 0 <= only < len(items):
         for j in range(only):
             if not cached[j] and not (j == only - 1 and core.uses_continuity(proj, only)):
                 first = j + 1
@@ -3728,7 +3824,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             todo_steps += int(frj["steps"])
     # «✂ Участок»: regions generated (run.region) or applied (their chosen take) in this run
     from . import h3s_region as region
-    reg_plans = region.plan_regions(proj, all_items, items, first, keys, dkeys or keys, ref_sigs, env, kind, (run_w, run_h),
+    reg_plans = region.plan_regions(proj, all_items, items, 0 if local_first else first, keys, dkeys or keys, ref_sigs, env, kind, (run_w, run_h),
                                     core.work_resolution(s, "draft"), upscale.env_tag(s.get("upscale_method", "learned"), s.get("upscale_model") or None) if kind == "refine" else "",
                                     d, use_cache) if proj.get("regions") else []
     todo_steps += sum(rp["steps"] for rp in reg_plans)
@@ -3764,6 +3860,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     _um = lambda i: proj["segments"][items[i]["index"]]["upscale"]["method"]
     todo_steps += sum(core.upscale_pass_params(proj, items[i]["index"], _um(i))["steps"] * core.upscale_chunking(s, items[i]["frames"], _um(i))[0]
                       for i, uk in enumerate(ukeys) if uk and not up_cached[i] and i >= first)
+    from .h3s_step_stats import Performance
+    perf = Performance(d, log, torch, comfy.model_management)
     pbar = comfy.utils.ProgressBar(max(1, todo_steps))
     t0 = time.perf_counter()
     done_steps = [0]
@@ -3813,7 +3911,9 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     # it explicitly (Save Video and the automatic assembly both set export_pipe).
     if operation == "assemble" and (not return_latent or (export_stream is not False and (stream_output or (proj.get("run") or {}).get("export_pipe")))):
         reason = ""
-        if first or len(items) != len(all_items) or any(ukeys) or reg_plans:
+        if operation=="assemble" and proj.get("regions") and (len(reg_plans)!=len(proj["regions"]) or any(not rp["cached"] for rp in reg_plans)):
+            raise ValueError("Selected region is stale or missing. Restore or regenerate the region before export.")
+        if first or len(items) != len(all_items) or any(ukeys) or any(not rp["rg"].get("native_edit") for rp in reg_plans):
             reason = "частичная сборка, апскейл или сложный монтаж"
         elif audio_vae is None:
             reason = "не подключён audio_vae для звука отрезков"
@@ -3859,9 +3959,13 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             if plan is not None:
                 try:
                     notify("phase", seg=max(0, len(items) - 1), phase="audio_mix")
+                    from . import h3s_native_edit as native
                     norm_tag = audio_cache_tag(s)
+                    if reg_plans:
+                        native.attach(plan, reg_plans, d)
+                        norm_tag += "|" + plan["tag"]
                     out_audio = pipe_export.cached_audio(plan, seam_pipe, norm_tag, lambda: polish_final_audio(
-                        pipe_export.mixed_audio(plan, proj, stitch_audio, normalize_level), s))
+                        native.mixed(plan, pipe_export.mixed_audio(plan, proj, stitch_audio, normalize_level)), s))
                     encoder = pipe_export.select_encoder()
                     log(f"FFmpeg pipe: automatic encoder {'NVIDIA NVENC' if encoder == 'nvenc' else 'CPU H.264'}")
                     pipe_key = hashlib.sha256((plan["tag"] + "|" + encoder + "|" + norm_tag + "|"
@@ -3880,7 +3984,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     smart_used = None  # Cached final MP4 has no verified export-method metadata.
                     def render_export(enc):
                         nonlocal smart_used
-                        if studio_mode or export_colour is False or not core.level_lock_frames(proj):
+                        if not reg_plans and (studio_mode or export_colour is False or not core.level_lock_frames(proj)):
                             try:
                                 smart = pipe_export.smart_render(plan, pipe_path, out_audio, enc, pipe_progress)
                                 if smart is not None:
@@ -3980,6 +4084,63 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             log(f"FFmpeg pipe unavailable: {reason}; falling back to classic assembly")
             notify("warn", msg=f"Потоковый экспорт v2 недоступен ({reason}). Используем обычную сборку.")
     from .h3s_disk_chain import DiskTensorList, MemoryFrameList, require_frame_ram
+    # A standalone edit emits a take, never a partial film.
+    if (requested_region and len(reg_plans) == 1 and reg_plans[0]["rg"].get("native_edit")
+            and reg_plans[0]["gen"] and not reg_plans[0].get("ukey") and not any(ukeys)
+            and not studio_mode and not ultra_on):
+        from . import h3s_native_edit as native
+        rp = reg_plans[0]
+        window = rp["win"]
+        try:
+            if window.get("mode") == "bridge" and rp["rg"].get("keep_audio"):
+                raise native.Incompatible("cross-cut retake requires original mixed audio")
+            if any(proj["segments"][k].get("fr") or proj["segments"][k].get("ar") for k in window["segs"]):
+                raise native.Incompatible("another pass modifies source latents")
+            slices = []
+            if not rp["cached"]:
+                for ks, wh in [(keys, (run_w, run_h))] + ([(dkeys, core.work_resolution(s,"draft"))] if rp.get("dkey") else []):
+                    history = core.audio_context_extra(proj, core.audio_len(window["head"]),
+                                                       core.audio_len(window["ws"]-window["chain"][0])) if window["head"] else 0
+                    slices.append(native.source(items, window, lambda k: seg_pt_path(d,ks[k],frozen[k]),wh,history))
+        except native.Incompatible as exc:
+            log(f"Native edit unavailable: {exc}. Using compatible region pipeline")
+            notify("warn", msg=f"Bridge: {exc}. Using compatible region pipeline")
+        else:
+            require_frame_ram(window["frames"]*run_w*run_h*3*4*2, "native edit decode")
+            log(f"Native edit: {window['ws']}..{window['we']}, mapped AV slices, no timeline assembly")
+            def step_edit(step,total):
+                done_steps[0] += 1
+                pbar.update_absolute(done_steps[0],max(1,todo_steps))
+                notify("step",seg=window["seg"],step=step+1,steps=total,done=done_steps[0],
+                       total=todo_steps,elapsed=time.perf_counter()-t0,region=requested_region)
+            frames, sound, ev, ea, result = native.generate(rp,slices,proj,kind,MC,vae,audio_vae,
+                audio_z,audio_cov,run_w,run_h,d,sub,notify,step_edit,fps)
+            native.edge_scores(frames,window,all_items,d,edge_keys,fps,result["seams"])
+            keep_takes()
+            try:
+                from . import h3s_library
+                host_i = max(0,window["seg"])
+                h3s_library.gallery_add(d,h3s_library.region_entry(proj["id"],proj.get("name"),result,rp["rg"],
+                    proj["segments"][host_i],host_i,keys[host_i]))
+            except Exception as exc:
+                log(f"Region gallery: {exc}")
+            notify("region_done",region=requested_region,result=result)
+            summary = dict(segments=[],full={"partial":True,"count":0},keys=keys,estimate=est,
+                           audio_source=src_info,regions=[result],fsigs=fsigs,operation=operation)
+            notify("done",elapsed=round(time.perf_counter()-t0,1),full=summary["full"],segments=[],
+                   audio_source=src_info,regions=[result],operation=operation)
+            if sound is None:
+                sound = dict(waveform=torch.zeros((1,2,round(len(frames)*44100/fps))),sample_rate=44100)
+            latent = {"samples":comfy.nested_tensor.NestedTensor((ev,ea))} if return_latent else None
+            return frames[:1].clone() if stream_output else frames, sound, latent, summary
+    region_origin = items[first]["start"] if local_first else 0
+    if local_first:
+        if len(reg_plans) != 1 or not reg_plans[0]["gen"]:
+            raise ValueError("Bridge window does not match the requested region")
+        n_local = items[-1]["end"] - region_origin
+        need = n_local * run_w * run_h * 36
+        log(f"Bridge local: segments {first+1}-{len(items)}, origin {region_origin}, {n_local} frames, {need/2**30:.2f} GiB")
+        require_frame_ram(need, "local Bridge assembly")
     if operation == "assemble":
         # Fail before loading the RGB chain if even the final compatible
         # assembly allocation cannot fit. Never silently spill raw frames.
@@ -4162,7 +4323,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         seg_j, it_j, kd = proj["segments"][j], items[j], dkeys[j]
         dw, dh = core.work_resolution(s, "draft")
         ptd = seg_pt_path(d, kd, bool(seg_j.get("freeze")))
-        if (frozen[j] or use_cache) and usable_cache_file(ptd, frozen=frozen[j]):
+        if (frozen[j] or use_cache) and usable_cache_file(ptd, frozen=frozen[j], **cache_extents(j)):
             dd = load_av_cache(ptd)
             dv, da = fit_canvas(dd["v"], dw, dh, f"segment {j + 1} draft"), dd["a"]
             log(f"segment {j + 1}: draft from cache {kd}")
@@ -4214,7 +4375,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 if ultra_on:
                     dv,da=ultra_run.draft(j,it_j,refs_j,pd,step_cb)
                 else:
-                    dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j)
+                    dv, da = sample_segment(*MC(j), vae, proj, j, items, pd, refs_j, audio_z, step_cb, pcb, audio_cov, ra_j, rv_j, init_j, kind="draft", guide=guide_j, **({"audio_vae":audio_vae} if s.get("continuation_method") in ("lf_av_tail","lf_audio_tail") else {}))
             finally:
                 RUN_LATENT_STATS["ref"] = saved_ref
             if use_cache:
@@ -4228,7 +4389,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         # RGB draft cannot influence the refine result. Separate draft exports
         # and RGB-reference modes still take the original full decode path.
         fw, fh = core.work_resolution(s, "refine")
-        latent_only = (s.get("continuation_method") in ("protected", "lf_protected", "lf_guide")
+        latent_only = (s.get("continuation_method") in ("protected", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail")
                        and not s.get("segmented_refine")
                        and not s.get("save_drafts")
                        and not s.get("piflow_steps")
@@ -4386,7 +4547,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 # A cached clip is only the AV handover checkpoint. RGB processing,
                 # Lab colour and stitching happen later, not on every continuation.
                 handover_rgb = None
-                if s.get("continuation_method") not in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide"):
+                if s.get("continuation_method") not in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide"):
                     anchor_frames = take_frames(k, v, False, i)
                     handover_rgb = anchor_frames[-1:].clone()
                     del anchor_frames
@@ -4436,10 +4597,15 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             seg_t0 = time.perf_counter()
             live_box = []
             segment_start_steps = done_steps[0]
+            stage = "draft" if kind == "refine" else kind
+            perf.begin(i, it["frames"], stage)
 
             def step_cb(step, total, _i=i, _t0=seg_t0, _live=live_box):
                 done_steps[0] += 1
                 segment_done = done_steps[0] - segment_start_steps
+                anomaly = perf.step(stage, segment_done, _live[0].dyn.get("ms") if _live else None)
+                if anomaly:
+                    notify("warn", msg=anomaly, kind="slow_step")
                 pbar.update_absolute(done_steps[0], max(1, todo_steps))
                 el = time.perf_counter() - t0
                 rate = el / max(1, done_steps[0])
@@ -4482,6 +4648,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     from . import h3s_segmented as segmented
                     segmented.validate(proj,i,items)
                 dr = get_draft(i, step_cb, pcb)
+                stage = "refine"
                 if ultra_on:
                     notify("phase",seg=i,phase="refine")
                     v,a,pixels=ultra_run.final(i,it,refs,dr,step_cb)
@@ -4492,7 +4659,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     from . import h3s_segmented as segmented
                     notify("phase",seg=i,phase="refine")
                     previous_draft=get_draft(i-1) if i and core.continuity_picture(proj,i) else None
-                    v,a=segmented.run(CUSTOM["model_pass2"] or MC(i)[0],MC(i)[1],vae,proj,i,items,dr,prev,refs,ra,previous_draft,step_cb,pcb)
+                    v,a=segmented.run(*refine_models(i),vae,proj,i,items,dr,prev,refs,ra,previous_draft,step_cb,pcb)
                 else:
                     um = s.get("upscale_method", "learned")
                     notify("phase", seg=i, phase="up_input", input=upscale.effective_input(um) or um)
@@ -4510,10 +4677,11 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     else:
                         notify("phase", seg=i, phase="refine")
                         log(f"segment {i + 1}: final from its draft: {tuple(dr['v'].shape[-2:])} -> {tuple(up.shape[-2:])} latent ({um}), refine")
+                        perf.prepare()
                         refine_prev = ld.refine_predecessor(s,prev)
                         if s.get("ld_refine_independent"):
                             log("  LD independent Pass 2: upscaled current draft only; no previous final context; draft audio locked")
-                        v, a = sample_segment(CUSTOM["model_pass2"] or MC(i)[0], MC(i)[1], vae, proj, i, items, refine_prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
+                        v, a = sample_segment(*refine_models(i), vae, proj, i, items, refine_prev, refs, None, step_cb, pcb, audio_cov, ra, rv, None,
                                               kind="refine", refine=(up, dr["a"]))
             else:
                 if seg_i.get("source"):
@@ -4529,7 +4697,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 _peak0 = _mem_peak()
                 v, a = sample_segment(*MC(i), vae, proj, i, items, prev, refs, audio_z, step_cb, pcb, audio_cov, ra, rv, init, kind=kind,
                                       sampling_started=(lambda _i=i: eta_clock.begin_sample(_i, time.perf_counter()))
-                                      if eta_clock is not None and i in eta_clock.plan else None, guide=guide)
+                                      if eta_clock is not None and i in eta_clock.plan else None, guide=guide, **({"audio_vae":audio_vae} if s.get("continuation_method") in ("lf_av_tail","lf_audio_tail") else {}))
                 try:
                     _run_metrics(proj, i, kind, time.perf_counter() - _m0, _peak0[0], _peak0[1], _peak0[2],
                                  device_used_after_gb=_mem_peak()[2])   # TEMP
@@ -4575,6 +4743,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             checkpoint_sec = time.perf_counter() - checkpoint_t0
             log(f"  segment preparation: audio/video refs {refs_sec:.1f}s; latent checkpoint {checkpoint_sec:.1f}s")
             el_i = time.perf_counter() - seg_t0
+            perf.record("sample_complete", seconds=round(el_i, 3))
             log(f"segment {i + 1}/{len(items)}: done in {el_i:.1f}s ({el_i / max(1, steps_i):.2f} s/step)"
                 + "".join(" · " + x_ for x_ in (vram(), ram()) if x_))
         if operation == "generate":
@@ -4620,7 +4789,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                     f"latent re-encoded in {time.perf_counter() - t_mask:.1f}s")
             decode_done_t = time.perf_counter()
             prev = next_handover(v, a,
-                                 None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide")
+                                 None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide")
                                  else frames[-1:].clone(), prev, it["link"], i, k, raw_frames=frames)
             seg_v.append(v)
             seg_a.append(a)
@@ -4774,7 +4943,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 fr_used = fr_i
         # PROTECTED continues exclusively through the latent tail, never an RGB last-frame handover.
         prev = next_handover(v, a,
-                             None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_pi_protected", "lf_pi_guide")
+                             None if s.get("continuation_method") in ("protected", "h3studio", "lf_protected", "lf_guide", "lf_av_tail", "lf_audio_tail", "lf_pi_protected", "lf_pi_guide")
                              else frames[-1:].clone(), prev, it["link"], i, k,
                              raw_frames=frames if fresh and studio_cached is None else None)
         seg_v.append(v)
@@ -5122,6 +5291,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
     images0, audio0 = images, out_audio   # spans over joins encode the stitched result before any region splice
     for rp in reg_plans:
         rg, win = rp["rg"], rp["win"]
+        local_win = region.local_window(win, region_origin)
         name = rg.get("name") or rg["id"]
         si = max(0, win["seg"])
         t_r = time.perf_counter()
@@ -5144,7 +5314,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             pcb_r = LivePreview(notify, MC(si)[0], si, settings=s, audio_vae=None, out_dir=d, sub=sub)
             refs_r = [load_asset_image(x) for x in core.region_refs(proj, rg)]
             if win.get("mode") == "bridge":
-                sv, sa = region.bridge_source(vae, audio_vae, images0, audio0, win, run_w, run_h)
+                sv, sa = region.bridge_source(vae, audio_vae, images0, audio0, local_win, run_w, run_h)
                 rk_ = "full" if kind == "refine" else kind
                 log(f"region «{name}»: span over a join ({win['ws']}-{win['we']}, regenerate {win['a']}-{win['b']}"
                     + (f", gaps {win['gaps']}" if win.get("gaps") else "") + f") — source encoded from the stitched video" + (" · one final pass" if rk_ != kind else ""))
@@ -5153,7 +5323,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 log(f"region «{name}»: done in {time.perf_counter() - t_r:.1f}s")
             cv = ca = None
         if not hit_r and win.get("mode") != "bridge":
-            cv, ca = region.chain_latents(items, base_v, seg_a, win["i0"], max(win["segs"]))
+            cv, ca = region.chain_latents(items, base_v, seg_a, win["i0"], max(win["segs"]), base=first)
             sv, sa, a0 = region.window_latents(win, cv, ca)
             ha = round(win["head"] / core.FPS * core.AUDIO_LATENT_FPS)
             ext = core.audio_context_extra(proj, ha, a0) if ha else 0
@@ -5178,7 +5348,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                 dfr = decode_video(vae, rdv.to(dev0))
                 up = upscale_video_latent(vae, rdv, run_w, run_h, um, frames=dfr, model=s.get("upscale_model") or None)
                 notify("phase", seg=si, phase="region", region=rg["id"])
-                rv, ra = region.sample_region(*MC(si), vae, proj, rg, win, sv, sa, "refine", refs_r, None, None, None, r_step, pcb_r, refine=(up, rda))
+                rv, ra = region.sample_region(*refine_models(si), vae, proj, rg, win, sv, sa, "refine", refs_r, None, None, None, r_step, pcb_r, refine=(up, rda))
             else:
                 rv, ra = region.sample_region(*MC(si), vae, proj, rg, win, sv, sa, kind, refs_r, ctx, audio_z, audio_cov, r_step, pcb_r)
             atomic.save_torch({"v": rv, "a": ra, "win": {k: win[k] for k in ("ws", "a", "b", "we", "to_end")}}, rp["pt"])
@@ -5208,12 +5378,12 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             fr_w = upscale.decode_chunks(vae, uvr, upscale.chunk_plan(s, uvr.shape[2], ra.shape[-1], rg["upscale"]["method"]))
         else:
             fr_w = decode_video(vae, rv.to(dev0))
-        images, n_rep = region.splice_frames(images, fr_w, win, in_place=stream_output)
+        images, n_rep = region.splice_frames(images, fr_w, local_win, in_place=stream_output or bool(local_first))
         sinfo = {}
-        if out_audio is not None and audio_vae is not None:
+        if out_audio is not None and audio_vae is not None and not rg.get("keep_audio"):
             try:
                 wr = decode_audio(audio_vae, ra.to(dev0), normalize=False)["waveform"][0].cpu()
-                out_audio = {"waveform": region.splice_audio(out_audio["waveform"][0].float(), out_audio["sample_rate"], wr, win, fps, sinfo)[None],
+                out_audio = {"waveform": region.splice_audio(out_audio["waveform"][0].float(), out_audio["sample_rate"], wr, local_win, fps, sinfo)[None],
                              "sample_rate": out_audio["sample_rate"]}
             except Exception as e:
                 log(f"region «{name}»: audio splice failed ({e}); the video part is replaced, the sound stays")
@@ -5222,16 +5392,28 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                f"gain {sinfo['gain']}, seams at {sinfo['head_at_s']}s / {sinfo['tail_at_s']}s" if sinfo else ""))
         try:   # both seams of the span: level lock (decoded frames only) + rating, like the clip joins
             from . import h3s_seams
-            r_end = win["a"] + n_rep
-            seams_r = h3s_seams.span_seams(images, win["a"], r_end, level_n, out_audio["waveform"][0] if out_audio else None,
-                                           out_audio["sample_rate"] if out_audio else None, fps, head=win["a"] > win["ws"], tail=r_end < min(win["we"], images.shape[0]))
+            r_end = local_win["a"] + n_rep
+            seams_r = h3s_seams.span_seams(images, local_win["a"], r_end, 0 if rg.get("keep_audio") else level_n, out_audio["waveform"][0] if out_audio else None,
+                                           out_audio["sample_rate"] if out_audio else None, fps, head=win["a"] > win["ws"], tail=r_end < min(local_win["we"], images.shape[0]))
             for sd_, sq_ in seams_r.items():
+                if region_origin and "at" in sq_:
+                    sq_["at"] += region_origin
                 log(f"region «{name}»: {'start' if sd_ == 'head' else 'end'} seam {h3s_seams.VERDICTS[sq_['verdict']]} ×{sq_['ratio']}"
                     + (f" (before level lock ×{sq_['raw']['ratio']})" if sq_.get("raw") else "") + (f", sound jump {sq_['audio']['db']} dB" if sq_.get("audio", {}).get("warn") else ""))
         except Exception as e:
             seams_r = {}
             vlog(f"region «{name}»: seam rating failed: {e}")
-        rres = segment_media(d, sub, "r" + (rup or rp["key"]), fr_w, ra, audio_vae, audio, proj, {"frames": int(fr_w.shape[0])}, fps)
+        locked_wave = None
+        if rg.get("keep_audio") and out_audio is not None:
+            rate = int(out_audio["sample_rate"])
+            start = round(local_win["ws"] / fps * rate)
+            stop = start + round(len(fr_w) / fps * rate)
+            locked_wave = (out_audio["waveform"][0, ..., start:stop], rate)
+        rres = segment_media(d, sub, "r" + (rup or rp["key"]), fr_w, ra,
+                             None if rg.get("keep_audio") else audio_vae, audio, proj,
+                             {"frames": int(fr_w.shape[0])}, fps,
+                             wave=(lambda: locked_wave) if locked_wave is not None else None)
+        rres["keep_audio"] = bool(rg.get("keep_audio"))
         rres.update({"region": rg["id"], "key": rp["key"], "cached": hit_r, "frames": int(fr_w.shape[0]), "kind": kind,
                      "ws": win["ws"], "a": win["a"], "b": win["b"], "we": win["we"], "seed": int(rg.get("seed") or 0),
                      "wh": [int(fr_w.shape[2]), int(fr_w.shape[1])], "created": int(time.time()), "generated": rp["gen"],
@@ -5252,6 +5434,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
         if rp["gen"]:
             notify("region_done", region=rg["id"], result=rres)
     end = int(proj.get("end") or 0)
+    if region_origin and end:
+        end = max(0, end - region_origin)
     if 0 < end < images.shape[0] and len(items) == len(all_items):   # video end marker: exact cut
         images = images[:end]
         if out_audio is not None:
@@ -5295,7 +5479,7 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
                                 + audio_norm_tag + h3s_grain.tag(export_grain)
                                 + ("|noaudio-v1" if (proj.get("run") or {}).get("no_audio") else "")
                                 + ("|ffconcat-v1" if concat_eligible else "")).encode()).hexdigest()[:16]
-    full_name = f"full_{full_key}.mp4"
+    full_name = f"bridge_{full_key}.mp4" if local_first else f"full_{full_key}.mp4"
     full_path = os.path.join(d, full_name)
     concat_used = bool(concat_eligible and os.path.isfile(full_path))
     if not os.path.isfile(full_path):
@@ -5359,8 +5543,8 @@ def _run_project(model, clip, vae, project, audio_vae=None, audio=None, node_id=
             "export_concat": bool(export_concat_requested), "export_concat_used": bool(concat_used),
             "export_pipe": bool((proj.get("run") or {}).get("export_pipe")),
             "export_pipe_used": False,
-            "count": len(items), "partial": len(items) < len(all_items) or first > 0}
-    if os.path.isfile(full_path):
+            "count": len(run_items), "partial": len(items) < len(all_items) or first > 0, "start_frame": region_origin}
+    if os.path.isfile(full_path) and not local_first:
         try:
             from . import h3s_library
             h3s_library.gallery_add(d, h3s_library.final_entry(proj["id"], proj.get("name"), full, results[0].get("poster") if results else None,

@@ -9,7 +9,7 @@ import { uiLocalPoint, uiLocalBounds, uiLocalSize, uiPlaceAtClient } from "./h3s
 // as context), before the first clip (prologue: following context only) and past the end of a shot (extension:
 // preceding context only); both seams of a span are level-locked and rated (h3s_seams.span_seams).
 // Entry points: the «Участок» toggle on the timeline toolbar (drag on the timeline) and the clip menu.
-const SNAP = ["start", "end", "head", "tail", "prompt", "refs", "cards", "seed", "upscale"];
+const SNAP = ["start", "end", "head", "tail", "prompt", "refs", "cards", "seed", "upscale", "keep_audio", "native_edit", "bridge_retry"];
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const rnd = () => Math.floor(Math.random() * 2 ** 31);
 const SEAM_TXT = { ok: T("шов незаметен"), soft: T("лёгкий скачок"), hard: T("резкий шов") };
@@ -90,7 +90,7 @@ export function installRegions(Editor, { C, h, ICON }) {
       if (!C.sceneChains(its).some((c) => c[0] <= start && start < c[1]) && !(w.mode === "bridge" && !w.error)) { this.toast(T("Выделите участок на отрезках таймлайна"), true); this.renderTimeline(); return null; }
       if ((this.p.regions || []).length >= C.MAX_REGIONS) { this.toast(T("Не больше {0} участков", C.MAX_REGIONS), true); return null; }
       const segI = Math.max(0, w.seg ?? C.markerSegment(its, start)), s = this.seg(segI) || {};
-      const rg = { id: C.newId("r"), name: "", start, end, head: -1, tail: -1, prompt: s.prompt || "", refs: [...(s.refs || [])].filter((r) => this.p.assets.find((a) => a.id === r && a.category !== "audio")), seed: rnd(), takes: [], active_take: null };
+      const rg = { id: C.newId("r"), native_edit: true, name: "", start, end, head: -1, tail: -1, prompt: s.prompt || "", refs: [...(s.refs || [])].filter((r) => this.p.assets.find((a) => a.id === r && a.category !== "audio")), seed: rnd(), takes: [], active_take: null };
       this.mutate((p) => { p.regions = p.regions || []; p.regions.push(rg); }, { render: "none" });
       this.selRegion = rg.id;
       this.renderTimeline();
@@ -143,6 +143,32 @@ export function installRegions(Editor, { C, h, ICON }) {
     },
 
     /** Clip menu «↻ Перегенерировать участок»: a range around the clicked frame. */
+    maskedRetake(f) {
+      const id = this.addRegion(Math.max(0, f - 17), f + 17);
+      if (id) {
+        this.updateRegion(id, r => {r.native_edit=true; r.keep_audio=true; r.name=T("Пересъёмка");});
+        this.renderAll();
+      }
+      return id;
+    },
+    replaceScene(i) {
+      const items = this.items(), chain = C.sceneChains(items).find(c => c[2]<=i && i<=c[3]);
+      if (!chain) return;
+      const [start,end,left,right] = chain;
+      const w = C.regionWindow(this.p,{start,end,head:0,tail:0},items);
+      if (w.error || w.a!==start || w.b!==end)
+        return this.toast(w.error || T("Выберите более короткий участок"),true);
+      if (items.slice(left,right+1).some(it=>!this.seg(it.index)?.result?.video || this.isStale(it.index)))
+        return this.toast(T("Сначала восстановите готовые дубли этой сцены"),true);
+      const id=this.addRegion(start,end);
+      if (id) {
+        this.updateRegion(id,r=>{r.native_edit=true; r.keep_audio=true; r.head=0; r.tail=0;
+          r.name=T("Замена сцены {0}–{1}",left+1,right+1);});
+        this.renderAll();
+        this.toast(T("Сцена {0}–{1}. Измените промпт и нажмите «Пересоздать». Звук сохранится.",left+1,right+1));
+      }
+      return id;
+    },
     regionAt(f) { return this.addRegion(Math.max(0, f - 17), f + 17); },
 
     /** Regions are stored in absolute frames; when clips are deleted / resized / reordered they must follow the clip
@@ -309,6 +335,10 @@ export function installRegions(Editor, { C, h, ICON }) {
           const tk = this.regionTake(rg);
           this.openGenMeta({ take: tk.take, region: rg, gallery: { prompt: rg.prompt, seed: rg.seed, kind: "region" } });
         } } : null,
+        rg.active_take ? {label:T("↶ Отменить последний дубль участка"),fn:()=>{
+          const pos=rg.takes.findIndex(t=>t.id===rg.active_take);
+          this.selectRegionTake(id,pos>0?rg.takes[pos-1].id:null);
+        }} : null,
         ...this.upRegionMenuEntries(id),
         this.regionRestorable(rg) ? { label: T("↺ Восстановить входы дубля"), fn: () => this.restoreRegionTake(id) } : null,
         { label: kn === "bridge" || kn === "prologue" ? T("✕ Убрать заполнение") : T("✕ Удалить участок"), fn: () => this.deleteRegion(id), danger: true,
@@ -321,6 +351,8 @@ export function installRegions(Editor, { C, h, ICON }) {
       return T("Участок {0}: шов в {1} — {2} (×{3})", this.regionNo(rg.id), sd === "head" ? T("начале") : T("конце"), SEAM_TXT[sq.verdict] || sq.verdict, sq.ratio)
         + (sq.raw ? T("\nбез выравнивания яркости и цвета: {0} (×{1})", SEAM_TXT[sq.raw.verdict] || "", sq.raw.ratio) : "")
         + (sq.audio ? T("\nзвук: скачок {0} дБ{1}", sq.audio.db, sq.audio.warn ? T(" — заметный") : "") : "")
+        + (sq.quality ? "\nFreeze: "+sq.quality.freeze_ms+" ms; sharpness ×"+(sq.quality.sharpness_ratio??"—") : "")
+        + (sq.audio?.quality ? "\nClick ×"+(sq.audio.quality.click_ratio??"—")+"; HF ×"+(sq.audio.quality.high_band_ratio??"—") : "")
         + (sq.verdict !== "ok" ? T("\n«↻ Пересоздать» (новый сид) может дать ровнее") : "");
     },
     /** ↺: the inputs the active take was made with (start/end, context, prompt, refs, seed). */
@@ -330,7 +362,7 @@ export function installRegions(Editor, { C, h, ICON }) {
     },
     restoreRegionTake(id) {
       const rg = this.region(id), tk = rg && this.regionTake(rg); if (!tk?.take.snap) return;
-      this.updateRegion(id, (r) => Object.assign(r, clone(tk.take.snap)), { render: "none" });
+      this.updateRegion(id, (r) => Object.assign(r, {keep_audio:false,native_edit:false,bridge_retry:false}, clone(tk.take.snap)), { render: "none" });
       this.renderAll();
       const t2 = this.regionTake(this.region(id));
       this.toast(t2?.fresh ? T("Участок {0}: входы дубля восстановлены — дубль снова применён", this.regionNo(id)) : T("Входы участка восстановлены, но изменились клипы или настройки под ним — пересоздайте"), !t2?.fresh);
@@ -364,6 +396,16 @@ export function installRegions(Editor, { C, h, ICON }) {
         this.peButton(() => { const r = (this.p.regions || []).find((x) => x.id === rg.id) || rg;
           return { title: T("Промпт участка {0}", this.regionNo(rg.id)), value: r.prompt ?? "", ctx: { kind: "region", region: r }, placeholder: ta.placeholder,
             apply: (t) => { this.updateRegion(rg.id, (x) => { x.prompt = t; }); this.renderTimeline(); } }; })), ta));
+      const nativeBox=h("input",{type:"checkbox",checked:rg.native_edit===true,disabled:busy});
+      nativeBox.onchange=()=>this.updateRegion(rg.id,r=>{r.native_edit=nativeBox.checked;});
+      pop.append(h("label",{class:"h3l-note",title:T("Использовать латенты из кэша. При несовпадении сетки или формата останется обычный режим.")},
+        nativeBox," ",T("Отдельный дубль из кэша (Native Bridge)")));
+      const retryBox=h("input",{type:"checkbox",checked:rg.bridge_retry===true,disabled:busy||!rg.native_edit});
+      retryBox.onchange=()=>this.updateRegion(rg.id,r=>{r.bridge_retry=retryBox.checked;});
+      pop.append(h("label",{class:"h3l-note",title:T("Только Native Bridge с двумя границами: одна дополнительная попытка при резком шве, сохраняется лучший результат. Может понадобиться больше времени.")},retryBox," ",T("Повторить неудачный AI Bridge (один раз)")));
+      const keepAudio = h("input", {type:"checkbox", checked:rg.keep_audio === true, disabled:busy});
+      keepAudio.onchange = () => this.updateRegion(rg.id, r => {r.keep_audio=keepAudio.checked;});
+      pop.append(h("label", {class:"h3l-note", title:T("Перегенерировать только видео, не заменяя исходный звук в итоговой сборке")}, keepAudio, " ", T("Retake: сохранить исходный звук")));
       // references
       const refs = h("div", { class: "refs" });
       for (const id of rg.refs) {
@@ -460,7 +502,7 @@ export function installRegions(Editor, { C, h, ICON }) {
     selectRegionTake(id, tid) {
       const rg = this.region(id); if (!rg) return;
       const t = tid ? (rg.takes || []).find((x) => x.id === tid) : null;
-      this.updateRegion(id, (r) => { if (t) Object.assign(r, clone(t.snap || {})); r.active_take = t ? t.id : null; }, { render: "none" });
+      this.updateRegion(id, (r) => { if (t) Object.assign(r, {keep_audio:false,native_edit:false,bridge_retry:false}, clone(t.snap || {})); r.active_take = t ? t.id : null; }, { render: "none" });
       this.renderAll();
       this.toast(t ? T("Участок {0}: дубль {1}", this.regionNo(id), (rg.takes.findIndex((x) => x.id === tid)) + 1) : T("Участок {0}: оригинал", this.regionNo(id)));
     },
@@ -477,7 +519,7 @@ export function installRegions(Editor, { C, h, ICON }) {
       const rg = (this.p.regions || []).find((r) => r.id === id); if (!rg || !res?.key) return;
       rg.takes = Array.isArray(rg.takes) ? rg.takes : [];
       let t = rg.takes.find((x) => x.key === res.key);
-      const snap = {}; for (const k of SNAP) snap[k] = clone(rg[k]);
+      const snap = {}; for (const k of SNAP) snap[k] = clone(rg[k] ?? (k === "native_edit" ? false : null));
       if (!t) {
         t = { id: C.newId("t"), key: res.key, sig: sig || C.regionSig(this.p, rg), seed: res.seed, created: res.created || Math.floor(Date.now() / 1000), snap, result: { ...res } };
         rg.takes.push(t);

@@ -466,7 +466,9 @@ def _refs(obj, acc):
     """Every {filename|file, subfolder, type} reference in a project."""
     if isinstance(obj, dict):
         fn = obj.get("filename") or obj.get("file")
-        if isinstance(fn, str) and fn and obj.get("type", "input") in ("input", "output") and isinstance(obj.get("subfolder", ""), str):
+        is_lora = ("file" in obj and "filename" not in obj and "type" not in obj
+                   and "subfolder" not in obj and "on" in obj and "sm" in obj and "sc" in obj)
+        if not is_lora and isinstance(fn, str) and fn and obj.get("type", "input") in ("input", "output") and isinstance(obj.get("subfolder", ""), str):
             acc.add((obj.get("type") or "input", obj.get("subfolder") or "", fn))
         for v in obj.values():
             _refs(v, acc)

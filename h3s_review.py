@@ -110,6 +110,10 @@ def static_issues(plan, prompts, refs, song, director=None):
         if i and S.visual_action_key(S._section_body(prompt, "detailed_description:")) == S.visual_action_key(
                 S._section_body(prompts[i-1], "detailed_description:")):
             issues.append(_issue(i, "story", "Identical adjacent action; review deliberate repetition.", "warning"))
+    from .h3s_studio15 import continuity_issues
+    for i, code, message in continuity_issues(plan, prompts, song=bool(song)):
+        issues.append(_issue(i, "timing" if code.startswith("dialogue_") else "continuity", message,
+                             "critical" if code=="dialogue_crosses_boundary" else "warning"))
     return issues
 
 

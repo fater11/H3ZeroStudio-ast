@@ -4,6 +4,19 @@
 import { T } from "./h3s_i18n.js";
 import { recall as recallAssistant } from "./h3s_assist_conn.js";
 
+// Show explicit director changes only. Inherited cues stay on the preceding shots.
+export function seriesStageNotes(beat) {
+  const cue = beat?.staging;
+  if (!cue) return "";
+  const parts = [cue.place, cue.layout, cue.shot, cue.move];
+  for (const [field, label] of [["positions", "\u041f\u043e\u0437\u0438\u0446\u0438\u044f"], ["outfits", "\u041a\u043e\u0441\u0442\u044e\u043c"]]) {
+    for (const [id, value] of Object.entries(cue[field] || {})) {
+      if (typeof value === "string") parts.push(T(label)+" #"+id+" "+value);
+    }
+  }
+  return parts.filter(v => typeof v === "string" && v.trim()).join(" \u00b7 ");
+}
+
 const CSS_ID = "h3l-series-css";
 // Ассеты-картинки в проекте не имеют категории "image": они делятся на character / location / other
 // (h3s_core.ASSET_CATEGORIES). Всё, что не звук и не видео, — картинка.
@@ -217,7 +230,7 @@ export function installSeries(Editor, { C, h, ICON }) {
       try {
         const key=this.srDraftKey();
         if(!key)return;
-        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","asrEngine","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewMode","reviewContext"];
+        const fields=["idea","seconds","width","height","beats","overlap","cutEvery","refIds","refRoles","cardIds","cardSnaps","songId","lyrics","vocalLang","asrEngine","detectedLang","splitMode","minPause","linkMode","words","activity","rhythm","manualBreaks","style","sound","extra","useLlm","plan","written","shot","used","adaptive","seamFilter","seamsCollapsed","writerPending","writerContext","planContext","waveZoom","writerProfile","protectSeamFace","director","directorKey","directorWarning","directorPartial","directorPartialKey","writerFailures","reviewAuto","reviewFix","reviewCycles","reviewModel","reviewMode","reviewContext","storyLocks","storyDirtyBeats"];
         const draft={};
         for(const k of fields)if(st[k]!==undefined)draft[k]=st[k];
         const raw=JSON.stringify(draft);
@@ -513,6 +526,10 @@ export function installSeries(Editor, { C, h, ICON }) {
         field(T("Стиль"), input(st.style, (v) => { st.style = v; })),
         field(T("Звук сцены"), input(st.sound, (v) => { st.sound = v; })),
         field(T("Дополнительно"), input(st.extra, (v) => { st.extra = v; })),
+        this.p.story_bible?.text ? h("button",{disabled:!!st.writeBusy,onclick:()=>{
+          const bible="User-approved story bible (stable facts, not new dialogue): "+this.p.story_bible.text;
+          if(!st.extra.includes(bible)){st.extra=[st.extra,bible].filter(Boolean).join("\n");this.srSaveDraft();this.srRender();}
+        }},T("Добавить Story Bible проекта в указания режиссёру")):null,
         field(T("\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u043f\u0438\u0441\u0430\u0442\u0435\u043b\u044f"),h("select",{value:st.writerProfile||"auto",disabled:!!st.writeBusy,onchange:e=>{st.writerProfile=e.target.value;st.director=null;st.directorKey=null;this.srSaveDraft();this.srRender();}},
           ...[["auto",T("\u0410\u0432\u0442\u043e")],["music",T("\u041c\u0443\u0437\u044b\u043a\u0430\u043b\u044c\u043d\u044b\u0439 \u043a\u043b\u0438\u043f")],["film",T("\u041a\u0438\u043d\u043e")],["advertising",T("\u0420\u0435\u043a\u043b\u0430\u043c\u0430")],["dialogue",T("\u0414\u0438\u0430\u043b\u043e\u0433")],["ambient",T("\u0410\u0442\u043c\u043e\u0441\u0444\u0435\u0440\u043d\u043e\u0435 \u0432\u0438\u0434\u0435\u043e")],["viral",T("\u0412\u0438\u0440\u0443\u0441\u043d\u043e\u0435 \u0432\u0438\u0434\u0435\u043e")]].map(([value,label])=>h("option",{value,selected:value===(st.writerProfile||"auto")},label)))),
         songAsset ? field(T("Скрывать лицо на проблемных стыках"), h("input", {type:"checkbox", checked:st.protectSeamFace===true, disabled:!!(st.writeBusy||st.wordBusy||st.audioPreparing||st.projectBusy), title:T("При отключении лицо и губы могут оставаться в кадре. Предупреждения о разрыве слов сохраняются."), onchange:e=>{st.protectSeamFace=e.target.checked;st.director=null;st.directorKey=null;st.directorPartial=null;st.directorPartialKey=null;if(st.plan&&!st.planContext)st.planContext="stale";if(st.written&&!st.writerContext)st.writerContext="stale";this.srSaveDraft();this.srRender();}})) : null,
@@ -558,7 +575,9 @@ export function installSeries(Editor, { C, h, ICON }) {
           return el;
         })() : null,
         ...(st.director?[h("details",null,h("summary",null,T("\u0420\u0435\u0436\u0438\u0441\u0441\u0451\u0440\u0441\u043a\u0438\u0439 \u043f\u043b\u0430\u043d")),h("div",{class:"rep"},st.director.bible),
-          ...st.director.beats.map(b=>h("div",{class:"rep"},(b.index+1)+". "+b.goal+" / "+b.handoff)))]:[]),
+          ...st.director.beats.map(b=>h("div",{class:"rep"},(b.index+1)+". "+b.goal+" / "+b.handoff, b.staging ? h("div",{class:"muted"},seriesStageNotes(b)) : null,
+            h("button",{disabled:!!st.writeBusy,onclick:()=>this.srLockBeat(b.index)},T(this.srLockedBeats(st).some(x=>x.index===b.index)?"🔒 Изменить цель":"Зафиксировать цель")),
+            this.srLockedBeats(st).some(x=>x.index===b.index)?h("button",{disabled:!!st.writeBusy,onclick:()=>this.srUnlockBeat(b.index)},T("Снять фиксацию")):null)))]:[]),
         ...(st.directorWarning?[h("div",{class:"rep err"},st.directorWarning)]:[]),
         ...(st.written?.segments?.some(s=>s?.writer_metrics)?[h("details",null,h("summary",null,T("\u0421\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043a\u0430 \u043f\u0438\u0441\u0430\u0442\u0435\u043b\u044f")),
           h("div",{class:"rep"},this.srWriterStats(st)),
@@ -958,6 +977,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         const nextPlan=await this.host.call("/h3lab/series/plan",payload);
         if(this.srState!==st)return;
         st.plan=nextPlan;
+        if(st.storyLocks&&st.storyLocks.key!==this.srStoryLockKey(st)){st.storyLocks=null;st.storyDirtyBeats=[];}
         st.planContext=JSON.stringify(payload);
         st.written=st.writerContext===context?this.srReusePrompts(oldPlan,nextPlan,oldWritten):null;
         if(oldPlan&&JSON.stringify(oldPlan.beats)!==JSON.stringify(nextPlan.beats))st.writerFailures={};
@@ -1057,6 +1077,36 @@ export function installSeries(Editor, { C, h, ICON }) {
       return T("\u0421 \u043f\u0435\u0440\u0432\u043e\u0439 \u043f\u043e\u043f\u044b\u0442\u043a\u0438: {0}/{1}; \u043e\u0448\u0438\u0431\u043e\u043a: {2}",first,rows.length+failures,failures);
     },
 
+    srStoryLockKey(st=this.srState){
+      return JSON.stringify([st.idea,st.plan?.beats?.map(b=>[b.index,b.frames,b.link,b.overlap,b.start_frame])]);
+    },
+    srLockedBeats(st=this.srState){
+      return st.storyLocks?.key===this.srStoryLockKey(st)?(st.storyLocks.rows||[]):[];
+    },
+    srLockBeat(i){
+      const st=this.srState,b=st.director?.beats?.[i];if(!b||st.writeBusy)return;
+      const goal=window.prompt(T("Фиксированная цель отрезка"),b.goal);if(goal===null)return;
+      const handoff=window.prompt(T("Фиксированное конечное состояние"),b.handoff);if(handoff===null)return;
+      if(!goal.trim()||!handoff.trim()||goal.length>1200||handoff.length>1200)return this.toast(T("Заполните цель и конец (до 1200 символов)"),true);
+      const row={index:i,goal:goal.trim(),handoff:handoff.trim(),...(goal.trim()===b.goal&&handoff.trim()===b.handoff&&b.staging?{staging:b.staging}:{})};
+      const rows=this.srLockedBeats(st).filter(x=>x.index!==i).concat(row);
+      st.storyLocks={key:this.srStoryLockKey(st),rows};
+      st.director.beats[i]=row;
+      // Do not delete existing prompts or takes. Mark the changed chain for explicit rewriting.
+      if(row.goal!==b.goal||row.handoff!==b.handoff){
+        const dirty=new Set(st.storyDirtyBeats||[]);for(let j=i;j<st.plan.beats.length;j++){
+          if(j>i&&st.plan.beats[j].link!=="extend")break;
+          if(st.written?.segments?.[j]?.prompt)dirty.add(j);
+        }st.storyDirtyBeats=[...dirty];st.reviewContext=null;
+      }
+      st.report=T("Цель зафиксирована. Изменённые промпты необходимо переписать перед созданием проекта.");
+      this.srSaveDraft(st);this.srRender();
+    },
+    srUnlockBeat(i){
+      const st=this.srState;if(st.writeBusy)return;
+      st.storyLocks={key:this.srStoryLockKey(st),rows:this.srLockedBeats(st).filter(x=>x.index!==i)};
+      this.srSaveDraft(st);this.srRender();
+    },
     srDirectorKey(st=this.srState) {
       return JSON.stringify(["visual-contract-v1",this.srPromptContext(st),st.writerProfile||"auto",st.plan?.beats]);
     },
@@ -1072,7 +1122,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         style:st.style,extra:st.extra,song:this.srSong()||undefined,use_llm:true,allow_fallback:false,ref_notes:this.srNotes(0),attachments:this.srReferenceAttachments(0),word_timestamps:st.words||[],
         prior:(st.written?.segments||[]).filter(s=>s?.prompt).map(s=>({index:s.index,state:s.scene_state||{},summary:s.prompt.slice(0,900)})),
         api_base:cfg.api_base,api_key:cfg.api_key,api_model:cfg.api_model,temperature:cfg.temperature,
-        director_resume:st.directorPartial||undefined,
+        director_resume:st.directorPartial||undefined,locked_beats:this.srLockedBeats(st),
         stream_timeout:Math.min(180,Math.max(30,Number(cfg.stream_timeout)||120))};
       try{
         const d=await this.srWriterRequest(body,st);
@@ -1143,6 +1193,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         seg.writer_metrics.prior_failed_jobs=Number(failed?.cycles||(failed?1:0));
       }
       st.written.segments[k] = seg;
+      if(st.storyDirtyBeats)st.storyDirtyBeats=st.storyDirtyBeats.filter(i=>i!==k);
       if(st.writerFailures)delete st.writerFailures[k];
       st.written.title = st.written.title || d.written.title || "";
       st.written.logline = st.written.logline || d.written.logline || "";
@@ -1200,6 +1251,7 @@ export function installSeries(Editor, { C, h, ICON }) {
 
     async srReview(st=this.srState,cfg=recallAssistant((this.p.assistant||{}).cfg||{}).cfg) {
       if(!st?.plan||!st.written||!st.plan.beats.every(b=>String(st.written.segments[b.index]?.prompt||"").trim()))return false;
+      if(st.storyDirtyBeats?.length){st.report=T("Сначала перепишите промпты, изменённые фиксированной целью.");this.srStatus();return false;}
       const context=this.srReviewKey(st);
       const plan=st.plan;
       const model=String(st.reviewModel||cfg.api_model||"").trim();
@@ -1255,13 +1307,13 @@ export function installSeries(Editor, { C, h, ICON }) {
         st.written ||= {segments: [], title: "", logline: ""};
         st.firstError = ""; st.allAtOnce = false;
         const blocked=[];
-        if(st.written.segments.filter(x=>x?.prompt).length<n && (await this.srEnsureDirector(st,cfg))===false)return;
+        if((st.written.segments.filter(x=>x?.prompt).length<n || st.storyDirtyBeats?.length) && (await this.srEnsureDirector(st,cfg))===false)return;
         if(st.writeStop||this.srState!==st||st.plan!==plan)return;
         render();
         for (let k = 0; k < n; k++) {
           if (st.writeStop || this.srState !== st || st.plan !== plan) break;
-          if (String(st.written.segments[k]?.prompt || "").trim()) continue;
-          if(k>0&&plan.beats[k].link==="extend"&&!String(st.written.segments[k-1]?.prompt||"").trim()){
+          if (String(st.written.segments[k]?.prompt || "").trim()&&!(st.storyDirtyBeats||[]).includes(k)) continue;
+          if(k>0&&plan.beats[k].link==="extend"&&(!String(st.written.segments[k-1]?.prompt||"").trim()||(st.storyDirtyBeats||[]).includes(k-1))){
             blocked.push(k+1);continue;
           }
           st.report = "LLM: " + (k + 1) + "/" + n;
@@ -1294,7 +1346,7 @@ export function installSeries(Editor, { C, h, ICON }) {
             +(st.firstError?" | "+st.firstError:"");
         }else st.report = (st.writeStop ? "Stopped: " : "Prompts: ") + st.doneCount + "/" + n;
         st.project = null;
-        if(st.reviewAuto===true&&!st.writeStop&&this.srState===st&&st.plan===plan&&st.doneCount===n)
+        if(st.reviewAuto===true&&!st.writeStop&&this.srState===st&&st.plan===plan&&st.doneCount===n&&!st.storyDirtyBeats?.length)
           await this.srReview(st,cfg);
       } finally {
         st.writeBusy = false;
@@ -1305,6 +1357,7 @@ export function installSeries(Editor, { C, h, ICON }) {
     async srRewrite() {
       const st = this.srState, k = st.shot;
       if (!st.plan || !st.written || st.writeBusy || st.wordBusy || st.audioPreparing) return;
+      if(k>0&&st.plan.beats[k]?.link==="extend"&&(st.storyDirtyBeats||[]).includes(k-1)){this.toast(T("Сначала перепишите предыдущий изменённый отрезок"),true);return;}
       st.writeStop=false;
       st.writeBusy = true;
       st.report = "LLM: " + (k+1) + "/" + st.plan.beats.length;
@@ -1332,6 +1385,7 @@ export function installSeries(Editor, { C, h, ICON }) {
         st.report=T("\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u0441\u0435\u0440\u0438\u0438 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041e\u0431\u043d\u043e\u0432\u0438\u0442\u0435 \u043f\u043b\u0430\u043d \u0438 \u043f\u0440\u043e\u043c\u0442\u044b.");
         this.srRender();return;
       }
+      if(st.storyDirtyBeats?.length){st.report=T("Перепишите промпты после изменения зафиксированной цели: ")+st.storyDirtyBeats.map(i=>i+1).join(", ");this.srRender();return;}
       const missing = st.plan.beats.filter(b => !String(st.written?.segments?.[b.index]?.prompt || "").trim());
       if (missing.length) { st.report = "Missing prompts: "+missing.map(b=>b.index+1).join(", "); this.srRender(); return; }
       st.projectBusy = true;

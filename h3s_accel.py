@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import math
 import os
 import sys
 
@@ -47,6 +48,9 @@ DEFAULT_ACCEL = {
     "sparse_method": "vsa",    # "vsa" = cheap block selection; "sla" = learned selection (Triton)
     "sparse_start": 0.0,       # share of the schedule that stays dense before sparsity starts
     "veda": False,
+    "hourglass": False,
+    "hourglass_auto": False,
+    "hourglass_audio": 2,
     "veda_predictor": "",     # "" = first models/veda/*.safetensors
     "veda_generated_sparsity": "32",
     "veda_reference_sparsity": "32",
@@ -55,6 +59,10 @@ DEFAULT_ACCEL = {
     "veda_verbose": False,
     "teacache": False,
     "teacache_thresh": 0.15,
+    "forecastcache": False,
+    "forecast_threshold": 0.15,
+    "forecast_max_skip": 1,
+    "forecast_scope": "low",  # draft or Luna low only; single = explicit whole ordinary single-pass test
     "compile": False,
     "compile_backend": "inductor",
     "spark": False,             # Spark-H3 block-sparse attention (replaces VSA/Veda this run)
@@ -296,6 +304,18 @@ def _apply_sparse(model, accel):
     return out[0] if isinstance(out, (tuple, list)) else out
 
 
+HOURGLASS_REF2VA_PREDICTOR = "minimax_h3_r2va_veda_preview_fp8.safetensors"
+
+
+def _hourglass_class():
+    """Use installed Hourglass node rather than duplicating compression logic."""
+    try:
+        import nodes
+        return getattr(nodes, "NODE_CLASS_MAPPINGS", {}).get("MiniMaxH3TokenHourglass")
+    except (ImportError, AttributeError):
+        return None
+
+
 def capabilities():
     """Runtime availability for the Settings UI and apply()."""
     veda = _import_veda() is not None
@@ -314,8 +334,10 @@ def capabilities():
         "flash": flash,
         "pytorch": _registered("pytorch"),
         "veda": veda,
+        "hourglass": _hourglass_class() is not None,
         "veda_predictors": preds,
         "teacache": tea,
+        "forecastcache": _forecast_class() is not None,
         "compile": _compile_available(),
         "attention_backends": [b for b in ATTENTION_BACKENDS
                                if b == "pytorch" or (b == "kitchen" and kitchen)
@@ -347,6 +369,11 @@ def normalize_accel(raw):
     out["sparse_start"] = round(max(0.0, min(1.0, start)), 3)
     out["veda"] = bool(raw.get("veda", False))
     out["veda_predictor"] = str(raw.get("veda_predictor") or "")[:300]
+    out["hourglass"] = bool(raw.get("hourglass", False))
+    out["hourglass_auto"] = raw.get("hourglass_auto") is True
+    out["hourglass_audio"] = 0 if str(raw.get("hourglass_audio", 2)) in ("0", "0.0") else 2
+    if out["hourglass"] and out["veda"] and not out["veda_predictor"]:
+        out["veda_predictor"] = HOURGLASS_REF2VA_PREDICTOR
     for k in ("veda_generated_sparsity","veda_reference_sparsity","veda_full_attention_layers","veda_full_attention_steps"):
         value=raw.get(k)
         out[k]=str(DEFAULT_ACCEL[k] if value is None else value).strip()[:300]
@@ -357,6 +384,20 @@ def normalize_accel(raw):
     except (TypeError, ValueError):
         thr = 0.15
     out["teacache_thresh"] = round(max(0.05, min(0.5, thr)), 3)
+    out["forecastcache"] = bool(raw.get("forecastcache", False))
+    try:
+        ft = float(raw.get("forecast_threshold", 0.15))
+    except (TypeError, ValueError):
+        ft = 0.15
+    if not math.isfinite(ft):
+        ft = 0.15
+    out["forecast_threshold"] = round(max(0.05, min(0.30, ft)), 3)
+    try:
+        fs = int(float(raw.get("forecast_max_skip", 1)))
+    except (TypeError, ValueError, OverflowError):
+        fs = 1
+    out["forecast_max_skip"] = max(1, min(2, fs))
+    out["forecast_scope"] = "single" if raw.get("forecast_scope") == "single" else "low"
     out["spark"] = bool(raw.get("spark", False))
     mode = str(raw.get("spark_mode") or "fidelity").lower().strip()
     out["spark_mode"] = mode if mode in SPARK_MODES else "fidelity"
@@ -377,10 +418,52 @@ def normalize_accel(raw):
     return out
 
 
+def hourglass_mode_conflict(settings):
+    s = settings or {}
+    return bool(s.get("final_mode") == "luna" or any(s.get(k) for k in (
+        "piflow_steps", "codecopsd_enabled", "ultraframe_mode", "segmented_refine",
+        "chain_tiled", "motion_sparse_after", "_pass2_external")))
+
+
+def resolve_auto_profile(settings, caps=None):
+    """New-project policy only: choose actual patches without changing canvas/CFG.
+    Keep the auto marker across editing; manual requests retain their strict rules.
+    Runtime capability loss must not reuse a cache for a different accelerator.
+    """
+    s = settings or {}
+    a = normalize_accel(s.get("accel"))
+    if not a["hourglass_auto"]:
+        return a
+    a.update(attention="kitchen", sparse=False, spark=False, teacache=False,
+             forecastcache=False, compile=False, veda=False, hourglass=False,
+             hourglass_audio=2, veda_predictor=HOURGLASS_REF2VA_PREDICTOR,
+             veda_generated_sparsity="32", veda_reference_sparsity="32",
+             veda_full_attention_layers="0,1,49", veda_full_attention_steps="",
+             veda_verbose=True)
+    if caps is not None and not caps.get("kitchen"):
+        raise RuntimeError("Automatic Ref2VA acceleration requires Kitchen INT8; select another mode explicitly.")
+    if hourglass_mode_conflict(s):
+        return a
+    from . import h3s_core as core
+    kind = "draft" if s.get("quality") == "draft" or s.get("final_mode") == "refine" else "full"
+    w, h = core.work_resolution(s, kind)
+    cfg = (s.get("draft_cfg") if kind == "draft" else 0) or s.get("cfg", 1.0)
+    a["veda"] = True
+    a["hourglass"] = w % 64 == 0 and h % 64 == 0 and abs(float(cfg) - 1.0) <= 1e-6
+    if caps is not None:
+        if not caps.get("veda") or HOURGLASS_REF2VA_PREDICTOR not in caps.get("veda_predictors", []):
+            log("Automatic profile: Ref2VA VEDA unavailable; Kitchen only for this run")
+            a.update(hourglass_auto=False, hourglass=False, veda=False)
+        elif a["hourglass"] and not caps.get("hourglass"):
+            log("Automatic profile: Hourglass unavailable; Kitchen + VEDA for this run")
+            a.update(hourglass_auto=False, hourglass=False)
+    return a
+
+
 def accel_key(settings):
     """Requested patches that can affect a take; empty tuple means Kitchen-only."""
     s = settings or {}
-    a = normalize_accel(s.get("accel"))
+    a = resolve_auto_profile(s)
     key = []
     if a["attention"] != "kitchen":
         key.append(("attention", a["attention"]))
@@ -394,8 +477,12 @@ def accel_key(settings):
             key.append(("sparse", a["sparse_method"], a["sparse_keep"], a["sparse_start"]))
         if a["veda"]:
             key.append(("veda", a["veda_predictor"], a["veda_generated_sparsity"], a["veda_reference_sparsity"], a["veda_full_attention_layers"], a["veda_full_attention_steps"], a["veda_verbose"]))
+    if a["hourglass"]:
+        key.append(("hourglass_v2", a["hourglass_audio"]))
     if a["teacache"]:
         key.append(("teacache", a["teacache_thresh"]))
+    if a["forecastcache"]:
+        key.append(("forecastcache_v1", a["forecast_threshold"], a["forecast_max_skip"], a["forecast_scope"]))
     if a["compile"]:
         key.append(("compile", a["compile_backend"]))
     return tuple(key)
@@ -573,9 +660,65 @@ def _apply_veda(model, accel):
         dense_steps=indices("veda_full_attention_steps",999),
         verbose=accel["veda_verbose"])
     patched, _patch = comfy_patch.apply(model, bundle, settings, None)
+    # Tested stack uses VEDA's own layout fallback after token compression.
+    # Preserve the Studio outer guard for every legacy VEDA-only run.
+    if accel["hourglass"]:
+        return patched
     # outer dense-fallback guard (min_tokens / dtype / kernel errors)
     min_tok = int(original_accel.get("veda_min_tokens") or VEDA_MIN_TOKENS)
     return _wrap_veda_dense_fallback(patched, min_tokens=min_tok)
+
+
+def _forecast_class():
+    """Native ComfyUI 0.50 node. Do not depend on third-party or reimplement its prediction."""
+    try:
+        from comfy_extras.nodes_easycache import ForecastCacheNode
+        return ForecastCacheNode
+    except (ImportError, AttributeError):
+        return None
+
+
+def forecast_stage(settings, stage):
+    a = normalize_accel((settings or {}).get("accel"))
+    stages = ("draft", "luna_low") if a["forecast_scope"] == "low" else ("single",)
+    return a["forecastcache"] and stage in stages
+
+
+def apply_forecast(model, settings, stage, steps, logger=None):
+    """Apply only to a fresh sampling-stage clone, never to the shared resolver or high pass."""
+    if not forecast_stage(settings, stage):
+        return model
+    a = normalize_accel(settings.get("accel"))
+    if a["attention"] != "kitchen" or not _kitchen_ok():
+        raise ValueError("ForecastCache requires the Kitchen attention backend (no SDPA fallback).")
+    conflict = [k for k in ("teacache", "veda", "spark", "sparse", "compile", "hourglass") if a[k]]
+    if settings.get("codecopsd_enabled"):
+        conflict.append("CodecOPSD")
+    if settings.get("piflow_steps"):
+        conflict.append("pi-H3")
+    if conflict:
+        raise ValueError("ForecastCache clean A/B: disable " + ", ".join(conflict))
+    opts = (getattr(model, "model_options", {}) or {}).get("transformer_options", {}) or {}
+    if any(k in opts for k in ("easycache", "forecast_cache", "teacache", "lazycache", "spectrum_cache")):
+        raise ValueError("ForecastCache cannot be stacked with an externally patched diffusion cache.")
+    if int(steps) < 4:
+        raise ValueError("ForecastCache needs at least four sampler steps (three computed observations).")
+    cls = _forecast_class()
+    if cls is None:
+        raise RuntimeError("ForecastCache is unavailable; ComfyUI >= 0.50 required.")
+    # Native node clones the incoming model and resets its holder for each sample.
+    attn = _attn_mod()
+    kitchen = attn.get_attention_function("comfy_kitchen_int8", None) if attn is not None else None
+    if kitchen is None:
+        raise RuntimeError("ForecastCache requires the installed Kitchen attention function.")
+    patched = cls.execute(model, reuse_threshold=a["forecast_threshold"],
+                          start_percent=0.15, end_percent=0.9,
+                          max_skip=a["forecast_max_skip"])[0]
+    # Explicitly reinstall the known Kitchen function on this isolated clone.
+    # Do not inherit the resolver's optional fallback if it was unable to patch.
+    patched.set_model_optimized_attention(kitchen)
+    (logger or log)(f"  ForecastCache {stage}: threshold={a['forecast_threshold']}, max_skip={a['forecast_max_skip']}; high/refine never patched")
+    return patched
 
 
 def _apply_teacache(model, accel):
@@ -596,6 +739,66 @@ def _apply_compile(model, accel):
     return m
 
 
+def validate_hourglass(settings, caps=None, *, width=None, height=None, cfg=None):
+    """Fail closed for the opt-in profile; never silently relabel a dense run."""
+    s = settings or {}
+    a = normalize_accel(s.get("accel"))
+    if not a["hourglass"]:
+        return a
+    caps = capabilities() if caps is None else caps
+    conflicts = [k for k in ("sparse", "spark", "teacache", "forecastcache", "compile") if a[k]]
+    conflicts += [k for k in ("piflow_steps", "codecopsd_enabled", "ultraframe_mode",
+                              "segmented_refine", "chain_tiled", "motion_sparse_after",
+                              "_pass2_external") if s.get(k)]
+    if s.get("final_mode") == "luna":
+        conflicts.append("luna")
+    if conflicts:
+        raise ValueError("Hourglass: incompatible settings: " + ", ".join(conflicts))
+    if a["attention"] != "kitchen" or not caps.get("kitchen"):
+        raise ValueError("Hourglass requires Kitchen INT8 attention; no SDPA fallback.")
+    if not caps.get("hourglass"):
+        raise RuntimeError("Hourglass node unavailable. Install ComfyUI-H3-Hourglass and restart ComfyUI.")
+    if a["veda"] and (not caps.get("veda") or
+                      a["veda_predictor"] != HOURGLASS_REF2VA_PREDICTOR or
+                      a["veda_predictor"] not in caps.get("veda_predictors", [])):
+        raise ValueError("Hourglass + VEDA requires the tested Ref2VA predictor: " + HOURGLASS_REF2VA_PREDICTOR)
+    if not a["hourglass_auto"] and width is not None and height is not None and (width % 64 or height % 64):
+        raise ValueError(f"Hourglass: {width}x{height} is not aligned to 64 pixels; adjust this pass canvas.")
+    if not a["hourglass_auto"] and cfg is not None and abs(float(cfg) - 1.0) > 1e-6:
+        raise ValueError("Hourglass profile requires CFG=1 in each sampling pass.")
+    return a
+
+
+def apply_hourglass_stage(model, settings, stage, width, height, cfg, *, masked=False):
+    """Fresh, stateful Hourglass wrapper for a sampling pass, after shift and VEDA."""
+    a = normalize_accel((settings or {}).get("accel"))
+    if not a["hourglass"]:
+        return model
+    a = validate_hourglass(settings, width=width, height=height, cfg=cfg)
+    if masked:
+        log(f"Hourglass stage={stage} bypass: A/V mask or locked continuation; "
+            f"preserving mask, backend=Kitchen veda={a['veda']}")
+        return model
+    if a["hourglass_auto"] and (width % 64 or height % 64 or abs(float(cfg) - 1.0) > 1e-6):
+        log(f"Hourglass stage={stage} bypass: auto geometry/CFG {width}x{height}, {cfg}; "
+            f"backend=Kitchen veda={a['veda']}")
+        return model
+    cls = _hourglass_class()
+    if cls is None:
+        raise RuntimeError("Hourglass node disappeared")
+    patched = cls().patch(
+        model, first_blocks=6, last_blocks=14, start_sigma=1.0, end_sigma=0.0,
+        keep_norm=False, detail_percent=0.0, face_percent=9.0, native_every=0,
+        size_bias=0.0, light_blocks=0, adaptive_percent=16.0, hierarchical=True,
+        preserve_audio=a["hourglass_audio"], temporal_protection=0.2,
+        temporal_consistency=0.3, dynamic=False, early_exit=False, live_metrics=False)
+    if not isinstance(patched, (tuple, list)) or not patched or patched[0] is None or patched[0] is model:
+        raise RuntimeError("Hourglass did not return a freshly patched model")
+    log(f"Hourglass stage={stage} canvas={width}x{height} audio={a['hourglass_audio']} "
+        f"backend=Kitchen veda={a['veda']}")
+    return patched[0]
+
+
 def apply(model, settings):
     """Clone `model` and apply the project's accel settings. Returns the (possibly same) model.
     Failures of optional patches are logged and skipped so a run still proceeds."""
@@ -603,6 +806,18 @@ def apply(model, settings):
         return None
     accel = normalize_accel((settings or {}).get("accel"))
     caps = capabilities()
+    if accel["hourglass"]:
+        validate_hourglass(settings, caps)
+        fn, used_name = _pick_attention_fn("kitchen", caps)
+        if fn is None or used_name != "kitchen":
+            raise RuntimeError("Hourglass: Kitchen INT8 attention is unavailable.")
+        model = model.clone()
+        model.set_model_optimized_attention(fn)
+        if accel["veda"]:
+            model = _apply_veda(model, accel)
+        log("applied: Kitchen" + (", VEDA Ref2VA" if accel["veda"] else "") +
+            "; Hourglass will be attached fresh per sampling stage")
+        return model
     used = []
     # 1) dense attention backend
     fn, used_name = _pick_attention_fn(accel["attention"], caps)

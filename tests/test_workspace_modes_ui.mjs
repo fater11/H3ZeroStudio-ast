@@ -13,33 +13,19 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
 class Editor {}
 installWorkspace(Editor, { C: { estimate: () => ({ segments: 3, seconds: 12, width: 768, height: 1344 }), fmtTime: String, fmtDur: String }, h: () => ({}), ICON: {} });
 const e = new Editor();
-assert.equal(workspaceMode(), "classic", "Classic should be the safe default");
-e.setWorkspaceMode("modern");
-assert.equal(storage.get(WORKSPACE_KEY), "modern");
+assert.equal(workspaceMode(), "modern", "Modern is the only default");
+for (const old of ["classic", "invalid", "modern"]) {
+  storage.set(WORKSPACE_KEY, old);
+  assert.equal(workspaceMode(), "modern");
+  assert.equal(storage.get(WORKSPACE_KEY), "modern");
+}
+assert.equal(e.setWorkspaceMode("classic"), true);
 assert.equal(e.isModern(), true);
-e.setWorkspaceMode("classic");
-assert.equal(storage.get(WORKSPACE_KEY), "classic");
-assert.equal(e.isModern(), false);
-storage.set(WORKSPACE_KEY, "invalid");
-assert.equal(workspaceMode(), "classic", "unknown preferences must fall back to Classic");
-
-const classes = new Set();
-const calls = [];
-e.root = { classList: { toggle: (k, on) => on ? classes.add(k) : classes.delete(k) } };
-for (const m of ["renderHeader", "renderTimeline", "renderModernQuick", "renderModernStatus", "layoutStage"]) e[m] = () => calls.push(m);
-e.setWorkspaceMode("modern");
-assert(classes.has("h3l-workspace-modern"));
-assert.equal(calls.length, 5);
-e.setWorkspaceMode("classic");
-assert(!classes.has("h3l-workspace-modern"));
-
-const routed = Object.create(Editor.prototype);
-const routedCalls = [];
-routed.root = {};
-routed.host = { switchWorkspace: (mode) => { routedCalls.push(mode); return true; } };
-assert.equal(routed.setWorkspaceMode("modern"), true, "Installed extension routes through the real editor factory");
-assert.deepEqual(routedCalls, ["modern"]);
-assert.equal(storage.get(WORKSPACE_KEY), "classic", "Only the host commits the switch after successful editor replacement");
+assert.equal(storage.get(WORKSPACE_KEY), "modern");
+const original = globalThis.localStorage;
+Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("denied"); } });
+assert.equal(workspaceMode(), "modern", "Storage denial never revives Classic");
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
 
 e.p = { id: "p", segments: [
   { result: { video: { filename: "a.mp4" } } },
@@ -71,18 +57,17 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = (path) => readFileSync(join(here, "..", path), "utf8");
 const settings = src("web/js/h3s_settings.js"), editor = src("web/js/h3s_editor.js"), css = src("web/js/h3s_style.js"), menus = src("web/js/h3s_menus.js");
 const studioEntry = src("web/js/h3labstudio.js"), v6Prefs = src("web/js/v6/prefs.js");
-assert.match(v6Prefs, /workspaceMode\(\)/, "Actual Studio v6 Appearance has a workspace switcher");
-assert.match(v6Prefs, /this\.setWorkspaceMode\(mode\)/, "Studio v6 switch triggers the shared operation");
-assert.match(studioEntry, /switchWorkspace: \(mode\) => switchWorkspace\(node, mode\)/, "Host editor replacement is wired");
-assert.match(studioEntry, /workspaceMode\(\) === "modern" \? H3Editor : Studio/, "New preference is honored when a node opens");
-assert.match(settings, /\["appearance", T\("Внешний вид"\), \[\]\]/, "Appearance settings tab");
-assert.match(settings, /setWorkspaceMode\(id\)/, "Live mode switch");
-assert.match(editor, /this\.buildModernQuick\(\)/, "Modern clip actions below preview");
+assert.doesNotMatch(v6Prefs, /setWorkspaceMode|workspaceMode\(/);
+assert.doesNotMatch(studioEntry, /switchWorkspace|new Studio|from "\.\/v6\/studio\.js"/);
+assert.match(studioEntry, /new H3Editor\(makeHost\(node\)\)/);
+assert.doesNotMatch(settings, /h3l-workspace-picker|setWorkspaceMode/);
+assert.doesNotMatch(editor, /this\.buildModernQuick\(\)/, "Preview no longer contains segment actions");
 assert.match(editor, /this\.renderModernRibbon\(\)/, "Modern progress ribbon");
 assert.match(css, /\.h3l-root\.h3l-workspace-modern/, "New-only layout rules");
 assert.match(menus, /exportHistory/, "Export history");
 assert.match(menus, /updateDestination/, "Destination preview");
 const workspaceSource = src("web/js/h3s_workspace.js"), classicInspector = src("web/js/v6/insp.js");
+assert.match(workspaceSource, /renderModernRibbon\(\)[\s\S]*?this\.buildModernQuick\(\)[\s\S]*?this\.renderModernQuick\(\)/, "Segment actions belong to header ribbon and render with it");
 assert.match(workspaceSource, /Предыдущий отрезок.*jumpSeg\(-1\)/, "Modern previous segment button");
 assert.match(workspaceSource, /Следующий отрезок.*jumpSeg\(1\)/, "Modern next segment button");
 assert.match(classicInspector, /Предыдущий отрезок.*jumpSeg\(-1\)/, "Classic inspector previous segment");
@@ -132,4 +117,4 @@ assert.equal(running.sel, 1, "Returning to generation focuses the running clip")
 assert(seen.includes("live:1"), "Live preview resumes explicitly");
 assert.match(src("web/js/v6/studio.js"), /Смотреть готовые/);
 assert.match(src("web/js/h3s_editor.js"), /Смотреть готовые/);
-console.log("Workspace modes: classic/modern, live preview browsing, navigation and export UX: PASS");
+console.log("Modern-only workspace: migration, live preview browsing, navigation and export UX: PASS");

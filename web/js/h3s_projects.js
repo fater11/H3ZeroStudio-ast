@@ -258,6 +258,25 @@ export function installProjects(Editor, { C, h, ICON }) {
       }
     },
 
+    async projIntegrity(m, mode="check") {
+      if (this.run?.active) return this.toast(T("Дождитесь окончания генерации"),true);
+      if (mode==="recover" && !window.confirm(T("Восстановить кеш из проверенных дублей? Исходные метаданные и повреждённый кеш будут сохранены в резервной копии."))) return;
+      try {
+        if (m.id===this.p.id) await this.projAutosave(true);
+        this.toast(T("Проверка проекта…"));
+        const data=mode==="recover"
+          ? await this.host.call("/h3lab/project/recover",{id:m.id})
+          : await this.host.get("/h3lab/project/check",{id:m.id,full:mode==="full"?"1":"0"});
+        const r=data.report||data;
+        const lines=(r.issues||[]).map(x=>x.severity+" · "+x.code+" · "+x.target);
+        const summary=T("Проверено файлов: {0}. Ошибок: {1}. Восстанавливаемый кеш: {2}.",r.checked,(r.issues||[]).filter(x=>x.severity==="error").length,(r.recoverable||[]).length);
+        const detail=[summary, mode==="full"?"SHA-256: "+r.hashed:"", data.backup?"Backup: "+data.backup:"", data.restored?"Restored: "+data.restored.length:"", ...lines].filter(Boolean).join("\n");
+        window.alert(detail);
+        this.toast(summary,!r.ok);
+        if(mode==="recover")this.projFill(true);
+      } catch(e) {this.toast(T("Ошибка проверки проекта: ")+(e.message||e),true);}
+    },
+
     projMenu(e, m) {
       const open = m.id === this.p.id;
       const job=this._projQueue?.projects?.get(m.id);
@@ -270,6 +289,9 @@ export function installProjects(Editor, { C, h, ICON }) {
         { label: open ? T("Открыт") : T("Открыть"), fn: () => this.projOpen(m.id), dis: open || this.run.active },
         { label: T("⧉ Дублировать"), fn: async () => this.projDuplicate(open ? this.p : await this.host.get("/h3lab/project", { id: m.id })) },
         { label: T("Переименовать…"), fn: () => this.projRename(m) },
+        { label: T("Проверить проект"), dis:busy, fn:()=>this.projIntegrity(m) },
+        { label: T("Проверить файлы SHA-256"), dis:busy, fn:()=>this.projIntegrity(m,"full") },
+        { label: T("Восстановить проект"), dis:busy, fn:()=>this.projIntegrity(m,"recover") },
         { label: T("⇩ Экспорт zip…"), fn: async () => this.projExportDialog(open ? this.p : await this.host.get("/h3lab/project", { id: m.id })) },
         "sep",
         open ? { why: T("Открытый проект нельзя удалить — сначала откройте другой") } : null,
@@ -305,7 +327,7 @@ export function installProjects(Editor, { C, h, ICON }) {
     async projNew() {
       if (this.run.active) { this.toast(T("Идёт генерация — дождитесь окончания"), true); return; }
       await this.projAutosave(true);
-      const p = { id: C.newId("p"), name: T("H3 проект"), settings: { aspect: this.p.settings.aspect, megapixels: this.p.settings.megapixels, settings_scope: "global", ...(this._glob || {}) },
+      const p = { id: C.newId("p"), name: T("H3 проект"), settings: { aspect: this.p.settings.aspect, megapixels: this.p.settings.megapixels, settings_scope: "global", ...(this._glob || {}), accel: {...(this._glob?.accel||{}),hourglass_auto:true} },
         segments: [{ id: C.newId("s"), frames: 124, color: 0, link: "extend" }] };
       // Embed a snapshot of the selected library preset so this project stays reproducible.
       const defaultId = this.mpDefaultId?.() || "";

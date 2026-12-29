@@ -1,5 +1,11 @@
 // H3ZeroStudio English UI strings, keyed by the Russian source text (see h3s_i18n.js). Generated from the code; edit freely.
 export default {
+  "⏳ Улучшение промпта…": "⏳ Improving prompt…",
+  "Отправить промпт в LLM и автоматически заменить после ответа": "Send prompt to LLM and automatically replace after the response",
+  "⏳ Улучшаем промпт отрезка {0}…": "⏳ Improving segment {0} prompt…",
+  "Ответ LLM не завершён": "LLM response is incomplete",
+  "LLM изменила метки, реплики или структуру. Исходный промпт сохранён.": "LLM changed labels, dialogue or structure. Original prompt retained.",
+  "✓ Промпт отрезка {0} улучшен и сохранён. Ctrl+Z — отменить.": "✓ Segment {0} prompt improved and saved. Ctrl+Z to undo.",
   "Замена персонажа · эксперимент": "Character Swap · experimental",
   "← Вернуться в монтаж": "← Return to editor",
   "Не удалось открыть рефайн лица: ": "Could not open face refinement: ",

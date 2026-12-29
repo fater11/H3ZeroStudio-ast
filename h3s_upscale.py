@@ -68,6 +68,13 @@ def log(msg):
 
 
 # ---------------------------------------------------------------- availability
+def is_temporal_checkpoint(name):
+    """Dedicated time-dilation weights, NOT the LBH spatial 3D temporal variant."""
+    base = str(name or "").replace(chr(92), "/").rsplit("/", 1)[-1].lower()
+    return ("temporal_upscaler" in base or base.startswith("h3_temporal_")
+            or base.startswith("minimax_h3_temporal_"))
+
+
 def learned_models():
     try:
         import folder_paths
@@ -76,7 +83,7 @@ def learned_models():
         names = [n for n in folder_paths.get_filename_list(LEARNED_FOLDER) if n.lower().endswith((".safetensors", ".pth"))]
     except Exception:
         return []
-    names = [n for n in names if not any(t in os.path.basename(n).lower() for t in FOREIGN_TOKENS)]
+    names = [n for n in names if not is_temporal_checkpoint(n) and not any(t in os.path.basename(n).lower() for t in FOREIGN_TOKENS)]
     h3 = [n for n in names if "h3" in n.lower() or "minimax" in n.lower()]
     return h3 or names
 
@@ -132,6 +139,8 @@ def compatible_backends(name, backends=None):
     """
     backends = list(available_backends() if backends is None else backends)
     basename = (name or "").lower().replace("\\", "/").split("/")[-1]
+    if is_temporal_checkpoint(name):
+        return []
     if "2d_conv" in basename:
         return [b for b in backends if b == "lbh2d"]
     if "3d_conv" in basename or "minimax_h3_latent_upscaler_3d_" in basename:
@@ -181,6 +190,8 @@ def env_tag(method, model=None):
     eff = effective_input(method)
     if eff == "learned":
         chosen = picked_learned_model(model)
+        if is_temporal_checkpoint(model):
+            return "stretch"
         # Existing 3D/native cache keys stay unchanged. New 2D backend must not
         # reuse a take previously stretched/fallback-rendered with this filename.
         return "learned:" + chosen + (":lbh2d_v1" if "2d_conv" in chosen.lower() else "")
@@ -194,6 +205,8 @@ def picked_learned_model(name=None):
     if experimental.is_steppe(name):
         return name
     models = learned_models()
+    if name and is_temporal_checkpoint(name):
+        return ""
     if name and name in models:
         return name
     return next((m for m in models if compatible_backends(m)), "")

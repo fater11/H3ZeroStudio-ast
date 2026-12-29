@@ -1,34 +1,19 @@
-// Optional, non-destructive workspace layout: Classic remains the default.
+// Single supported workspace. Migrate the old browser-only preference safely.
 import { T } from "./h3s_i18n.js";
 
 export const WORKSPACE_KEY = "h3ls.workspaceMode";
 export function workspaceMode() {
-  try { return localStorage.getItem(WORKSPACE_KEY) === "modern" ? "modern" : "classic"; }
-  catch { return "classic"; }
+  try { if (localStorage.getItem(WORKSPACE_KEY) !== "modern") localStorage.setItem(WORKSPACE_KEY, "modern"); } catch {}
+  return "modern";
 }
 
 export function installWorkspace(Editor, { C, h, ICON }) {
   const btn = (label, fn, title = label, cls = "") =>
-    h("button", { class: "h3l-btn sm " + cls, title, onclick: fn }, label);
+    h("button", { type: "button", class: "h3l-btn sm " + cls, title, onclick: fn }, label);
   Object.assign(Editor.prototype, {
-    isModern() { return (this._workspaceMode || workspaceMode()) === "modern"; },
-    setWorkspaceMode(mode) {
-      const wanted = mode === "modern" ? "modern" : "classic";
-      // The installed ComfyUI extension can switch between Studio v6 and the new
-      // H3Editor workspace. A local CSS toggle alone would leave the v6 view unchanged.
-      if (this.root && typeof this.host?.switchWorkspace === "function") {
-        return this.host.switchWorkspace(wanted);
-      }
-      this._workspaceMode = wanted;
-      try { localStorage.setItem(WORKSPACE_KEY, wanted); } catch {}
-      if (!this.root) return;
-      this.root.classList.toggle("h3l-workspace-modern", this.isModern());
-      this.renderHeader();
-      this.renderTimeline();
-      this.renderModernQuick();
-      this.renderModernStatus();
-      this.layoutStage();
-    },
+    isModern() { return true; },
+    // Compatibility for old callers; never recreate or replace the editor.
+    setWorkspaceMode() { workspaceMode(); return true; },
     buildModernQuick() {
       const q = this.$.modernQuick = h("div", { class: "h3l-modern-quick", "aria-label": T("Быстрые действия с отрезком") });
       return q;
@@ -41,14 +26,18 @@ export function installWorkspace(Editor, { C, h, ICON }) {
       $.modernProgress = h("i", { class: "h3l-modern-fill" });
       const bar = h("div", { class: "h3l-modern-progress", title: T("Общий прогресс генерации") }, $.modernProgress);
       $.modernRibbon.append(
-        h("span", { class: "h3l-modern-metric" }, T("Отрезки"), " ", h("b", null, String(est.segments))),
-        h("span", { class: "h3l-modern-metric" }, T("Длительность"), " ", h("b", null, C.fmtTime(est.seconds))),
-        h("span", { class: "h3l-modern-metric" }, T("Видео"), " ", h("b", null, `${est.width}×${est.height}`)),
-        $.modernState, bar,
-        btn(T("Режим генерации"), () => { this._setTab = "gen"; this._preSetTool = this.tool; this.tool = "settings"; this.openLeftPanel(); this.renderTools(); this.renderLeft(); }, T("Открыть выбор метода генерации с кнопкой «Применить»")),
-        btn(T("Следующий неготовый"), () => this.modernNextUnfinished(), T("Перейти к первому отрезку без актуального результата")),
-        btn(T("Вписать таймлайн"), () => this.fitZoom(), T("Показать весь таймлайн")));
+        h("div", { class: "h3l-modern-metrics" },
+          h("span", { class: "h3l-modern-metric" }, T("Отрезки"), " ", h("b", null, String(est.segments))),
+          h("span", { class: "h3l-modern-metric" }, T("Длительность"), " ", h("b", null, C.fmtTime(est.seconds))),
+          h("span", { class: "h3l-modern-metric" }, T("Видео"), " ", h("b", null, `${est.width}×${est.height}`))),
+        this.buildModernQuick(),
+        h("div", { class: "h3l-modern-status" }, $.modernState, bar),
+        h("div", { class: "h3l-modern-tools" },
+          btn(T("Режим генерации"), () => { this._setTab = "gen"; this._preSetTool = this.tool; this.tool = "settings"; this.openLeftPanel(); this.renderTools(); this.renderLeft(); }, T("Открыть выбор метода генерации с кнопкой «Применить»")),
+          btn(T("Следующий неготовый"), () => this.modernNextUnfinished(), T("Перейти к первому отрезку без актуального результата")),
+          btn(T("Вписать таймлайн"), () => this.fitZoom(), T("Показать весь таймлайн"))));
       $.head.append($.modernRibbon);
+      this.renderModernQuick();
       this.renderModernStatus();
     },
     renderModernStatus() {
@@ -58,7 +47,7 @@ export function installWorkspace(Editor, { C, h, ICON }) {
       for (let i = 0; i < n; i++) if (this.p.segments[i]?.result?.video && !this.isStale(i)) ready++;
       if (!r.active) {
         this.$.modernState.textContent = this._modernError ? "⚠ " + this._modernError : T("Готово {0}/{1} · выбрано {2}", ready, n, this.sel >= 0 ? this.sel + 1 : "—");
-        this.$.modernState.title = this._modernError || "";
+        this.$.modernState.title = this._modernError || this.$.modernState.textContent;
         this.$.modernProgress.style.width = (n ? 100 * ready / n : 0).toFixed(1) + "%";
         return;
       }
@@ -67,6 +56,7 @@ export function installWorkspace(Editor, { C, h, ICON }) {
       const frac = measured ? r.clipFraction : r.total ? Math.max(0, Math.min(1, (r.done || 0) / r.total)) : (n ? ready / n : 0);
       const phase = r.queued ? T("В очереди") : ({ draft: T("Черновик"), refine: T("Доработка"), upscale: T("Апскейл"), decode: T("Декодирование"), colour: T("Цветокоррекция"), assemble: T("Сборка") }[r.phase] || T("Генерация"));
       this.$.modernState.textContent = `${phase} · ${T("отрезок")} ${r.seg >= 0 ? r.seg + 1 : "…"}/${r.segs || n} · ${T("шаг")} ${r.step || 0}/${r.steps || "…"}` + " · " + (measured ? T("готово") : T("шаги")) + " " + Math.min(99,Math.floor(frac*100)) + "%" + (remaining > 0 ? (measured ? T(" · отрезки ≈ ") : T(" · шаги ≈ ")) + C.fmtDur(remaining) : "");
+      this.$.modernState.title = this.$.modernState.textContent;
       this.$.modernProgress.style.width = (frac * 100).toFixed(1) + "%";
     },
     modernFocusSelected() {

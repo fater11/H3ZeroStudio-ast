@@ -119,3 +119,19 @@ def test_missing_image_is_not_described_as_visual_evidence(monkeypatch):
 
 def test_subject_renumbering_rejected():
     assert S.contract_subject_issues("<Subject 7>: "+DRESS,CONTRACT)
+
+def test_writer_expands_canonical_marker_without_llm_copy_or_retry():
+    p=plan();d=director(p);calls=[]
+    def fetch(messages):
+        calls.append(messages)
+        return json.dumps(fields(subject="<Subject 1>"))
+    result=S.write_structured_segment(p,fetch,0,refs=REFS,director=d)
+    seg=result["written"]["segments"][0]
+    assert len(calls)==result["attempts"]==1
+    assert "<Subject 1>: "+DRESS in seg["prompt"]
+    assert seg["scene_state"]["identity"]=="<Subject 1>: "+DRESS
+    assert "<Subject 2>:" not in seg["prompt"]
+
+def test_unknown_bare_canonical_marker_is_not_invented():
+    with pytest.raises(ValueError,match="Unknown canonical Subject ID"):
+        S.compile_scene_fields(fields(subject="<Subject 9>"),plan(),0,REFS,visual_contract=CONTRACT)

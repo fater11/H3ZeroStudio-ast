@@ -1,4 +1,5 @@
 import { T, tServer } from "./h3s_i18n.js";
+import { bibleContext } from "./h3s_memory.js";
 import { CONN_KEYS, describe as describeConn, forced as forcedConn, forget as forgetConn, recall as recallConn,
          remember as rememberConn, setForced as setForcedConn, stored as storedConn } from "./h3s_assist_conn.js";
 import { PORTABLE_H3, PROMPT_STYLES } from "./h3s_prompt_library.js";
@@ -675,7 +676,7 @@ export function installAssist(Editor, { C, h, ICON }) {
         h("div", { class: "h3l-note" }, T("Настройка хранится на этом компьютере, а не в проекте. Лог сервера: {0}", L.log || "h3lab_llm_server.log")));
     },
     async astUnload(automatic = false) {
-      const A = this._ast; if ((!automatic && !A) || A?.unloading || A?.busy) return;
+      const A = this._ast; if ((!automatic && !A) || A?.unloading || A?.busy || this._quickImprove || this._qualityBusy || this.pe?.llmBusy) return;
       clearTimeout(this._astUnloadT);
       if (!automatic) this.astCommitText();
       const cfg = this.p.assistant.cfg;
@@ -757,9 +758,9 @@ export function installAssist(Editor, { C, h, ICON }) {
         win: [r2(s0), r2(s1)], src: [r2(src0), r2(src0 + s1 - s0)], seg: r2(t1 - t0), whole: s0 <= 1e-3 && s1 >= t1 - t0 - 1e-3,
         sound: !!c.audio, samples };
     },
-    astAttachments() {
-      const out = [...(this._ast?.uploads || [])];
-      const i = this.sel >= 0 && this.seg(this.sel) ? this.sel : 0, s = this.seg(i);
+    astAttachments(index = null, includeUploads = true) {
+      const out = includeUploads ? [...(this._ast?.uploads || [])] : [];
+      const i = index ?? (this.sel >= 0 && this.seg(this.sel) ? this.sel : 0), s = this.seg(i);
       if (!s) return out;
       const fr = this.astFrameRefs(s), ctl = this.astControlRef(i);
       const ctlFrames = () => {   // v6m: sampled ControlNet source frames — the motion the generation must follow
@@ -804,8 +805,8 @@ export function installAssist(Editor, { C, h, ICON }) {
         if (this._ast) { this._ast.uploading = false; this.astPaintComposer(); }
       }
     },
-    astContext() {
-      const i = this.sel >= 0 && this.seg(this.sel) ? this.sel : 0, s = this.seg(i);
+    astContext(index = null, forceNeighbours = false) {
+      const i = index ?? (this.sel >= 0 && this.seg(this.sel) ? this.sel : 0), s = this.seg(i);
       if (!s) return "";
       const g = this.p.settings, [w, hh] = C.resolution(g), cfg = this.p.assistant.cfg;
       const L = [T("Текущий отрезок {0}{1}: {2} кадров ({3} с), {4}×{5}, {6} fps.", i + 1, s.name ? ` «${s.name}»` : "", s.frames, (s.frames / C.FPS).toFixed(2), w, hh, C.FPS)];
@@ -849,9 +850,10 @@ export function installAssist(Editor, { C, h, ICON }) {
           + ctl.samples.map((x) => x.rel.toFixed(2) + " s").join(", ") + " of this segment. They are a motion/control reference, not a style or identity reference: "
           + "the generated video follows this motion, framing and timing. Describe action, poses and camera movement that match these frames; do not invent conflicting movement. Do not cite them as <Picture N>.");
       }
+      const bible=bibleContext(this.p,i);if(bible)L.push(bible);
       if ((g.prompt || "").trim()) L.push(T("Общий промпт проекта: «{0}»", g.prompt.trim()));
       if ((s.prompt || "").trim()) L.push(T("Текущий промпт отрезка: «{0}»", s.prompt.trim()));
-      if (cfg.ctx_neighbours) for (const j of [i - 1, i + 1]) {
+      if (forceNeighbours || cfg.ctx_neighbours) for (const j of [i - 1, i + 1]) {
         const x = this.seg(j); if (!x) continue;
         const xf = this.astFrameRefs(x), nr = xf ? xf.map((f) => (f.role === "first" ? T("первый кадр") : T("последний кадр")) + " " + f.a.name) : C.orderedRefs(this.p, x).map((a) => a.name);
         const bits = [];
@@ -868,6 +870,7 @@ export function installAssist(Editor, { C, h, ICON }) {
     },
     async astSend() {
       const A = this._ast; if (!A || A.busy) return;
+      if (this._quickImprove || this._qualityBusy || this.pe?.llmBusy) return this.toast(T("Ассистент уже выполняет запрос. Дождитесь ответа."), true);
       if (A.uploading) { this.toast(T("Дождитесь загрузки изображений")); return; }
       clearTimeout(this._astUnloadT);
       const ta = A.el.querySelector(".h3l-ast-inputbox textarea, textarea.h3l-ast-input");

@@ -85,6 +85,14 @@
 
 ---
 
+
+
+### Update: 29 December 2026 — Hourglass V2 / VEDA, action and continuity
+
+- New compatible Ref2VA projects automatically select Kitchen INT8 + VEDA + Hourglass V2; geometry, CFG, mask and mode guards preserve the safe fallback. Existing projects and global settings are not rewritten. [Hourglass benchmark and settings](docs/HOURGLASS_VEDA.md).
+- [KinetiX refine](docs/KINETIX_REFINE.md) and [Studio 1.5 integration](STUDIO15-INTEGRATION.md): motion, audio-tail continuation and stage-local improvements.
+- Additional native retake, integrity, quality-control, visual-memory and story-adaptation utilities; updated modern-only workspace and tests.
+
 ## ✨ Возможности
 
 - 🎞️ **Таймлайн как в видеоредакторе.**
